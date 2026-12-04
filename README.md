@@ -4,7 +4,7 @@
 
 工作环境里常见的网络组合是：公司内网只能走飞连，公网服务需要个人 SOCKS5，国内站点应该直连，部分应用还要全局接管。Wayloom 参考 Clash Verge 一类的菜单栏代理工具，把这些入口统一到本机 `sing-box` 内核和规则配置中，同时提供飞连容器、TUN 后台、状态诊断和可视化配置界面。
 
-> 首版面向 Apple Silicon Mac（macOS 14+），App、控制程序和内核共用同一份配置与 launchd 服务。
+> **v1.0.0 系统要求：Apple Silicon（M 系列芯片），macOS 27.0 或更高版本。** [下载 Wayloom v1.0.0](https://github.com/yy003x/wayloom/releases/tag/v1.0.0)
 
 ## 为什么需要它
 
@@ -62,7 +62,7 @@ flowchart LR
 
 ### 环境要求
 
-- Apple Silicon Mac，macOS 14 或更高版本。
+- v1.0.0 的安装包需要 Apple Silicon Mac 和 macOS 27.0 或更高版本。
 - Xcode Command Line Tools（完整 Xcode 用于打包和签名）。
 - Rust 1.89+。
 - Homebrew 安装的 `sing-box`。
@@ -91,6 +91,8 @@ make corplink stop-all            # 停止飞连，并在无其他容器时关�
 ```
 
 ### 安装 App
+
+**下载前请确认：M 系列芯片，macOS 27.0 或更高版本。**
 
 从 [GitHub 正式发布页](https://github.com/yy003x/wayloom/releases/latest) 下载 `wayloom-arm64.dmg`，打开后将 `Wayloom.app` 拖到「应用程序」。安装包已包含 sing-box；飞连首次使用时需填写自己的企业识别码并完成登录。v1.0.0 使用固定本地证书签名，未经 Apple 公证，其他 Mac 首次打开可能需要在「隐私与安全性」中批准。
 

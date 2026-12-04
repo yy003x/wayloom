@@ -1,0 +1,27 @@
+{
+  "tun": false,
+  "system_proxy": false,
+  "mixed_port": 2080,
+  "api_port": 2081,
+  "tun_checks": {
+    "company_url": "https://git.example.com/",
+    "overseas_url": "https://www.google.com/generate_204",
+    "domestic_url": "https://www.baidu.com/",
+    "public_url": "https://1.1.1.1/cdn-cgi/trace"
+  },
+  "nodes": [
+    {"tag": "corplink", "server": "127.0.0.1", "port": 1080},
+    {"tag": "public-proxy", "server": "proxy.example.com", "port": 1080}
+  ],
+  "rules": [
+    {"network": "udp", "domain": ["git.example.com"], "action": "reject"},
+    {"network": "udp", "rule_set": ["geosite-github"], "action": "reject"},
+    {"domain": ["git.example.com"], "outbound": "corplink"},
+    {"rule_set": ["geosite-github"], "outbound": "selected"},
+    {"ip_cidr": ["192.0.2.0/24"], "outbound": "corplink"},
+    {"rule_set": ["geosite-private", "geosite-cn", "geoip-cn"], "outbound": "direct"},
+    {"ip_cidr": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"], "outbound": "direct"}
+  ],
+  "selected": "public-proxy",
+  "final": "direct"
+}

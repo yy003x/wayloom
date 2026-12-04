@@ -1,0 +1,10 @@
+[package]
+name = "wayloom"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+wayloom-backend = { path = "../../backend" }
+anyhow.workspace = true
+serde_json.workspace = true

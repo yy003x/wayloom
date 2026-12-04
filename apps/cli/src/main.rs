@@ -1,0 +1,179 @@
+use anyhow::{Result, bail, ensure};
+use std::io::{Read, Write, stdin};
+use std::process::{Command, Stdio};
+use wayloom_backend::{Controller, NetworkSwitch};
+fn read_input(limit: u64) -> Result<String> {
+    let mut s = String::new();
+    stdin().take(limit + 1).read_to_string(&mut s)?;
+    ensure!(s.len() as u64 <= limit, "配置输入超过大小限制");
+    Ok(s)
+}
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("{e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn subscription() -> Result<String> {
+    let input = read_input(16 * 1024)?;
+    let url = input.trim();
+    ensure!(
+        url.starts_with("https://")
+            && !url
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\\'),
+        "订阅需要有效的 HTTPS 地址"
+    );
+    // 通过标准输入传递私有订阅地址，下载成功后才交给与本地文件相同的校验和应用流程。
+    let mut child = Command::new("/usr/bin/curl")
+        .args([
+            "-q",
+            "--globoff",
+            "--silent",
+            "--fail",
+            "--location",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-time",
+            "30",
+            "--max-filesize",
+            "1048576",
+            "--config",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    writeln!(child.stdin.take().unwrap(), "url = \"{url}\"")?;
+    let mut data = Vec::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .take(1048577)
+        .read_to_end(&mut data)?;
+    let ok = child.wait()?.success();
+    ensure!(data.len() <= 1048576 && ok, "订阅下载失败或超过 1 MiB");
+    Ok(String::from_utf8(data)?)
+}
+fn run() -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let cmd: Vec<_> = args.iter().map(String::as_str).collect();
+    use wayloom_backend::{manager, service};
+    match cmd.as_slice() {
+        ["--version"] => {
+            println!("wayloom {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        ["service-dns", "restore"] => return wayloom_backend::dns::restore_legacy(),
+        ["service-manager"] => return manager::serve(),
+        ["service-manager-ready"] => return manager::ready(),
+        ["sing-box", "helper-status"] => {
+            println!("{}", manager::setup_status()?);
+            return Ok(());
+        }
+        ["sing-box", "install-helper"] => {
+            manager::install()?;
+            println!("专用后台服务已就绪");
+            return Ok(());
+        }
+        ["sing-box", "uninstall-helper"] => {
+            manager::uninstall()?;
+            println!("专用后台服务已卸载");
+            return Ok(());
+        }
+        ["service-run", kernel, config] => return service::run(kernel.as_ref(), config.as_ref()),
+        ["service-log"] => return service::collect_log(&mut stdin().lock(), ".".as_ref()),
+        ["service-api", config] => return service::serve_tun_api(config.as_ref()),
+        ["service-ready", job, config] => return service::ready(job, config.as_ref()),
+        _ => {}
+    }
+    let c = Controller::open()?;
+    match cmd.as_slice() {
+        ["service-change"] => println!(
+            "{}",
+            c.run_change(serde_json::from_reader(stdin().lock())?)?
+        ),
+        ["status", "--json"] => println!("{}", c.status()?),
+        ["status"] => {
+            let s = c.status()?;
+            println!(
+                "sing-box：{}，TUN：{}，系统代理：{}，mixed 端口：{}",
+                s["state"].as_str().unwrap_or("?"),
+                s["tun"],
+                s["system_proxy"],
+                s["mixed_port"]
+            );
+            if let Some(error) = s["system_proxy_error"].as_str() {
+                println!("macOS 系统代理状态不可用（{error}）");
+            }
+            for key in ["cleanup_detail", "tun_error"] {
+                if let Some(detail) = s[key].as_str() {
+                    println!("{detail}");
+                }
+            }
+            if s["tun"] == true {
+                match wayloom_backend::dns::panel() {
+                    Ok((name, servers)) => println!(
+                        "网络服务 {name} 的 DNS：{}",
+                        if servers.is_empty() {
+                            "自动".into()
+                        } else {
+                            servers.join(", ")
+                        }
+                    ),
+                    Err(e) => println!("物理网卡 DNS 不可用（{e:#}）"),
+                }
+                println!("sing-box 上游：{}", s["dns_upstream"]);
+            }
+        }
+        ["sing-box", "start", "--tun"] => println!("{}", c.start_with_tun()?),
+        ["sing-box", op @ ("start" | "stop" | "apply")] => println!("{}", c.action(op, None)?),
+        ["sing-box", "validate"] => {
+            c.validate(&read_input(1 << 20)?)?;
+            println!("配置校验通过");
+        }
+        ["sing-box", "update"] => println!("{}", c.action("apply", Some(&read_input(1 << 20)?))?),
+        ["sing-box", "import-url"] => println!("{}", c.action("apply", Some(&subscription()?))?),
+        ["panel-profile"] => println!("{}", serde_json::to_string(&c.profile_text()?)?),
+        ["panel-update"] => println!("{}", c.panel_update(&read_input(5 << 20)?)?),
+        ["sing-box", "check"] => {
+            c.check()?;
+            println!("配置校验通过");
+        }
+        ["sing-box", "tun-check"] => {
+            c.check_tun()?;
+            println!("TUN 配置与公网路由冲突检查通过；尚未更改系统网络");
+        }
+        [
+            "sing-box",
+            op @ ("tun-on" | "tun-off" | "proxy-on" | "proxy-off"),
+        ] => {
+            let switch = if op.starts_with("tun-") {
+                NetworkSwitch::Tun
+            } else {
+                NetworkSwitch::SystemProxy
+            };
+            println!("{}", c.set_network(switch, Some(op.ends_with("-on")))?);
+        }
+        ["sing-box", "logs"] => println!("{}", c.logs()?),
+        ["profile"] | ["sing-box", "profile"] => {
+            let mut p = c.profile()?;
+            for n in &mut p.nodes {
+                if n.password.is_some() {
+                    n.password = Some("******".into());
+                }
+            }
+            println!("{}", serde_json::to_string_pretty(&p)?);
+        }
+        ["connections"] | ["sing-box", "connections"] => println!("{}", c.connections()?),
+        [] | ["help"] | ["--help"] => println!(
+            "wayloom status [--json] | profile | connections | sing-box start|stop|check|validate|apply|logs|update|tun-check|tun-on|tun-off|proxy-on|proxy-off|install-helper|uninstall-helper"
+        ),
+        _ => bail!("不支持的参数；运行 wayloom help"),
+    }
+    Ok(())
+}

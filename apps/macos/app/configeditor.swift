@@ -1,0 +1,1069 @@
+import SwiftUI
+
+struct ProfileDraft: Identifiable, Codable {
+  var id = UUID()
+  var mode = "rule"
+  var tun = false
+  var systemProxy = false
+  var mixedPort = 2080
+  var apiPort = 2081
+  var dns: DNSDraft? = nil
+  var tunChecks = TunChecksDraft()
+  var nodes: [NodeDraft] = []
+  var groups: [GroupDraft] = []
+  var rules: [RuleDraft] = []
+  var selected: String? = nil
+  var finalOutbound = "direct"
+
+  enum CodingKeys: String, CodingKey {
+    case mode, tun
+    case systemProxy = "system_proxy"
+    case mixedPort = "mixed_port"
+    case apiPort = "api_port"
+    case dns
+    case tunChecks = "tun_checks"
+    case nodes, groups, rules, selected
+    case finalOutbound = "final"
+  }
+
+  private enum LegacyKeys: String, CodingKey {
+    case dnsServer = "dns_server"
+  }
+
+  init() {}
+
+  init(text: String) throws {
+    guard let data = text.data(using: .utf8) else {
+      throw NSError(
+        domain: "wayloom", code: 1,
+        userInfo: [NSLocalizedDescriptionKey: "配置不是有效的 UTF-8 文本"])
+    }
+    self = try JSONDecoder().decode(ProfileDraft.self, from: data)
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    mode = try container.decodeIfPresent(String.self, forKey: .mode) ?? "rule"
+    tun = try container.decodeIfPresent(Bool.self, forKey: .tun) ?? false
+    systemProxy = try container.decodeIfPresent(Bool.self, forKey: .systemProxy) ?? false
+    mixedPort = try container.decodeIfPresent(Int.self, forKey: .mixedPort) ?? 2080
+    apiPort = try container.decodeIfPresent(Int.self, forKey: .apiPort) ?? 2081
+    dns = try container.decodeIfPresent(DNSDraft.self, forKey: .dns)
+    if dns == nil {
+      // 兼容旧字段 dns_server；保存时统一写成 dns 结构。
+      let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+      if let server = try legacy.decodeIfPresent(String.self, forKey: .dnsServer) {
+        dns = DNSDraft(type: "udp", server: server)
+      }
+    }
+    tunChecks = try container.decodeIfPresent(TunChecksDraft.self, forKey: .tunChecks)
+      ?? TunChecksDraft()
+    nodes = try container.decodeIfPresent([NodeDraft].self, forKey: .nodes) ?? []
+    groups = try container.decodeIfPresent([GroupDraft].self, forKey: .groups) ?? []
+    rules = try container.decodeIfPresent([RuleDraft].self, forKey: .rules) ?? []
+    selected = try container.decodeIfPresent(String.self, forKey: .selected)
+    finalOutbound = try container.decodeIfPresent(String.self, forKey: .finalOutbound) ?? "direct"
+  }
+
+  var nodeTags: [String] { nodes.map(\.tag) }
+  var allOutboundTags: [String] { ["direct", "selected"] + nodeTags + groups.map(\.tag) }
+  var groupChoices: [String] { ["direct"] + nodeTags }
+
+  func jsonText() throws -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
+    return String(decoding: try encoder.encode(self), as: UTF8.self)
+  }
+}
+
+struct DNSDraft: Codable {
+  var type = "udp"
+  var server = "1.1.1.1"
+
+  init() {}
+
+  init(type: String, server: String) {
+    self.type = type
+    self.server = server
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    type = try container.decodeIfPresent(String.self, forKey: .type) ?? "udp"
+    server = try container.decodeIfPresent(String.self, forKey: .server) ?? "1.1.1.1"
+  }
+}
+
+struct TunChecksDraft: Codable {
+  var companyURL: String? = nil
+  var overseasURL: String? = nil
+  var domesticURL: String? = nil
+  var publicURL = "https://www.apple.com/library/test/success.html"
+
+  enum CodingKeys: String, CodingKey {
+    case companyURL = "company_url"
+    case overseasURL = "overseas_url"
+    case domesticURL = "domestic_url"
+    case publicURL = "public_url"
+  }
+
+  init() {}
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    companyURL = try container.decodeIfPresent(String.self, forKey: .companyURL)
+    overseasURL = try container.decodeIfPresent(String.self, forKey: .overseasURL)
+    domesticURL = try container.decodeIfPresent(String.self, forKey: .domesticURL)
+    publicURL =
+      try container.decodeIfPresent(String.self, forKey: .publicURL)
+      ?? "https://www.apple.com/library/test/success.html"
+  }
+}
+
+struct NodeDraft: Identifiable, Codable {
+  var id = UUID()
+  var tag = ""
+  var label = ""
+  var server = ""
+  var port = 1080
+  var username = ""
+  var password: String? = nil
+
+  enum CodingKeys: String, CodingKey {
+    case tag, label, server, port, username, password
+  }
+
+  init() {}
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    tag = try container.decodeIfPresent(String.self, forKey: .tag) ?? ""
+    label = try container.decodeIfPresent(String.self, forKey: .label) ?? ""
+    server = try container.decodeIfPresent(String.self, forKey: .server) ?? ""
+    port = try container.decodeIfPresent(Int.self, forKey: .port) ?? 1080
+    username = try container.decodeIfPresent(String.self, forKey: .username) ?? ""
+    password = try container.decodeIfPresent(String.self, forKey: .password)
+  }
+}
+
+struct GroupDraft: Identifiable, Codable {
+  var id = UUID()
+  var tag = ""
+  var outbounds: [String] = ["direct"]
+  var selected = "direct"
+
+  enum CodingKeys: String, CodingKey {
+    case tag, outbounds, selected
+  }
+
+  init() {}
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    tag = try container.decodeIfPresent(String.self, forKey: .tag) ?? ""
+    outbounds = try container.decodeIfPresent([String].self, forKey: .outbounds) ?? ["direct"]
+    selected = try container.decodeIfPresent(String.self, forKey: .selected) ?? outbounds.first ?? "direct"
+  }
+}
+
+struct RuleDraft: Identifiable, Codable {
+  var id = UUID()
+  var label = ""
+  var domains: [String] = []
+  var suffixes: [String] = []
+  var cidrs: [String] = []
+  var ruleSets: [String] = []
+  var network: String? = nil
+  var action = "route" {
+    didSet {
+      if action == "reject" { outbound = "" }
+      else if outbound.isEmpty { outbound = "direct" }
+    }
+  }
+  var outbound = "direct"
+
+  enum CodingKeys: String, CodingKey {
+    case label
+    case domains = "domain"
+    case suffixes = "domain_suffix"
+    case cidrs = "ip_cidr"
+    case ruleSets = "rule_set"
+    case network, action, outbound
+  }
+
+  init() {}
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    label = try container.decodeIfPresent(String.self, forKey: .label) ?? ""
+    domains = try container.decodeIfPresent([String].self, forKey: .domains) ?? []
+    suffixes = try container.decodeIfPresent([String].self, forKey: .suffixes) ?? []
+    cidrs = try container.decodeIfPresent([String].self, forKey: .cidrs) ?? []
+    ruleSets = try container.decodeIfPresent([String].self, forKey: .ruleSets) ?? []
+    network = try container.decodeIfPresent(String.self, forKey: .network)
+    action = try container.decodeIfPresent(String.self, forKey: .action) ?? "route"
+    outbound = try container.decodeIfPresent(String.self, forKey: .outbound) ?? ""
+  }
+}
+
+private enum EditorTab: String, CaseIterable, Identifiable {
+  case basic = "基础"
+  case nodes = "节点"
+  case groups = "出口组"
+  case rules = "规则"
+
+  var id: Self { self }
+
+  var icon: String {
+    switch self {
+    case .basic: "gearshape"
+    case .nodes: "server.rack"
+    case .groups: "square.stack.3d.up"
+    case .rules: "list.bullet.rectangle"
+    }
+  }
+}
+
+struct ConfigEditorSheet: View {
+  @ObservedObject var m: Model
+  @State var draft: ProfileDraft
+  @Environment(\.dismiss) private var dismiss
+  @State private var tab: EditorTab = .basic
+  @State private var saving = false
+  @State private var localError = ""
+
+  init(m: Model, draft: ProfileDraft) {
+    self.m = m
+    _draft = State(initialValue: draft)
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 11) {
+        Image(systemName: "slider.horizontal.3")
+          .font(.system(size: 16, weight: .semibold))
+          .foregroundStyle(Brand.violet)
+          .frame(width: 36, height: 36)
+          .background(Brand.violet.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        VStack(alignment: .leading, spacing: 2) {
+          Text("可视化编辑 profile.json").font(.title3.bold())
+          Text("保存后由本机内核校验，并按现有流程应用")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        Spacer()
+        Button {
+          dismiss()
+        } label: {
+          Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+      }
+      .padding(.horizontal, 22)
+      .padding(.vertical, 16)
+
+      Picker("", selection: $tab) {
+        ForEach(EditorTab.allCases) { item in
+          Label(item.rawValue, systemImage: item.icon).tag(item)
+        }
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .padding(.horizontal, 22)
+      .padding(.bottom, 12)
+
+      Divider().opacity(0.45)
+
+      ScrollView {
+        Group {
+          switch tab {
+          case .basic: basicTab
+          case .nodes: nodesTab
+          case .groups: groupsTab
+          case .rules: rulesTab
+          }
+        }
+        .padding(22)
+      }
+
+      Divider().opacity(0.45)
+
+      HStack(spacing: 10) {
+        if !localError.isEmpty {
+          Label(localError, systemImage: "exclamationmark.triangle.fill")
+            .font(.caption)
+            .foregroundStyle(Brand.rose)
+            .lineLimit(2)
+        } else {
+          Text("\(draft.nodes.count) 个节点 · \(draft.groups.count) 个出口组 · \(draft.rules.count) 条规则")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        Spacer()
+        Button("取消") { dismiss() }
+          .keyboardShortcut(.cancelAction)
+        Button(saving ? "正在保存…" : "保存并应用") { save() }
+          .buttonStyle(ProminentActionStyle())
+          .disabled(saving)
+          .keyboardShortcut(.defaultAction)
+      }
+      .padding(.horizontal, 22)
+      .padding(.vertical, 14)
+      .background(.regularMaterial)
+    }
+    .frame(minWidth: 780, idealWidth: 840, minHeight: 580, idealHeight: 680)
+  }
+
+  private var basicTab: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      editorCard("路由与端口", icon: "arrow.triangle.branch", tint: Brand.violet) {
+        editorField("路由模式", hint: "rule 按规则分流，global 使用全局出口") {
+          Picker("", selection: $draft.mode) {
+            ForEach(RoutingMode.allCases) { option in
+              Text(option.title).tag(option.rawValue)
+            }
+          }
+          .pickerStyle(.segmented)
+          .labelsHidden()
+        }
+        editorField("默认出口", hint: "未命中任何规则时使用") {
+          Picker("", selection: $draft.finalOutbound) {
+            ForEach(draft.allOutboundTags, id: \.self) { tag in
+              Text(m.displayName(tag)).tag(tag)
+            }
+          }
+          .pickerStyle(.menu)
+          .labelsHidden()
+          .frame(maxWidth: 260, alignment: .leading)
+        }
+        editorField("selected 出口", hint: "规则引用 selected 时使用，可留空自动选择") {
+          Picker("", selection: selectedBinding) {
+            Text("自动").tag("")
+            ForEach(draft.allOutboundTags.filter { $0 != "selected" }, id: \.self) { tag in
+              Text(m.displayName(tag)).tag(tag)
+            }
+          }
+          .pickerStyle(.menu)
+          .labelsHidden()
+          .frame(maxWidth: 260, alignment: .leading)
+        }
+        editorField("监听端口", hint: "mixed 与 Clash API 必须不同且大于 1023") {
+          HStack(spacing: 12) {
+            labeledNumber("HTTP / SOCKS5", value: $draft.mixedPort)
+            labeledNumber("Clash API", value: $draft.apiPort)
+          }
+        }
+        editorField("入口开关", hint: "启动代理时是否接管对应流量") {
+          VStack(alignment: .leading, spacing: 8) {
+            Toggle("启用 TUN 虚拟网卡", isOn: $draft.tun)
+            Toggle("启用 macOS 系统代理", isOn: $draft.systemProxy)
+          }
+        }
+      }
+
+      editorCard("DNS", icon: "globe", tint: Brand.sky) {
+        if let dns = draft.dns {
+          editorField("上游类型") {
+            Picker("", selection: dnsTypeBinding) {
+              Text("UDP").tag("udp")
+              Text("HTTPS").tag("https")
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 180)
+          }
+          editorField("上游服务器", hint: "填写 IP 地址，例如 1.1.1.1") {
+            HStack {
+              TextField("1.1.1.1", text: dnsServerBinding)
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 220)
+              Button("恢复默认") { draft.dns = nil }
+                .buttonStyle(QuietActionStyle())
+            }
+          }
+          Text("当前：\(dns.type.uppercased()) · \(dns.server)")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        } else {
+          HStack {
+            Text("使用默认 UDP 1.1.1.1 解析上游。")
+              .font(.callout)
+              .foregroundStyle(.secondary)
+            Spacer()
+            Button("自定义上游") { draft.dns = DNSDraft() }
+              .buttonStyle(QuietActionStyle())
+          }
+        }
+      }
+
+      editorCard("TUN 探测目标", icon: "checkmark.seal", tint: Brand.mint) {
+        Text("开启 TUN 或替换运行配置时，按顺序访问下列目标；全部通过才接受新配置。")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        editorField("公司内网", hint: "可留空") {
+          TextField("https://git.example.com/", text: checkBinding(\.companyURL))
+            .textFieldStyle(.roundedBorder)
+        }
+        editorField("国外", hint: "可留空") {
+          TextField("https://www.google.com/generate_204", text: checkBinding(\.overseasURL))
+            .textFieldStyle(.roundedBorder)
+        }
+        editorField("国内", hint: "可留空") {
+          TextField("https://www.baidu.com/", text: checkBinding(\.domesticURL))
+            .textFieldStyle(.roundedBorder)
+        }
+        editorField("其他（必填）", hint: "所有模式都会检查") {
+          TextField("https://www.apple.com/library/test/success.html", text: $draft.tunChecks.publicURL)
+            .textFieldStyle(.roundedBorder)
+        }
+      }
+    }
+  }
+
+  private var nodesTab: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack {
+        Text("SOCKS5 上游节点。带 username 的节点使用钥匙串密码。")
+          .font(.callout)
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button {
+          draft.nodes.append(NodeDraft())
+        } label: {
+          Label("添加节点", systemImage: "plus")
+        }
+        .buttonStyle(QuietActionStyle())
+      }
+      if draft.nodes.isEmpty {
+        EmptyStateView(
+          icon: "server.rack", title: "没有节点",
+          message: "添加本机飞连节点或公网 SOCKS5 节点后，规则才能把流量转发到上游。")
+          .card()
+      } else {
+        ForEach($draft.nodes) { $node in
+          NodeEditor(node: $node) {
+            draft.nodes.removeAll { $0.id == node.id }
+          }
+        }
+      }
+    }
+  }
+
+  private var groupsTab: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack {
+        Text("出口组用于在多个节点之间切换。组成员只能引用 direct 或节点。")
+          .font(.callout)
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button {
+          draft.groups.append(GroupDraft())
+        } label: {
+          Label("添加出口组", systemImage: "plus")
+        }
+        .buttonStyle(QuietActionStyle())
+      }
+      if draft.groups.isEmpty {
+        EmptyStateView(
+          icon: "square.stack.3d.up", title: "没有出口组",
+          message: "可选。规则可以直接引用节点，也可以引用 selected。")
+          .card()
+      } else {
+        ForEach($draft.groups) { $group in
+          GroupEditor(group: $group, choices: draft.groupChoices) {
+            draft.groups.removeAll { $0.id == group.id }
+          }
+        }
+      }
+    }
+  }
+
+  private var rulesTab: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack {
+        Text("规则按从上到下的顺序匹配；命中后按动作转发或拒绝。")
+          .font(.callout)
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button {
+          draft.rules.append(RuleDraft())
+        } label: {
+          Label("添加规则", systemImage: "plus")
+        }
+        .buttonStyle(QuietActionStyle())
+      }
+      if draft.rules.isEmpty {
+        EmptyStateView(
+          icon: "list.bullet.rectangle", title: "没有分流规则",
+          message: "规则模式下，未命中的流量会使用默认出口。")
+          .card()
+      } else {
+        ForEach(Array(draft.rules.indices), id: \.self) { index in
+          RuleEditor(
+            rule: $draft.rules[index],
+            targets: draft.allOutboundTags,
+            index: index,
+            total: draft.rules.count,
+            onMoveUp: index > 0 ? { draft.rules.swapAt(index, index - 1) } : nil,
+            onMoveDown: index < draft.rules.count - 1
+              ? { draft.rules.swapAt(index, index + 1) } : nil,
+            onDelete: { draft.rules.remove(at: index) })
+        }
+      }
+    }
+  }
+
+  private var selectedBinding: Binding<String> {
+    Binding(
+      get: { draft.selected ?? "" },
+      set: { draft.selected = $0.isEmpty ? nil : $0 })
+  }
+
+  private var dnsTypeBinding: Binding<String> {
+    Binding(
+      get: { draft.dns?.type ?? "udp" },
+      set: { value in
+        let server = draft.dns?.server ?? "1.1.1.1"
+        draft.dns = DNSDraft(type: value, server: server)
+      })
+  }
+
+  private var dnsServerBinding: Binding<String> {
+    Binding(
+      get: { draft.dns?.server ?? "1.1.1.1" },
+      set: { value in
+        let type = draft.dns?.type ?? "udp"
+        draft.dns = DNSDraft(type: type, server: value)
+      })
+  }
+
+  private func checkBinding(_ key: WritableKeyPath<TunChecksDraft, String?>) -> Binding<String> {
+    Binding(
+      get: { draft.tunChecks[keyPath: key] ?? "" },
+      set: { draft.tunChecks[keyPath: key] = $0.isEmpty ? nil : $0 })
+  }
+
+  private func save() {
+    localError = ""
+    let text: String
+    do {
+      text = try draft.jsonText()
+    } catch {
+      localError = "无法序列化配置：\(error.localizedDescription)"
+      return
+    }
+    saving = true
+    Task {
+      let ok = await m.applyProfileText(text)
+      saving = false
+      if ok {
+        dismiss()
+      } else {
+        localError = m.error
+      }
+    }
+  }
+
+  private func editorCard<Content: View>(
+    _ title: String, icon: String, tint: Color, @ViewBuilder content: () -> Content
+  ) -> some View {
+    VStack(alignment: .leading, spacing: 12) {
+      CardTitle(title: title, icon: icon, tint: tint)
+      content()
+    }
+    .card()
+  }
+
+  private func editorField<Content: View>(
+    _ title: String, hint: String? = nil, @ViewBuilder content: () -> Content
+  ) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 14) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title).font(.callout)
+        if let hint {
+          Text(hint).font(.caption2).foregroundStyle(.secondary)
+        }
+      }
+      .frame(width: 140, alignment: .leading)
+      content()
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
+  private func labeledNumber(_ title: String, value: Binding<Int>) -> some View {
+    HStack(spacing: 6) {
+      Text(title).font(.caption).foregroundStyle(.secondary)
+      TextField("", value: value, format: .number)
+        .textFieldStyle(.roundedBorder)
+        .frame(width: 86)
+    }
+  }
+}
+
+struct NodeEditor: View {
+  @Binding var node: NodeDraft
+  let onDelete: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Image(systemName: "server.rack")
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(Brand.sky)
+        Text(node.label.isEmpty ? (node.tag.isEmpty ? "新节点" : node.tag) : node.label)
+          .font(.callout)
+          .fontWeight(.semibold)
+        Spacer()
+        Button(role: .destructive, action: onDelete) {
+          Image(systemName: "trash").font(.system(size: 11))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Brand.rose)
+        .help("删除节点")
+      }
+      HStack(spacing: 10) {
+        labeled("tag", text: $node.tag, prompt: "public-proxy")
+        labeled("显示名称", text: $node.label, prompt: "可选")
+      }
+      HStack(alignment: .bottom, spacing: 10) {
+        labeled("服务器", text: $node.server, prompt: "127.0.0.1")
+        VStack(alignment: .leading, spacing: 4) {
+          Text("端口").font(.caption).foregroundStyle(.secondary)
+          TextField("1080", value: $node.port, format: .number)
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 84)
+        }
+      }
+      HStack(spacing: 10) {
+        labeled("用户名", text: $node.username, prompt: "可选")
+        VStack(alignment: .leading, spacing: 4) {
+          Text("密码").font(.caption).foregroundStyle(.secondary)
+          SecureField("留空则从钥匙串读取", text: passwordBinding)
+            .textFieldStyle(.roundedBorder)
+        }
+      }
+      if node.tag == "corplink" && node.port == 1080 {
+        Label("本机飞连出口：TUN 会优先放行 Colima 和飞连控制域名。", systemImage: "shippingbox")
+          .font(.caption)
+          .foregroundStyle(Brand.violet)
+      }
+    }
+    .card()
+  }
+
+  private var passwordBinding: Binding<String> {
+    Binding(
+      get: { node.password ?? "" },
+      set: { node.password = $0.isEmpty ? nil : $0 })
+  }
+
+  private func labeled(_ title: String, text: Binding<String>, prompt: String) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(title).font(.caption).foregroundStyle(.secondary)
+      TextField(prompt, text: text).textFieldStyle(.roundedBorder)
+    }
+  }
+}
+
+struct GroupEditor: View {
+  @Binding var group: GroupDraft
+  let choices: [String]
+  let onDelete: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Image(systemName: "square.stack.3d.up")
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(Brand.violet)
+        Text(group.tag.isEmpty ? "新出口组" : group.tag)
+          .font(.callout)
+          .fontWeight(.semibold)
+        Spacer()
+        Button(role: .destructive, action: onDelete) {
+          Image(systemName: "trash").font(.system(size: 11))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Brand.rose)
+        .help("删除出口组")
+      }
+      HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("tag").font(.caption).foregroundStyle(.secondary)
+          TextField("office", text: $group.tag).textFieldStyle(.roundedBorder)
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          Text("当前选中").font(.caption).foregroundStyle(.secondary)
+          Picker("", selection: $group.selected) {
+            ForEach(group.outbounds.isEmpty ? ["direct"] : group.outbounds, id: \.self) { tag in
+              Text(tag).tag(tag)
+            }
+          }
+          .labelsHidden()
+          .pickerStyle(.menu)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        }
+      }
+      VStack(alignment: .leading, spacing: 5) {
+        Text("组成员").font(.caption).foregroundStyle(.secondary)
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 6) {
+            ForEach(choices, id: \.self) { tag in
+              let included = group.outbounds.contains(tag)
+              Button {
+                toggle(tag)
+              } label: {
+                HStack(spacing: 4) {
+                  Image(systemName: included ? "checkmark" : "plus")
+                    .font(.system(size: 8, weight: .bold))
+                  Text(tag).font(.system(size: 11, design: .monospaced))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .foregroundStyle(included ? Brand.violet : .secondary)
+                .background(
+                  (included ? Brand.violet : Color.secondary).opacity(0.11), in: Capsule())
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        }
+      }
+    }
+    .card()
+  }
+
+  private func toggle(_ tag: String) {
+    if let index = group.outbounds.firstIndex(of: tag) {
+      group.outbounds.remove(at: index)
+      if group.selected == tag {
+        group.selected = group.outbounds.first ?? "direct"
+      }
+    } else {
+      group.outbounds.append(tag)
+    }
+    if group.outbounds.isEmpty {
+      group.outbounds = ["direct"]
+      group.selected = "direct"
+    }
+  }
+}
+
+struct RuleEditor: View {
+  @Binding var rule: RuleDraft
+  let targets: [String]
+  let index: Int
+  let total: Int
+  let onMoveUp: (() -> Void)?
+  let onMoveDown: (() -> Void)?
+  let onDelete: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Text("\(index + 1)")
+          .font(.system(size: 11, weight: .semibold, design: .monospaced))
+          .foregroundStyle(.secondary)
+          .frame(width: 24, height: 24)
+          .background(Color.primary.opacity(0.06), in: Circle())
+        TextField("分类名称（可选）", text: $rule.label)
+          .textFieldStyle(.roundedBorder)
+        Button(action: { onMoveUp?() }) {
+          Image(systemName: "arrow.up").font(.system(size: 10, weight: .semibold))
+        }
+        .buttonStyle(.plain)
+        .disabled(onMoveUp == nil)
+        Button(action: { onMoveDown?() }) {
+          Image(systemName: "arrow.down").font(.system(size: 10, weight: .semibold))
+        }
+        .buttonStyle(.plain)
+        .disabled(onMoveDown == nil)
+        Button(role: .destructive, action: onDelete) {
+          Image(systemName: "trash").font(.system(size: 11))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Brand.rose)
+      }
+      LazyVGrid(
+        columns: [
+          GridItem(.flexible(), spacing: 12, alignment: .top),
+          GridItem(.flexible(), spacing: 12, alignment: .top),
+        ], alignment: .leading, spacing: 10
+      ) {
+        StringListField(
+          title: "精确域名", placeholder: "example.com", values: $rule.domains)
+        StringListField(
+          title: "域名后缀", placeholder: "corp.example.com", values: $rule.suffixes)
+        StringListField(
+          title: "IP 网段", placeholder: "10.0.0.0/8", values: $rule.cidrs)
+        StringListField(
+          title: "规则集", placeholder: "geosite-cn", values: $rule.ruleSets)
+      }
+      HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("网络").font(.caption).foregroundStyle(.secondary)
+          Picker("", selection: networkBinding) {
+            Text("全部").tag("")
+            Text("TCP").tag("tcp")
+            Text("UDP").tag("udp")
+          }
+          .labelsHidden()
+          .pickerStyle(.menu)
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          Text("动作").font(.caption).foregroundStyle(.secondary)
+          Picker("", selection: $rule.action) {
+            Text("转发").tag("route")
+            Text("拒绝").tag("reject")
+          }
+          .labelsHidden()
+          .pickerStyle(.menu)
+        }
+        if rule.action != "reject" {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("出口").font(.caption).foregroundStyle(.secondary)
+            Picker("", selection: $rule.outbound) {
+              ForEach(targets, id: \.self) { tag in
+                Text(tag).tag(tag)
+              }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(minWidth: 130)
+          }
+        }
+        Spacer()
+      }
+    }
+    .card()
+  }
+
+  private var networkBinding: Binding<String> {
+    Binding(
+      get: { rule.network ?? "" },
+      set: { rule.network = $0.isEmpty ? nil : $0 })
+  }
+}
+
+struct StringListField: View {
+  let title: String
+  let placeholder: String
+  @Binding var values: [String]
+  @State private var input = ""
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text(title).font(.caption).foregroundStyle(.secondary)
+      if !values.isEmpty {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 5) {
+            ForEach(Array(values.enumerated()), id: \.offset) { index, value in
+              HStack(spacing: 4) {
+                Text(value)
+                  .font(.system(size: 10.5, design: .monospaced))
+                Button {
+                  values.remove(at: index)
+                } label: {
+                  Image(systemName: "xmark")
+                    .font(.system(size: 7, weight: .bold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+              }
+              .padding(.horizontal, 7)
+              .padding(.vertical, 3)
+              .foregroundStyle(Brand.sky)
+              .background(Brand.sky.opacity(0.10), in: Capsule())
+            }
+          }
+        }
+      }
+      HStack(spacing: 6) {
+        TextField(placeholder, text: $input)
+          .textFieldStyle(.roundedBorder)
+          .onSubmit(add)
+        Button("添加", action: add)
+          .buttonStyle(QuietActionStyle())
+          .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+      }
+    }
+  }
+
+  private func add() {
+    let pieces = input.split(whereSeparator: {
+      [",", "，", " ", "\n", ";", "；"].contains($0)
+    })
+    for piece in pieces {
+      let value = String(piece).trimmingCharacters(in: .whitespacesAndNewlines)
+      if !value.isEmpty && !values.contains(value) {
+        values.append(value)
+      }
+    }
+    input = ""
+  }
+}
+
+struct RawEditorSheet: View {
+  @ObservedObject var m: Model
+  @State var text: String
+  @Environment(\.dismiss) private var dismiss
+  @State private var localError = ""
+  @State private var validation = ""
+  @State private var working = false
+  @State private var copied = false
+
+  init(m: Model, text: String) {
+    self.m = m
+    _text = State(initialValue: text)
+  }
+
+  private var lineCount: Int {
+    text.isEmpty ? 0 : text.split(separator: "\n", omittingEmptySubsequences: false).count
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 11) {
+        Image(systemName: "curlybraces")
+          .font(.system(size: 16, weight: .semibold))
+          .foregroundStyle(Brand.sky)
+          .frame(width: 36, height: 36)
+          .background(Brand.sky.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        VStack(alignment: .leading, spacing: 2) {
+          Text("编辑 profile.json").font(.title3.bold())
+          Text("完整 JSON 编辑；保存前会执行内核校验").font(.caption).foregroundStyle(.secondary)
+        }
+        Spacer()
+        Button {
+          if let pretty = Self.pretty(text) { text = pretty }
+        } label: {
+          Label("格式化", systemImage: "text.alignleft")
+        }
+        .buttonStyle(QuietActionStyle())
+        Button {
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(text, forType: .string)
+          copied = true
+          Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            copied = false
+          }
+        } label: {
+          Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc")
+        }
+        .buttonStyle(QuietActionStyle())
+      }
+      .padding(.horizontal, 22)
+      .padding(.vertical, 16)
+
+      Divider().opacity(0.45)
+
+      TextEditor(text: $text)
+        .font(.system(size: 12, design: .monospaced))
+        .autocorrectionDisabled()
+        .textEditorStyle(.plain)
+        .padding(10)
+        .background(Color(nsColor: .textBackgroundColor).opacity(0.55))
+        .overlay(
+          RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
+        .padding(18)
+
+      HStack(spacing: 10) {
+        if !localError.isEmpty {
+          Label(localError, systemImage: "exclamationmark.triangle.fill")
+            .font(.caption).foregroundStyle(Brand.rose).lineLimit(2)
+        } else if !validation.isEmpty {
+          Label(validation, systemImage: "checkmark.circle.fill")
+            .font(.caption).foregroundStyle(Brand.mint).lineLimit(2)
+        } else {
+          Text("\(lineCount) 行 · \(text.count) 字符")
+            .font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+        }
+        Spacer()
+        Button("仅校验") { validate() }
+          .buttonStyle(QuietActionStyle())
+          .disabled(working)
+        Button("取消") { dismiss() }
+          .keyboardShortcut(.cancelAction)
+        Button(working ? "正在处理…" : "校验并应用") { apply() }
+          .buttonStyle(ProminentActionStyle())
+          .disabled(working)
+          .keyboardShortcut(.defaultAction)
+      }
+      .padding(.horizontal, 22)
+      .padding(.vertical, 14)
+      .background(.regularMaterial)
+    }
+    .frame(minWidth: 760, idealWidth: 820, minHeight: 560, idealHeight: 640)
+    .onChange(of: text) { _, _ in
+      localError = ""
+      validation = ""
+    }
+    .onChange(of: m.busy) { _, busy in
+      if !busy && working { working = false }
+    }
+  }
+
+  static func pretty(_ text: String) -> String? {
+    guard let data = text.data(using: .utf8),
+      let object = try? JSONSerialization.jsonObject(with: data),
+      let pretty = try? JSONSerialization.data(
+        withJSONObject: object,
+        options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    else { return nil }
+    return String(decoding: pretty, as: UTF8.self)
+  }
+
+  private func syntaxCheck() -> String? {
+    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return "内容为空"
+    }
+    guard let data = text.data(using: .utf8) else { return "无法读取文本" }
+    do {
+      _ = try JSONSerialization.jsonObject(with: data)
+      return nil
+    } catch {
+      return "JSON 语法错误：\(error.localizedDescription)"
+    }
+  }
+
+  private func validate() {
+    localError = ""
+    validation = ""
+    if let error = syntaxCheck() {
+      localError = error
+      return
+    }
+    working = true
+    Task {
+      let result = await m.validateProfileText(text)
+      working = false
+      if let result {
+        localError = result
+      } else {
+        validation = "配置校验通过"
+      }
+    }
+  }
+
+  private func apply() {
+    localError = ""
+    validation = ""
+    if let error = syntaxCheck() {
+      localError = error
+      return
+    }
+    working = true
+    Task {
+      let ok = await m.applyProfileText(text)
+      working = false
+      if ok {
+        dismiss()
+      } else {
+        localError = m.error
+      }
+    }
+  }
+}

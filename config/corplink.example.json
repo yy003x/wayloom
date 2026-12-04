@@ -1,0 +1,8 @@
+{
+  "company_name": "",
+  "username": "",
+  "platform": "lark",
+  "socks5_listen": "0.0.0.0:1080",
+  "force_protocol": "tcp",
+  "route_mode": "split"
+}

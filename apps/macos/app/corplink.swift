@@ -1,0 +1,405 @@
+import SwiftUI
+
+private struct CorpLinkStatus: Decodable {
+  let vm: String
+  let container: String
+  let auth: String
+  let configured: Bool
+}
+
+@MainActor final class CorpLinkModel: ObservableObject {
+  @Published fileprivate var status: CorpLinkStatus?
+  @Published var working = ""
+  @Published var message = ""
+  @Published var error = ""
+  @Published var statusError = ""
+  let loginURL = URL(string: "http://127.0.0.1:18080/")!
+  private let bash = URL(fileURLWithPath: "/bin/bash")
+  private let script = Bundle.main.bundleURL.appendingPathComponent(
+    "Contents/Resources/corplink/scripts/corplink/stack.sh").path
+
+  func refresh() async {
+    guard working.isEmpty else { return }
+    do {
+      let value = try await readStatus()
+      if working.isEmpty {
+        status = value
+        statusError = ""
+      }
+    } catch {
+      if working.isEmpty {
+        status = nil
+        statusError = error.localizedDescription
+      }
+    }
+  }
+
+  private func readStatus() async throws -> CorpLinkStatus {
+    let text = try await runTool(bash, [script, "status"])
+    return try JSONDecoder().decode(CorpLinkStatus.self, from: Data(text.utf8))
+  }
+
+  func change(start: Bool, company: String = "") async {
+    guard working.isEmpty else { return }
+    let setup = start && status?.configured == false
+    let code = company.trimmingCharacters(in: .whitespacesAndNewlines)
+    if setup && (code.isEmpty || code.contains(where: { $0.isNewline })) {
+      error = "请输入一行飞连企业识别码。"
+      return
+    }
+    working = start ? "正在启动 Colima 与飞连容器…" : "正在停止飞连与 Colima…"
+    error = ""
+    statusError = ""
+    message = ""
+    defer { working = "" }
+    do {
+      let action = start ? (setup ? "init" : "start") : "stop"
+      let result = try await runTool(bash, [script, action], setup ? code + "\n" : nil)
+      status = try await readStatus()
+      if start && status?.auth == "pending" {
+        NSWorkspace.shared.open(loginURL)
+      }
+      if !start && status?.vm == "Running" {
+        message = result
+      }
+    } catch {
+      self.error = error.localizedDescription
+      status = try? await readStatus()
+    }
+  }
+}
+
+struct CorpLinkView: View {
+  @ObservedObject var model: CorpLinkModel
+  @State private var company = ""
+
+  private var phase: Phase {
+    guard let status = model.status else { return .unknown }
+    if !status.configured { return .unconfigured }
+    if status.vm == "Absent" || status.vm == "Stopped" { return .stopped }
+    switch status.auth {
+    case "ready": return .ready
+    case "pending": return .pending
+    case "failed": return .failed
+    case "connecting": return .connecting
+    default: return status.container == "running" ? .connecting : .stopped
+    }
+  }
+
+  private enum Phase {
+    case ready, pending, failed, connecting, stopped, unconfigured, unknown
+
+    var title: String {
+      switch self {
+      case .ready: "飞连出口已就绪"
+      case .pending: "等待飞书授权"
+      case .failed: "飞连连接失败"
+      case .connecting: "飞连正在连接"
+      case .stopped: "飞连已停止"
+      case .unconfigured: "尚未配置飞连"
+      case .unknown: "正在读取飞连状态"
+      }
+    }
+
+    var subtitle: String {
+      switch self {
+      case .ready: "本机 127.0.0.1:1080 已可用于公司内网分流"
+      case .pending: "在浏览器完成飞书确认后会自动进入就绪状态"
+      case .failed: "请查看日志，必要时重新授权或重启容器"
+      case .connecting: "容器已启动，正在等待首次隧道握手"
+      case .stopped: "启动后提供 SOCKS5 1080 出口"
+      case .unconfigured: "输入企业识别码并启动，首次需要完成飞书授权"
+      case .unknown: "正在查询 Colima 与容器状态"
+      }
+    }
+
+    var tint: Color {
+      switch self {
+      case .ready: Brand.mint
+      case .pending, .connecting: Brand.amber
+      case .failed: Brand.rose
+      default: .secondary
+      }
+    }
+
+    var icon: String {
+      switch self {
+      case .ready: "checkmark.circle.fill"
+      case .pending: "person.badge.clock.fill"
+      case .failed: "exclamationmark.triangle.fill"
+      case .connecting: "arrow.triangle.2.circlepath"
+      case .stopped: "pause.circle.fill"
+      case .unconfigured: "shippingbox"
+      case .unknown: "circle.dotted"
+      }
+    }
+  }
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 18) {
+        PageHeader(title: "飞连出口", subtitle: "在 Colima 中运行飞连客户端，为本机提供 SOCKS5 出口") {
+          Button {
+            Task { await model.refresh() }
+          } label: {
+            Label("刷新", systemImage: "arrow.clockwise")
+          }
+          .buttonStyle(QuietActionStyle())
+          .disabled(!model.working.isEmpty)
+        }
+
+        hero
+
+        if let status = model.status {
+          steps(status)
+          actionCard(status)
+          if status.auth == "ready" { usageCard }
+        } else if model.statusError.isEmpty {
+          ProgressView("正在读取飞连状态…")
+            .frame(maxWidth: .infinity)
+            .padding(40)
+            .card()
+        } else {
+          EmptyStateView(
+            icon: "exclamationmark.triangle", title: "无法读取飞连状态",
+            message: model.statusError)
+            .card()
+        }
+
+        Label(
+          "停止飞连时会一并关闭 Colima；如果还有其它容器在运行，Colima 会继续保留。宿主机的 sing-box 和 TUN 由「概览」单独控制。",
+          systemImage: "info.circle"
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 2)
+      }
+      .padding(24)
+    }
+    .task {
+      while !Task.isCancelled {
+        await model.refresh()
+        try? await Task.sleep(for: .seconds(5))
+      }
+    }
+  }
+
+  private var hero: some View {
+    HStack(alignment: .top, spacing: 18) {
+        Image(systemName: "shippingbox.fill")
+          .font(.system(size: 26, weight: .semibold))
+          .foregroundStyle(Brand.mint)
+          .frame(width: 58, height: 58)
+          .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        VStack(alignment: .leading, spacing: 7) {
+          HStack(spacing: 6) {
+            Circle().fill(phase.tint).frame(width: 7, height: 7)
+            Text(phase.title)
+              .font(.system(size: 11, weight: .semibold, design: .rounded))
+              .foregroundStyle(.white.opacity(0.86))
+            Text("· Docker")
+              .font(.system(size: 11, weight: .medium, design: .rounded))
+              .foregroundStyle(.white.opacity(0.42))
+          }
+          Text(phase.subtitle)
+            .font(.system(size: 21, weight: .bold, design: .rounded))
+            .foregroundStyle(.white)
+            .fixedSize(horizontal: false, vertical: true)
+          HStack(spacing: 9) {
+            heroPill("SOCKS5", "127.0.0.1:1080", "network")
+            heroPill("授权页", "127.0.0.1:18080", "person.badge.key")
+          }
+        }
+        Spacer(minLength: 0)
+      }
+    .padding(24)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background {
+      ZStack(alignment: .topLeading) {
+        RoundedRectangle(cornerRadius: 22, style: .continuous)
+          .fill(Brand.hero)
+        Circle()
+          .fill(Brand.violet.opacity(0.22))
+          .frame(width: 240, height: 240)
+          .offset(x: 280, y: -100)
+      }
+      .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+    .shadow(color: Brand.ink.opacity(0.18), radius: 18, y: 8)
+  }
+
+  private func heroPill(_ title: String, _ value: String, _ icon: String) -> some View {
+    HStack(spacing: 7) {
+      Image(systemName: icon)
+        .font(.system(size: 10, weight: .semibold))
+        .foregroundStyle(.white.opacity(0.5))
+      VStack(alignment: .leading, spacing: 1) {
+        Text(title)
+          .font(.system(size: 9, weight: .semibold, design: .rounded))
+          .foregroundStyle(.white.opacity(0.5))
+        Text(value)
+          .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+          .foregroundStyle(.white.opacity(0.92))
+      }
+    }
+    .padding(.horizontal, 10)
+    .padding(.vertical, 6)
+    .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+  }
+
+  private func steps(_ status: CorpLinkStatus) -> some View {
+    LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12)], spacing: 12) {
+      StepCard(
+        index: 1, title: "Colima 虚拟机",
+        value: ["Running": "运行中", "Stopped": "已停止", "Absent": "尚未创建"][status.vm]
+          ?? status.vm,
+        done: status.vm == "Running", icon: "desktopcomputer")
+      StepCard(
+        index: 2, title: "飞连容器",
+        value: ["running": "运行中", "stopped": "已停止", "exited": "已退出"][status.container]
+          ?? status.container,
+        done: status.container == "running", icon: "shippingbox")
+      StepCard(
+        index: 3, title: "飞书授权",
+        value: ["ready": "已就绪", "pending": "等待授权", "failed": "失败", "connecting": "连接中"][status.auth]
+          ?? status.auth,
+        done: status.auth == "ready",
+        icon: "person.badge.key")
+    }
+  }
+
+  private func actionCard(_ status: CorpLinkStatus) -> some View {
+    VStack(alignment: .leading, spacing: 14) {
+      CardTitle(
+        title: "控制", subtitle: "启动、授权与停止",
+        icon: "switch.2", tint: Brand.sky)
+
+      if !status.configured {
+        editorField("企业识别码") {
+          TextField("输入飞连企业识别码", text: $company)
+            .textFieldStyle(.roundedBorder)
+            .frame(maxWidth: 320)
+        }
+        Text("首次启动会在浏览器打开飞书授权，授权完成后状态会自动变为“已就绪”。")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+
+      HStack(spacing: 9) {
+        Button {
+          Task { await model.change(start: true, company: company) }
+        } label: {
+          Label("启动飞连", systemImage: "play.fill")
+        }
+        .buttonStyle(ProminentActionStyle())
+        .accessibilityIdentifier("corplink-start")
+        .disabled(
+          status.container == "running"
+            || (!status.configured
+              && company.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+
+        Button {
+          Task { await model.change(start: false) }
+        } label: {
+          Label("停止飞连", systemImage: "stop.fill")
+        }
+        .buttonStyle(QuietActionStyle())
+        .accessibilityIdentifier("corplink-stop")
+        .disabled(status.vm == "Stopped" || status.vm == "Absent")
+
+        if status.auth == "pending" {
+          Link(destination: model.loginURL) {
+            Label("打开飞书授权", systemImage: "arrow.up.forward.square")
+          }
+          .buttonStyle(QuietActionStyle())
+        }
+        Spacer()
+      }
+
+      if !model.working.isEmpty {
+        HStack(spacing: 8) {
+          ProgressView().controlSize(.small)
+          Text(model.working).font(.callout).foregroundStyle(.secondary)
+        }
+      }
+      if !model.message.isEmpty {
+        Text(model.message).font(.callout).textSelection(.enabled)
+      }
+      if !model.error.isEmpty {
+        Label(model.error, systemImage: "exclamationmark.triangle.fill")
+          .font(.callout).foregroundStyle(Brand.rose).textSelection(.enabled)
+      }
+      if !model.statusError.isEmpty {
+        Label(model.statusError, systemImage: "exclamationmark.triangle.fill")
+          .font(.callout).foregroundStyle(Brand.rose).textSelection(.enabled)
+      }
+    }
+    .card()
+  }
+
+  private var usageCard: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      CardTitle(
+        title: "接入分流", subtitle: "把公司内网流量交给飞连出口",
+        icon: "arrow.triangle.branch", tint: Brand.violet)
+      Text("在「节点与规则」中确认存在 tag 为 corplink、地址为 127.0.0.1:1080 的节点，并让公司网段规则指向该节点。")
+        .font(.callout)
+        .foregroundStyle(.secondary)
+      HStack(spacing: 8) {
+        Chip(text: "corplink", tint: Brand.violet, mono: true)
+        Image(systemName: "arrow.right")
+          .font(.system(size: 9, weight: .bold))
+          .foregroundStyle(.tertiary)
+        Chip(text: "127.0.0.1:1080", tint: Brand.sky, mono: true)
+        Image(systemName: "arrow.right")
+          .font(.system(size: 9, weight: .bold))
+          .foregroundStyle(.tertiary)
+        Chip(text: "公司内网", tint: Brand.mint)
+      }
+      Text("完整示例见 config/sing-box/profile.routing.example.json。开启 TUN 时，Colima 与飞连控制域名会自动直连，避免外层连接被 TUN 捕获。")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+    .card()
+  }
+
+  private func editorField<Content: View>(
+    _ title: String, @ViewBuilder content: () -> Content
+  ) -> some View {
+    HStack(alignment: .center, spacing: 14) {
+      Text(title).font(.callout).foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
+      content()
+      Spacer()
+    }
+  }
+}
+
+private struct StepCard: View {
+  let index: Int
+  let title: String
+  let value: String
+  let done: Bool
+  let icon: String
+
+  var body: some View {
+    HStack(spacing: 11) {
+      ZStack {
+        Circle()
+          .fill((done ? Brand.mint : Brand.sky).opacity(0.12))
+          .frame(width: 32, height: 32)
+        Image(systemName: done ? "checkmark" : icon)
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(done ? Brand.mint : Brand.sky)
+      }
+      VStack(alignment: .leading, spacing: 2) {
+        Text("\(index). \(title)")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        Text(value).font(.callout).fontWeight(.semibold)
+      }
+      Spacer(minLength: 0)
+    }
+    .card(padding: 13)
+  }
+}

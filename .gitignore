@@ -1,0 +1,17 @@
+/target/
+/build/
+/dist/
+/.env
+.env.*
+*.p12
+*.pfx
+/config/corplink.json
+/config/sing-box/profile.json
+/corplink_cookies.json
+/.cargo/config.toml
+!/.env.example
+__pycache__/
+.DS_Store
+!/providers/corplink/vendor/
+/providers/corplink/vendor/*
+!/providers/corplink/vendor/boringtun/

@@ -1,0 +1,458 @@
+use super::{dns, macos::output, manager};
+use crate::config::{TUN_V4, TUN_V6};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fs, path::Path, process::Command, thread, time::Duration};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Route {
+    device: String,
+    device_index: u32,
+    destination: String,
+    gateway: String,
+    host: bool,
+}
+
+fn routes_in(table: &str) -> Vec<Route> {
+    table
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.split_whitespace();
+            let (destination, gateway, flags, device) = (
+                columns.next()?,
+                columns.next()?,
+                columns.next()?,
+                columns.next()?,
+            );
+            let number = device.strip_prefix("utun")?;
+            if number.parse::<u32>().is_err()
+                || !matches!(gateway, TUN_V4 | TUN_V6)
+                || !flags.contains('G')
+                || flags.contains('I')
+            {
+                return None;
+            }
+            Some(Route {
+                device: device.into(),
+                device_index: unsafe {
+                    libc::if_nametoindex(std::ffi::CString::new(device).ok()?.as_ptr())
+                },
+                destination: destination.into(),
+                gateway: gateway.into(),
+                host: flags.contains('H'),
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn routes() -> Result<Vec<Route>> {
+    let table = output(Command::new("/usr/sbin/netstat").args(["-rnW"]))?;
+    ensure!(
+        table.lines().any(|line| line.starts_with("Destination")),
+        "无法读取 macOS 路由表"
+    );
+    Ok(routes_in(&table))
+}
+
+fn interface_owns_gateway(interfaces: &str, route: &Route) -> bool {
+    let mut device = "";
+    for line in interfaces.lines() {
+        if !line.starts_with(char::is_whitespace) {
+            device = line.split(':').next().unwrap_or("");
+        } else if device == route.device {
+            let mut fields = line.split_whitespace();
+            if matches!(fields.next(), Some("inet" | "inet6"))
+                && fields.next() == Some(&route.gateway)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn owned_routes() -> Result<Vec<Route>> {
+    let interfaces = output(Command::new("/sbin/ifconfig").arg("-a"))?;
+    Ok(routes()?
+        .into_iter()
+        .filter(|r| interface_owns_gateway(&interfaces, r))
+        .collect())
+}
+
+pub(super) fn process_routes(job: &str) -> Result<Vec<Route>> {
+    let Some(pid) = job
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("pid = "))
+    else {
+        return Ok(Vec::new());
+    };
+    let pid: u32 = pid.parse()?;
+    let files = Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-p", &pid.to_string(), "-Fn"])
+        .output()?;
+    // Darwin 用控制套接字的 unit - 1 命名 utun。仅匹配受管 PID 自己打开的设备。
+    let descriptors = String::from_utf8(files.stdout)?;
+    let devices: Vec<_> = descriptors.lines().filter_map(utun_device).collect();
+    Ok(owned_routes()?
+        .into_iter()
+        .filter(|r| r.device_index != 0 && devices.contains(&r.device))
+        .collect())
+}
+
+fn utun_device(line: &str) -> Option<String> {
+    let socket = line
+        .strip_prefix("n[ctl com.apple.net.utun_control id ")?
+        .strip_suffix(']')?;
+    let (_, unit) = socket.split_once(" unit ")?;
+    Some(format!("utun{}", unit.parse::<u32>().ok()?.checked_sub(1)?))
+}
+
+// 特权后台只读取自己在卸载受管任务前写入的记录，客户端不能指定网卡、目标或网关。
+pub(super) fn repair_routes(receipt: &Path) -> Result<()> {
+    let saved: Vec<Route> = serde_json::from_slice(
+        &fs::read(receipt).context("缺少后台记录的路由归属，无法自动删除")?,
+    )?;
+    ensure!(
+        !saved.is_empty(),
+        "后台未能核实原 TUN 进程持有的网卡，无法自动删除路由"
+    );
+    for route in &saved {
+        let table = output(Command::new("/usr/sbin/netstat").args(["-rnW"]))?;
+        if !routes_in(&table).contains(route) {
+            continue;
+        }
+        let interfaces = output(Command::new("/sbin/ifconfig").arg("-a"))?;
+        if interfaces.lines().any(|l| {
+            l.split_once(':')
+                .is_some_and(|(name, _)| name == route.device)
+        }) && !interface_owns_gateway(&interfaces, route)
+        {
+            bail!("{} 已被重新分配，无法安全清理路由", route.device);
+        }
+        // 同一目的前缀可能还有另一个非接口限定路由，无法唯一定位时保留现场。
+        let family = if route.gateway == TUN_V6 {
+            "Internet6:"
+        } else {
+            "Internet:"
+        };
+        ensure!(
+            table
+                .lines()
+                .skip_while(|l| *l != family)
+                .skip(1)
+                .take_while(|l| !l.is_empty())
+                .filter(|line| {
+                    let fields: Vec<_> = line.split_whitespace().take(4).collect();
+                    fields.len() == 4 && fields[0] == route.destination && !fields[2].contains('I')
+                })
+                .count()
+                == 1,
+            "路由 {} 有多个出口，无法安全清理",
+            route.destination
+        );
+        let destination = route_destination(route)?;
+        output(Command::new("/sbin/route").args([
+            "-n",
+            "delete",
+            if route.gateway == TUN_V4 {
+                "-inet"
+            } else {
+                "-inet6"
+            },
+            if route.host { "-host" } else { "-net" },
+            &destination,
+            &route.gateway,
+            "-ifp",
+            &route.device,
+        ]))
+        .with_context(|| format!("释放 {} 上的路由 {} 失败", route.device, route.destination))?;
+    }
+    ensure!(
+        !routes()?.iter().any(|r| saved.contains(r)),
+        "TUN 路由尚未释放"
+    );
+    fs::remove_file(receipt)?;
+    Ok(())
+}
+
+fn route_destination(route: &Route) -> Result<String> {
+    // netstat 会把 1.0.0.0/8 写作 1，把 128.0.0.0/1 写作 128.0/1。
+    if route.gateway == TUN_V6 || route.destination == "default" || route.host {
+        return Ok(route.destination.clone());
+    }
+    let (ip, prefix) = route
+        .destination
+        .split_once('/')
+        .map_or((route.destination.as_str(), None), |(ip, p)| (ip, Some(p)));
+    let mut parts: Vec<u8> = ip
+        .split('.')
+        .map(str::parse)
+        .collect::<std::result::Result<_, _>>()?;
+    ensure!(parts.len() <= 4, "无效 IPv4 路由");
+    let width = match prefix {
+        Some(p) => p.parse::<u8>()?,
+        None => (8 * parts.len()) as u8,
+    };
+    ensure!(width <= 32, "无效 IPv4 前缀");
+    parts.resize(4, 0);
+    Ok(format!(
+        "{}.{}.{}.{}/{width}",
+        parts[0], parts[1], parts[2], parts[3]
+    ))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+enum ProxyKind {
+    Http,
+    Https,
+    Socks,
+}
+
+impl ProxyKind {
+    fn keys(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Http => ("HTTP", "-setwebproxystate"),
+            Self::Https => ("HTTPS", "-setsecurewebproxystate"),
+            Self::Socks => ("SOCKS", "-setsocksfirewallproxystate"),
+        }
+    }
+}
+
+fn proxy_kinds(settings: &str, port: u16) -> Vec<ProxyKind> {
+    let fields: BTreeMap<_, _> = settings
+        .lines()
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter(|line| !line.starts_with(' '))
+        .filter_map(|line| line.split_once(" : "))
+        .collect();
+    [ProxyKind::Http, ProxyKind::Https, ProxyKind::Socks]
+        .into_iter()
+        .filter(|kind| {
+            let (key, _) = kind.keys();
+            fields.get(format!("{key}Enable").as_str()) == Some(&"1")
+                && fields.get(format!("{key}Proxy").as_str()) == Some(&"127.0.0.1")
+                && fields
+                    .get(format!("{key}Port").as_str())
+                    .and_then(|v| v.parse::<u16>().ok())
+                    == Some(port)
+        })
+        .collect()
+}
+
+pub(crate) fn effective_proxy(port: u16) -> Result<bool> {
+    Ok(!proxy_kinds(
+        &output(Command::new("/usr/sbin/scutil").arg("--proxy"))?,
+        port,
+    )
+    .is_empty())
+}
+
+#[derive(Serialize, Deserialize)]
+struct ProxyLease {
+    service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    service_error: Option<String>,
+    port: u16,
+    kinds: Vec<ProxyKind>,
+}
+
+impl ProxyLease {
+    fn current(&self, service: &str) -> Result<Vec<ProxyKind>> {
+        let settings = dns::dictionary(&format!("Setup:/Network/Service/{service}/Proxies"))?;
+        Ok(proxy_kinds(&settings, self.port)
+            .into_iter()
+            .filter(|k| self.kinds.contains(k))
+            .collect())
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct NetworkRelease {
+    routes: Vec<Route>,
+    proxy: Option<ProxyLease>,
+    #[serde(default)]
+    pub(crate) suspended: bool,
+    #[serde(default)]
+    pub(crate) refresh_dns: bool,
+}
+
+impl NetworkRelease {
+    pub(crate) fn from_saved(bytes: &[u8]) -> Result<Self> {
+        let saved: serde_json::Value = serde_json::from_slice(bytes)?;
+        let had_tun = saved["refresh_dns"].as_bool();
+        let mut record: Self = serde_json::from_value(saved)?;
+        // 旧版在没有受管 TUN 时会明确写入 false，却可能依据 applied.json 登记别人的路由。
+        // 更早的记录没有该字段，此时仍保留原有归属证据。
+        if had_tun == Some(false) {
+            record.routes.clear();
+        }
+        Ok(record)
+    }
+
+    pub(crate) fn capture(tun: bool, proxy_port: Option<u16>, refresh_dns: bool) -> Result<Self> {
+        let routes = if tun { owned_routes()? } else { Vec::new() };
+        let mut proxy = None;
+        if let Some(port) = proxy_port {
+            let effective = output(Command::new("/usr/sbin/scutil").arg("--proxy"))?;
+            let kinds = proxy_kinds(&effective, port);
+            if !kinds.is_empty() {
+                let service = dns::primary_service();
+                proxy = Some(ProxyLease {
+                    service_error: service.as_ref().err().map(|e| format!("{e:#}")),
+                    service: service.ok(),
+                    port,
+                    kinds,
+                });
+            }
+        }
+        Ok(Self {
+            routes,
+            proxy,
+            refresh_dns,
+            suspended: false,
+        })
+    }
+
+    pub(crate) fn remaining_routes(&self) -> Result<Vec<Route>> {
+        if self.routes.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(routes()?
+            .into_iter()
+            .filter(|r| self.routes.contains(r))
+            .collect())
+    }
+
+    pub(crate) fn pending(&self) -> Result<Option<String>> {
+        let mut reasons = Vec::new();
+        let routes = self.remaining_routes()?;
+        if let Some(first) = routes.first() {
+            reasons.push(format!(
+                "TUN 路由仍占用（{}，{} 条）",
+                first.device,
+                routes.len()
+            ));
+        }
+        if let Some(proxy) = &self.proxy {
+            let effective = output(Command::new("/usr/sbin/scutil").arg("--proxy"))?;
+            let active = proxy_kinds(&effective, proxy.port)
+                .iter()
+                .any(|k| proxy.kinds.contains(k));
+            let endpoint = format!("macOS 系统代理仍指向 127.0.0.1:{}", proxy.port);
+            match proxy.service.as_deref() {
+                Some(id) if !proxy.current(id)?.is_empty() => reasons.push(endpoint),
+                Some(id) if active => match dns::primary_service() {
+                    Ok(current) if current == id => reasons.push(endpoint),
+                    Err(e) => reasons.push(format!("{endpoint}，无法确认当前网络服务（{e:#}）")),
+                    _ => {}
+                },
+                None if active => reasons.push(format!(
+                    "{endpoint}，请检查系统代理设置（{}）",
+                    proxy
+                        .service_error
+                        .as_deref()
+                        .unwrap_or("无法确认所属网络服务")
+                )),
+                _ => {}
+            }
+        }
+        Ok((!reasons.is_empty()).then(|| reasons.join("，")))
+    }
+
+    fn wait(&self) -> Result<()> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while let Some(reason) = self.pending()? {
+            ensure!(
+                std::time::Instant::now() < deadline,
+                "代理已退出，{reason}。可重试清理"
+            );
+            thread::sleep(Duration::from_millis(150));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(&self, retry: bool) -> Result<()> {
+        if retry || self.wait().is_err() {
+            self.retry().context("清理网络接管失败")?;
+            self.wait()?;
+        }
+        if self.refresh_dns {
+            manager::refresh_dns()?;
+        }
+        Ok(())
+    }
+
+    fn retry(&self) -> Result<()> {
+        if let Some(proxy) = &self.proxy
+            && let Some(id) = proxy.service.as_deref()
+            && let Some(name) = dns::service_name(id)?
+        {
+            for kind in &proxy.kinds {
+                if proxy.current(id)?.contains(kind) {
+                    output(Command::new("/usr/sbin/networksetup").args([
+                        kind.keys().1,
+                        &name,
+                        "off",
+                    ]))?;
+                }
+            }
+        }
+        if !self.remaining_routes()?.is_empty() {
+            manager::repair_routes(self.suspended)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_tun_snapshot_does_not_keep_foreign_routes_pending() {
+        let mut saved = serde_json::json!({
+            "routes": [{"device":"utun7","device_index":7,"destination":"default",
+                        "gateway":TUN_V4,"host":false}],
+            "proxy":{"service":"previous-service","port":2080,"kinds":[]}
+        });
+        let read = |saved: &serde_json::Value| {
+            NetworkRelease::from_saved(&serde_json::to_vec(saved).unwrap()).unwrap()
+        };
+        assert_eq!(read(&saved).routes.len(), 1);
+        saved["refresh_dns"] = true.into();
+        assert_eq!(read(&saved).routes.len(), 1);
+        saved["refresh_dns"] = false.into();
+        let record = read(&saved);
+        assert!(record.routes.is_empty());
+        assert!(record.proxy.is_some());
+    }
+
+    #[test]
+    fn identifies_both_families_and_excludes_foreign_and_scoped_routes() {
+        assert_eq!(
+            utun_device("n[ctl com.apple.net.utun_control id 5 unit 8]").as_deref(),
+            Some("utun7")
+        );
+        assert_eq!(utun_device("n[ctl other id 5 unit 8]"), None);
+        let table = "1 172.30.254.1 UGSc utun7\n2000::/3 fd12:3456:789a::1 UGSc utun7\ndefault fe80::%utun2 UGcIg utun2\n128.0/1 172.30.254.1 UGScI utun7\ndefault 172.30.254.1 UGSc en0";
+        let routes = routes_in(table);
+        assert_eq!(routes.len(), 2);
+        let interfaces = "utun7: flags=\n inet 172.30.254.1 --> 172.30.254.1\n inet6 fd12:3456:789a::1 prefixlen 126";
+        assert!(routes.iter().all(|r| interface_owns_gateway(interfaces, r)));
+        assert_eq!(route_destination(&routes[0]).unwrap(), "1.0.0.0/8");
+        assert_eq!(
+            route_destination(&routes_in("128.0/1 172.30.254.1 UGSc utun7")[0]).unwrap(),
+            "128.0.0.0/1"
+        );
+        assert!(!interface_owns_gateway(
+            &interfaces.replace("utun7", "utun8"),
+            &routes[0]
+        ));
+    }
+
+    #[test]
+    fn tracks_each_loopback_proxy_without_claiming_foreign_or_nested_settings() {
+        let settings = "  HTTPEnable : 1\n  HTTPProxy : 127.0.0.1\n  HTTPPort : 2080\n  HTTPSEnable : 1\n  HTTPSProxy : 127.0.0.1\n  HTTPSPort : 3128\n    SOCKSEnable : 1\n    SOCKSProxy : 127.0.0.1\n    SOCKSPort : 2080";
+        assert_eq!(proxy_kinds(settings, 2080), [ProxyKind::Http]);
+    }
+}

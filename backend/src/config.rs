@@ -1,0 +1,540 @@
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::net::IpAddr;
+
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+pub const EXAMPLE: &str = include_str!("../../config/sing-box/profile.example.json");
+pub(crate) const TUN_V4: &str = "172.30.254.1";
+pub(crate) const TUN_V6: &str = "fd12:3456:789a::1";
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    #[serde(default, skip_serializing_if = "RoutingMode::is_rule")]
+    pub mode: RoutingMode,
+    pub tun: bool,
+    pub system_proxy: bool,
+    pub mixed_port: u16,
+    pub api_port: u16,
+    #[serde(flatten, with = "dns_fields")]
+    pub dns: Option<DnsUpstream>,
+    #[serde(default)]
+    pub tun_checks: TunChecks,
+    pub nodes: Vec<Node>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Group>,
+    pub rules: Vec<Rule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<String>,
+    #[serde(rename = "final")]
+    pub fallback: String,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoutingMode {
+    #[default]
+    Rule,
+    Global,
+    Direct,
+}
+
+impl RoutingMode {
+    pub fn is_rule(&self) -> bool {
+        *self == Self::Rule
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TunChecks {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overseas_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domestic_url: Option<String>,
+    pub public_url: String,
+}
+
+impl TunChecks {
+    pub(crate) fn targets(&self, mode: RoutingMode) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            ("公司内网", self.company_url.as_deref()),
+            ("国外", self.overseas_url.as_deref()),
+            ("国内", self.domestic_url.as_deref()),
+        ]
+        .into_iter()
+        .filter(move |_| mode.is_rule())
+        .filter_map(|(label, url)| Some((label, url?)))
+        .chain([("其他", self.public_url.as_str())])
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DnsUpstream {
+    #[serde(rename = "type")]
+    transport: DnsTransport,
+    server: IpAddr,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum DnsTransport {
+    Udp,
+    Https,
+}
+
+mod dns_fields {
+    use super::*;
+
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fields {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dns: Option<DnsUpstream>,
+        #[serde(skip_serializing)]
+        dns_server: Option<IpAddr>,
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<DnsUpstream>, D::Error> {
+        let fields = Fields::deserialize(d)?;
+        Ok(fields.dns.or_else(|| {
+            fields.dns_server.map(|server| DnsUpstream {
+                transport: DnsTransport::Udp,
+                server,
+            })
+        }))
+    }
+
+    pub fn serialize<S: serde::Serializer>(
+        dns: &Option<DnsUpstream>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        Fields {
+            dns: dns.clone(),
+            dns_server: None,
+        }
+        .serialize(s)
+    }
+}
+
+impl Default for TunChecks {
+    fn default() -> Self {
+        Self {
+            company_url: None,
+            overseas_url: None,
+            domestic_url: None,
+            public_url: "https://www.apple.com/library/test/success.html".into(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub tag: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    pub server: String,
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub username: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    pub tag: String,
+    pub outbounds: Vec<String>,
+    pub selected: String,
+}
+
+fn valid_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 64
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+impl Node {
+    pub(crate) fn is_corplink(&self) -> bool {
+        self.tag == "corplink"
+            && self.port == 1080
+            && matches!(self.server.as_str(), "127.0.0.1" | "localhost" | "::1")
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domain: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domain_suffix: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ip_cidr: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rule_set: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub outbound: String,
+}
+
+impl Rule {
+    fn domain_match(&self) -> Option<Value> {
+        let sites: Vec<_> = self
+            .rule_set
+            .iter()
+            .filter(|s| s.starts_with("geosite-"))
+            .collect();
+        let mut fields = serde_json::Map::new();
+        if !self.domain.is_empty() {
+            fields.insert("domain".into(), json!(self.domain));
+        }
+        if !self.domain_suffix.is_empty() {
+            fields.insert("domain_suffix".into(), json!(self.domain_suffix));
+        }
+        if !sites.is_empty() {
+            fields.insert("rule_set".into(), json!(sites));
+        }
+        (!fields.is_empty()).then_some(Value::Object(fields))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    pub profile: Profile,
+    pub secret: String,
+    pub passwords: BTreeMap<String, String>,
+}
+
+fn domain(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 253
+        && name.trim_end_matches('.').split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+impl Profile {
+    fn default_selection(&self) -> &str {
+        self.selected
+            .as_deref()
+            .unwrap_or(match self.groups.as_slice() {
+                [group] => &group.tag,
+                _ => "direct",
+            })
+    }
+
+    fn remote_outbound(&self, outbound: &str) -> bool {
+        let tag = if outbound == "selected" {
+            self.default_selection()
+        } else {
+            outbound
+        };
+        self.groups
+            .iter()
+            .find(|g| g.tag == tag)
+            .map_or(tag, |g| &g.selected)
+            != "direct"
+    }
+
+    pub fn dns_upstream(&self) -> Value {
+        match &self.dns {
+            Some(d) => json!({"type":d.transport,"server":d.server}),
+            None => json!({"type":"udp","server":"1.1.1.1"}),
+        }
+    }
+    pub fn validate(&self) -> Result<()> {
+        for (_, url) in self.tun_checks.targets(RoutingMode::Rule) {
+            let authority = url
+                .strip_prefix("https://")
+                .or_else(|| url.strip_prefix("http://"))
+                .and_then(|s| s.split(['/', '?', '#']).next())
+                .unwrap_or_default();
+            ensure!(
+                !authority.is_empty()
+                    && !authority.contains('@')
+                    && !url.contains('\\')
+                    && !url.chars().any(|c| c.is_whitespace() || c.is_control()),
+                "探测需要无凭据的 HTTP(S) URL"
+            );
+        }
+        ensure!(
+            self.mixed_port >= 1024 && self.api_port >= 1024 && self.mixed_port != self.api_port,
+            "监听端口必须不同且大于 1023"
+        );
+        let mut tags = HashSet::from(["direct", "selected"]);
+        for n in &self.nodes {
+            ensure!(valid_tag(&n.tag) && tags.insert(&n.tag), "节点名无效或重复");
+            ensure!(
+                n.port != 0 && (domain(&n.server) || n.server.parse::<IpAddr>().is_ok()),
+                "节点地址无效：{}",
+                n.tag
+            );
+            ensure!(
+                n.password.is_none() || !n.username.is_empty(),
+                "带密码的节点需要用户名"
+            );
+            ensure!(
+                !(matches!(n.server.as_str(), "localhost" | "127.0.0.1" | "::1")
+                    && [self.mixed_port, self.api_port].contains(&n.port)),
+                "上游指向本服务监听端口"
+            );
+        }
+        let members = tags.clone();
+        for group in &self.groups {
+            ensure!(
+                valid_tag(&group.tag) && tags.insert(&group.tag),
+                "组名无效或重复"
+            );
+            ensure!(
+                group.outbounds.contains(&group.selected)
+                    && group
+                        .outbounds
+                        .iter()
+                        .all(|tag| tag != "selected" && members.contains(tag.as_str()))
+                    && group.outbounds.iter().collect::<HashSet<_>>().len()
+                        == group.outbounds.len(),
+                "组 {} 的成员或选中出口无效",
+                group.tag
+            );
+        }
+        ensure!(
+            self.default_selection() != "selected"
+                && tags.contains(self.default_selection())
+                && tags.contains(self.fallback.as_str()),
+            "默认或选中出口不存在"
+        );
+        for r in &self.rules {
+            ensure!(
+                match r.action.as_deref() {
+                    None | Some("route") => tags.contains(r.outbound.as_str()),
+                    Some("reject") => r.outbound.is_empty(),
+                    _ => false,
+                },
+                "规则动作或出口无效：{}",
+                r.outbound
+            );
+            ensure!(
+                !(r.domain.is_empty()
+                    && r.domain_suffix.is_empty()
+                    && r.ip_cidr.is_empty()
+                    && r.rule_set.is_empty()),
+                "分流规则缺少匹配条件"
+            );
+            ensure!(
+                matches!(r.network.as_deref(), None | Some("tcp" | "udp")),
+                "规则网络需要 tcp 或 udp"
+            );
+            for tag in &r.rule_set {
+                let code = tag
+                    .strip_prefix("geosite-")
+                    .or_else(|| tag.strip_prefix("geoip-"))
+                    .unwrap_or_default();
+                ensure!(
+                    !code.is_empty()
+                        && code.len() <= 80
+                        && code
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+                    "无效的规则集名称"
+                );
+            }
+            ensure!(
+                r.domain
+                    .iter()
+                    .chain(&r.domain_suffix)
+                    .all(|d| domain(d.trim_start_matches('.'))),
+                "分流域名无效"
+            );
+            ensure!(
+                r.ip_cidr.iter().all(|c| c.parse::<ipnet::IpNet>().is_ok()),
+                "IP 网段无效"
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Snapshot {
+    pub fn render(&self) -> Result<Value> {
+        let p = &self.profile;
+        p.validate()?;
+        let active_rules: &[Rule] = if p.mode.is_rule() { &p.rules } else { &[] };
+        let fallback = match p.mode {
+            RoutingMode::Rule => p.fallback.as_str(),
+            RoutingMode::Global => p.default_selection(),
+            RoutingMode::Direct => "direct",
+        };
+        ensure!(
+            (32..=128).contains(&self.secret.len())
+                && self
+                    .secret
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+            "控制令牌无效"
+        );
+        let mut out = vec![json!({"type":"direct","tag":"direct"})];
+        for n in &p.nodes {
+            let mut node = json!({"type":"socks","tag":n.tag,"server":n.server,"server_port":n.port,"version":"5"});
+            if n.server.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+                || n.server == "localhost"
+            {
+                // 本机飞连端口始终经回环网卡连接，避免被默认 TUN 重新捕获。
+                node["bind_interface"] = json!(crate::platform::macos::LOOPBACK_DEVICE);
+            }
+            if !n.username.is_empty() {
+                node["username"] = json!(n.username);
+                node["password"] = json!(
+                    n.password
+                        .as_ref()
+                        .or_else(|| self.passwords.get(&n.tag))
+                        .ok_or_else(|| anyhow::anyhow!("钥匙串缺少节点 {}", n.tag))?
+                );
+            }
+            out.push(node);
+        }
+        for g in &p.groups {
+            out.push(
+                json!({"type":"selector","tag":g.tag,"outbounds":g.outbounds,"default":g.selected}),
+            );
+        }
+        if fallback == "selected" || active_rules.iter().any(|r| r.outbound == "selected") {
+            let choices: Vec<_> = std::iter::once("direct")
+                .chain(p.nodes.iter().map(|node| node.tag.as_str()))
+                .chain(p.groups.iter().map(|group| group.tag.as_str()))
+                .collect();
+            out.push(json!({"type":"selector","tag":"selected","outbounds":choices,"default":p.default_selection()}));
+        }
+        let mut inbound = vec![
+            json!({"type":"mixed","tag":"mixed","listen":"127.0.0.1","listen_port":p.mixed_port,"set_system_proxy":p.system_proxy}),
+        ];
+        let mut rules = Vec::new();
+        let mut upstream = p.dns_upstream();
+        upstream["tag"] = json!("upstream");
+        let mut dns = json!({"servers":[upstream],"final":"upstream","reverse_mapping":true});
+        if p.tun {
+            inbound.push(json!({"type":"tun","tag":"tun","address":[format!("{TUN_V4}/30"),format!("{TUN_V6}/126")],"auto_route":true,"strict_route":true,"route_exclude_address":["127.0.0.0/8","::1/128"]}));
+            // 域名映射由用户的路由规则决定，只作用于进入 sing-box 的 DNS 查询。
+            let mut dns_rules = Vec::new();
+            for r in active_rules {
+                if r.action.as_deref() == Some("reject") {
+                    continue;
+                }
+                let Some(mut d) = r.domain_match() else {
+                    continue;
+                };
+                d["query_type"] = json!(["A", "AAAA"]);
+                d["action"] = json!("route");
+                d["server"] = json!("mapped");
+                dns_rules.push(d);
+            }
+            if p.mode == RoutingMode::Global {
+                dns_rules
+                    .push(json!({"query_type":["A","AAAA"],"action":"route","server":"mapped"}));
+            }
+            // Fake-IP 只在本项目的 TUN 中可达，限制应用在退出后继续复用旧地址的时间。
+            for rule in &mut dns_rules {
+                rule["rewrite_ttl"] = json!(1);
+            }
+            // 即使新模式不分配 Fake-IP，仍须识别应用缓存中上一模式分配的地址。
+            dns["servers"].as_array_mut().unwrap().push(json!({"type":"fakeip","tag":"mapped","inet4_range":"198.19.0.0/16","inet6_range":"fc00:198:19::/96"}));
+            if !dns_rules.is_empty() {
+                dns["rules"] = json!(dns_rules);
+            }
+            rules.push(
+                json!({"inbound":"tun","network":["tcp","udp"],"port":53,"action":"hijack-dns"}),
+            );
+            rules.push(json!({"inbound":"tun","action":"sniff"}));
+            rules.push(json!({"protocol":"dns","action":"hijack-dns"}));
+        }
+        if p.tun && p.nodes.iter().any(Node::is_corplink) {
+            // 虚拟机和网关的外层连接必须先于用户配置的公司网段分流。
+            for condition in [
+                json!({"process_name":["limactl"]}),
+                json!({"domain_suffix":["feilian.cn"]}),
+            ] {
+                let mut bypass = condition;
+                bypass["inbound"] = json!("tun");
+                bypass["action"] = json!("route");
+                bypass["outbound"] = json!("direct");
+                rules.push(bypass);
+            }
+        }
+        let mut sets = BTreeSet::new();
+        let mut resolved_networks = BTreeSet::new();
+        for (index, r) in active_rules.iter().enumerate() {
+            sets.extend(&r.rule_set);
+            // resolve 失败会终止路由。只为可能命中地址规则的网络解析，并为远端 DNS 保留域名。
+            if !p.remote_outbound(fallback)
+                && (!r.ip_cidr.is_empty() || r.rule_set.iter().any(|s| s.starts_with("geoip-")))
+            {
+                for network in ["tcp", "udp"] {
+                    let applies =
+                        |rule: &Rule| rule.network.as_deref().is_none_or(|n| n == network);
+                    if !applies(r) || !resolved_networks.insert(network) {
+                        continue;
+                    }
+                    let mut conditions = vec![json!({"network": network})];
+                    for later in &active_rules[index..] {
+                        if applies(later)
+                            && !later.outbound.is_empty()
+                            && p.remote_outbound(&later.outbound)
+                            && let Some(mut names) = later.domain_match()
+                        {
+                            names["invert"] = json!(true);
+                            conditions.push(names);
+                        }
+                    }
+                    let mut lookup = if conditions.len() == 1 {
+                        conditions.remove(0)
+                    } else {
+                        json!({"type":"logical","mode":"and","rules":conditions})
+                    };
+                    lookup["action"] = json!("resolve");
+                    lookup["server"] = json!("upstream");
+                    rules.push(lookup);
+                }
+            }
+            let mut v = serde_json::to_value(r)?;
+            // 分类名称仅供配置面板展示，内核只接收匹配条件和动作。
+            v.as_object_mut().unwrap().remove("label");
+            v["action"] = json!(r.action.as_deref().unwrap_or("route"));
+            rules.push(v);
+        }
+        let mut cfg = json!({"log":{"level":"info","timestamp":true},"dns":dns,"inbounds":inbound,"outbounds":out,
+          "route":{"auto_detect_interface":true,"default_domain_resolver":"upstream","rules":rules,"final":fallback},
+          "experimental":{"clash_api":{"external_controller":format!("127.0.0.1:{}",p.api_port),"secret":self.secret}}});
+        if !sets.is_empty() {
+            let remote: Vec<_> = sets.into_iter().map(|tag: &String| {
+                let family = if tag.starts_with("geosite-") { "geosite" } else { "geoip" };
+                json!({"type":"remote","tag":tag,"format":"binary","url":format!("https://raw.githubusercontent.com/SagerNet/sing-{family}/rule-set/{tag}.srs")})
+            }).collect();
+            cfg["route"]["rule_set"] = json!(remote);
+        }
+        if p.tun || cfg["route"]["rule_set"].is_array() {
+            cfg["experimental"]["cache_file"] = json!({"enabled":true,"store_fakeip":p.tun});
+        }
+        Ok(cfg)
+    }
+}

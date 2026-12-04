@@ -1,0 +1,12 @@
+{
+  "tun": false,
+  "system_proxy": false,
+  "mixed_port": 2080,
+  "api_port": 2081,
+  "tun_checks": {
+    "public_url": "https://www.apple.com/library/test/success.html"
+  },
+  "nodes": [],
+  "rules": [],
+  "final": "direct"
+}

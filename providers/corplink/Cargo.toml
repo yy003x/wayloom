@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "GPL-2.0-only"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1.0"
+bytes = "1"
+log = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+socket2 = { version = "0.6", features = ["all"] }
+libc = "0.2"
+tokio = { version = "1.43", features = ["full"] }
+
+[profile.release]
+# 进程内 panic 直接退出，交给 Docker 的 restart 策略恢复，避免半死状态继续服务。
+panic = "abort"
+lto = "thin"
+codegen-units = 1
+
+[patch.crates-io]
+boringtun = { path = "vendor/boringtun" }

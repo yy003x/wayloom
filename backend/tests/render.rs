@@ -1,0 +1,323 @@
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    io::Write,
+    process::{Command, Stdio},
+};
+use wayloom_backend::{Profile, Snapshot};
+
+fn example() -> Snapshot {
+    Snapshot {
+        profile: serde_json::from_str(include_str!("../../config/sing-box/profile.example.json"))
+            .unwrap(),
+        secret: "0123456789abcdef0123456789abcdef".into(),
+        passwords: BTreeMap::new(),
+    }
+}
+#[test]
+fn mixed_and_tun_are_accepted_by_installed_kernel() {
+    let mut s = example();
+    for (tun, system_proxy) in [(false, false), (true, false), (false, true), (true, true)] {
+        s.profile.tun = tun;
+        s.profile.system_proxy = system_proxy;
+        let value = s.render().unwrap();
+        let ins = value["inbounds"].as_array().unwrap();
+        assert_eq!(ins.iter().any(|i| i["type"] == "tun"), tun);
+        assert_eq!(ins[0]["listen"], "127.0.0.1");
+        assert_eq!(ins[0]["set_system_proxy"], system_proxy);
+        let rules = value["route"]["rules"].as_array().unwrap();
+        assert_eq!(value["route"]["final"], "direct");
+        assert_eq!(
+            value["dns"]["servers"][0],
+            json!({"type":"udp","tag":"upstream","server":"1.1.1.1"})
+        );
+        assert!(value["dns"].get("rules").is_none());
+        assert!(s.profile.tun_checks.company_url.is_none());
+        assert!(rules.iter().all(|r| r.get("outbound").is_none()));
+        assert_eq!(rules.iter().any(|r| r["action"] == "hijack-dns"), tun);
+        check_kernel(&value);
+    }
+}
+
+#[test]
+fn legacy_udp_upstream_survives_saving_the_profile() {
+    let mut doc = serde_json::to_value(example().profile).unwrap();
+    doc["dns_server"] = json!("fd00::53");
+    let p: Profile = serde_json::from_value(doc).unwrap();
+    let saved = serde_json::to_value(&p).unwrap();
+    assert!(saved.get("dns_server").is_none());
+    assert_eq!(saved["dns"], json!({"type":"udp","server":"fd00::53"}));
+    let reopened: Profile = serde_json::from_value(saved).unwrap();
+    assert_eq!(reopened.dns_upstream(), p.dns_upstream());
+}
+
+#[test]
+fn address_lookup_respects_network_and_remote_domain_routes() {
+    let mut s = example();
+    let mut doc = serde_json::to_value(&s.profile).unwrap();
+    doc["nodes"] = json!([{"tag":"office","server":"127.0.0.1","port":1080}]);
+    doc["final"] = json!("direct");
+    doc["rules"] = json!([
+        {"network":"udp","ip_cidr":["192.0.2.0/24"],"outbound":"direct"},
+        {"domain_suffix":["corp.example"],"outbound":"office"},
+        {"network":"tcp","ip_cidr":["10.0.0.0/8"],"outbound":"office"}
+    ]);
+    s.profile = serde_json::from_value(doc).unwrap();
+    let cfg = s.render().unwrap();
+    let rules = cfg["route"]["rules"].as_array().unwrap();
+    assert_eq!(
+        rules[0],
+        json!({"action":"resolve","server":"upstream","type":"logical","mode":"and",
+        "rules":[{"network":"udp"},{"domain_suffix":["corp.example"],"invert":true}]})
+    );
+    assert_eq!(rules[2]["outbound"], "office");
+    assert_eq!(
+        rules[3],
+        json!({"action":"resolve","server":"upstream","network":"tcp"})
+    );
+    check_kernel(&cfg);
+}
+
+#[test]
+fn remote_default_receives_unresolved_names_and_keeps_ip_rules() {
+    let mut s = example();
+    let mut doc = serde_json::to_value(&s.profile).unwrap();
+    doc["nodes"] = json!([{"tag":"office","server":"127.0.0.1","port":1080}]);
+    doc["groups"] = json!([{"tag":"work","outbounds":["office","direct"],"selected":"office"}]);
+    doc["selected"] = json!("work");
+    doc["rules"] = json!([{"ip_cidr":["192.0.2.0/24"],"action":"reject"}]);
+    for fallback in ["office", "work", "selected"] {
+        doc["final"] = json!(fallback);
+        s.profile = serde_json::from_value(doc.clone()).unwrap();
+        let cfg = s.render().unwrap();
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        assert!(rules.iter().all(|rule| rule["action"] != "resolve"));
+        assert!(rules.iter().any(
+            |rule| rule["action"] == "reject" && rule["ip_cidr"] == doc["rules"][0]["ip_cidr"]
+        ));
+        assert_eq!(cfg["route"]["final"], fallback);
+        check_kernel(&cfg);
+    }
+}
+
+fn check_kernel(value: &serde_json::Value) {
+    let mut child = Command::new("sing-box")
+        .args(["check", "-c", "/dev/stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("请先执行 make deps");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(&value).unwrap())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn portable_profile_keeps_nodes_groups_and_uses_the_configured_dns_upstream() {
+    let mut s = example();
+    let mut doc = serde_json::to_value(&s.profile).unwrap();
+    doc["dns_server"] = json!("198.51.100.1");
+    doc["dns"] = json!({"type":"https","server":"1.1.1.1"});
+    doc["nodes"] = json!([{"tag":"office","server":"192.0.2.10","port":1080,"username":"sample","password":"test-only"}]);
+    doc["groups"] = json!([{"tag":"work","outbounds":["office","direct"],"selected":"office"}]);
+    doc["rules"] = json!([{"domain":["git.example.org"],"outbound":"work"}]);
+    doc["tun"] = json!(true);
+    s.profile = serde_json::from_value(doc.clone()).unwrap();
+    let portable = serde_json::to_value(&s.profile).unwrap();
+    assert!(portable.get("dns_server").is_none());
+    assert_eq!(portable["groups"], doc["groups"]);
+    assert_eq!(portable["nodes"], doc["nodes"]);
+    let cfg = s.render().unwrap();
+    assert_eq!(
+        cfg["dns"]["servers"][0],
+        json!({"tag":"upstream","type":"https","server":"1.1.1.1"})
+    );
+    assert_eq!(
+        cfg["route"]["rules"][0],
+        json!({"inbound":"tun","network":["tcp","udp"],"port":53,"action":"hijack-dns"})
+    );
+    assert!(
+        cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["tag"] == "work" && o["default"] == "office")
+    );
+    check_kernel(&cfg);
+    doc["groups"][0]["outbounds"] = json!(["work"]);
+    s.profile = serde_json::from_value(doc).unwrap();
+    assert!(s.render().is_err());
+}
+#[test]
+fn optional_profile_uses_deduplicated_sets_and_native_reject() {
+    let mut s = example();
+    s.profile = serde_json::from_str(include_str!(
+        "../../config/sing-box/profile.routing.example.json"
+    ))
+    .unwrap();
+    s.profile.tun = true;
+    let cfg = s.render().unwrap();
+    let sets = cfg["route"]["rule_set"].as_array().unwrap();
+    assert_eq!(
+        sets.iter().filter(|v| v["tag"] == "geosite-github").count(),
+        1
+    );
+    let rules = cfg["route"]["rules"].as_array().unwrap();
+    let custom_domain = json!(["git.example.com"]);
+    let outer = rules
+        .iter()
+        .position(|r| r["process_name"] == json!(["limactl"]))
+        .unwrap();
+    let office = rules
+        .iter()
+        .position(|r| r["domain"] == custom_domain && r["outbound"] == "corplink")
+        .unwrap();
+    assert!(outer < office);
+    assert!(
+        !rules
+            .iter()
+            .any(|r| r["outbound"] == "direct" && r["port"] == json!([7244, 7245]))
+    );
+    assert!(
+        cfg["dns"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["domain"] == custom_domain
+                && r["server"] == "mapped"
+                && r["rewrite_ttl"] == 1)
+    );
+    assert!(
+        rules.iter().any(|r| r["network"] == "udp"
+            && r["action"] == "reject"
+            && r.get("outbound").is_none())
+    );
+    assert!(
+        rules
+            .iter()
+            .any(|r| r["outbound"] == "corplink" && r["ip_cidr"].is_array())
+    );
+    check_kernel(&cfg);
+}
+#[test]
+fn switching_mode_keeps_saved_rules_and_changes_effective_traffic() {
+    let mut s = example();
+    let mut doc = serde_json::from_str::<serde_json::Value>(include_str!(
+        "../../config/sing-box/profile.routing.example.json"
+    ))
+    .unwrap();
+    doc["tun"] = json!(true);
+    for (mode, final_tag) in [
+        ("direct", "direct"),
+        ("global", "public-proxy"),
+        ("rule", "direct"),
+    ] {
+        doc["mode"] = json!(mode);
+        s.profile = serde_json::from_value(doc.clone()).unwrap();
+        let cfg = s.render().unwrap();
+        let expected = if mode == "rule" {
+            &doc["final"]
+        } else {
+            &json!(final_tag)
+        };
+        assert_eq!(cfg["route"]["final"], *expected);
+        assert_eq!(cfg["route"]["rule_set"].is_array(), mode == "rule");
+        assert_eq!(cfg["dns"]["rules"].is_array(), mode != "direct");
+        assert_eq!(cfg["dns"]["servers"][1]["type"], "fakeip");
+        assert_eq!(
+            cfg["experimental"]["cache_file"],
+            json!({"enabled":true,"store_fakeip":true})
+        );
+        assert_eq!(
+            serde_json::to_value(&s.profile).unwrap()["rules"],
+            doc["rules"]
+        );
+        assert!(
+            cfg["route"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["action"] == "hijack-dns")
+        );
+        if mode == "global" {
+            assert_eq!(
+                cfg["dns"]["rules"][0],
+                json!({"query_type":["A","AAAA"],"action":"route","server":"mapped","rewrite_ttl":1})
+            );
+        }
+        check_kernel(&cfg);
+    }
+}
+
+#[test]
+fn named_group_stands_alone_and_selected_is_only_rendered_if_referenced() {
+    let mut s = example();
+    let mut doc = serde_json::to_value(&s.profile).unwrap();
+    doc["nodes"] = json!([{"tag":"origin","label":"线路","server":"127.0.0.1","port":1080}]);
+    doc["groups"] = json!([{"tag":"group","outbounds":["origin","direct"],"selected":"origin"}]);
+    doc["rules"] = json!([{"label":"站点","domain_suffix":[".example.org"],"outbound":"group"}]);
+    for (mode, final_tag) in [
+        ("rule", "direct"),
+        ("global", "group"),
+        ("direct", "direct"),
+    ] {
+        doc["mode"] = json!(mode);
+        s.profile = serde_json::from_value(doc.clone()).unwrap();
+        let cfg = s.render().unwrap();
+        assert_eq!(cfg["route"]["final"], final_tag);
+        let selectors: Vec<_> = cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|o| o["type"] == "selector")
+            .map(|o| o["tag"].as_str().unwrap())
+            .collect();
+        assert_eq!(selectors, ["group"]);
+        assert!(!cfg.to_string().contains("\"label\""));
+        check_kernel(&cfg);
+    }
+    doc["mode"] = json!("rule");
+    for (target, fallback) in [("selected", "direct"), ("group", "selected")] {
+        doc["rules"][0]["outbound"] = json!(target);
+        doc["final"] = json!(fallback);
+        doc["selected"] = json!("origin");
+        s.profile = serde_json::from_value(doc.clone()).unwrap();
+        let cfg = s.render().unwrap();
+        assert!(
+            cfg["outbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["tag"] == "selected" && o["default"] == "origin")
+        );
+        check_kernel(&cfg);
+    }
+}
+
+#[test]
+fn privileged_renderer_rejects_arbitrary_fields_and_bad_targets() {
+    let mut s = example();
+    let mut v = serde_json::to_value(&s.profile).unwrap();
+    v["log"] = json!({"output":"/tmp/file"});
+    assert!(serde_json::from_value::<Profile>(v).is_err());
+    s.profile = serde_json::from_str(include_str!(
+        "../../config/sing-box/profile.routing.example.json"
+    ))
+    .unwrap();
+    s.profile.nodes[0].port = s.profile.mixed_port;
+    assert!(s.render().is_err());
+    s.profile.nodes[0].port = 1080;
+    s.profile.rules[0].outbound = "missing".into();
+    assert!(s.render().is_err());
+}

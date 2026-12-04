@@ -1,0 +1,227 @@
+use super::{
+    macos::{SystemProxy, guard_network, output, system_proxy},
+    tun,
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    net::TcpStream,
+    os::{
+        fd::OwnedFd,
+        unix::{
+            fs::{FileTypeExt, PermissionsExt, chown},
+            net::{UnixListener, UnixStream},
+            process::CommandExt,
+        },
+    },
+    path::Path,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+// launchd 直接跟踪 exec 后的内核 PID。每次自动恢复也先检查当前的网络归属。
+pub fn run(kernel: &Path, config: &Path) -> Result<()> {
+    let (reader, writer) = std::io::pipe()?;
+    Command::new(std::env::current_exe()?)
+        .arg("service-log")
+        .stdin(reader)
+        .spawn()?;
+    let mut log = File::from(OwnedFd::from(writer));
+    let launch = || -> Result<()> {
+        let cfg: Value = serde_json::from_reader(File::open(config)?)?;
+        let inbounds = cfg["inbounds"]
+            .as_array()
+            .context("运行配置缺少 inbounds")?;
+        guard_network(
+            inbounds.iter().any(|v| v["type"] == "tun"),
+            inbounds.iter().any(|v| v["set_system_proxy"] == true),
+        )?;
+        if tun::managed_config(config) {
+            // root 内核的连接归属由同身份进程核对，用户只通过受保护的本机套接字查询。
+            Command::new(std::env::current_exe()?)
+                .arg("service-api")
+                .arg(config)
+                .stderr(Stdio::from(log.try_clone()?))
+                .spawn()?;
+        }
+        Err(Command::new(kernel)
+            .args(["run", "--disable-color", "-c"])
+            .arg(config)
+            .stdout(Stdio::from(log.try_clone()?))
+            .stderr(Stdio::from(log.try_clone()?))
+            .exec()
+            .into())
+    };
+    if let Err(e) = launch() {
+        writeln!(log, "{e:#}")?;
+        return Err(e);
+    }
+    Ok(())
+}
+
+pub fn collect_log(input: &mut impl Read, dir: &Path) -> Result<()> {
+    const LIMIT: u64 = 4 << 20;
+    let path = dir.join("service.log");
+    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+    let mut size = file.metadata()?.len();
+    let mut buf = [0; 8192];
+    loop {
+        let n = input.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        if size + n as u64 > LIMIT {
+            fs::rename(&path, dir.join("service.previous.log"))?;
+            file = File::create(&path)?;
+            size = 0;
+        }
+        file.write_all(&buf[..n])?;
+        size += n as u64;
+    }
+}
+
+pub(crate) fn api(job: &str, port: u16, secret: &str, endpoint: &str) -> Result<Value> {
+    let job_info = output(Command::new("/bin/launchctl").args(["print", job]))?;
+    let pid: u32 = job_info
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("pid = "))
+        .context("受管服务没有运行中的 PID")?
+        .parse()?;
+    let socket = TcpStream::connect(("127.0.0.1", port))?;
+    socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(1)))?;
+    let peer = format!("n127.0.0.1:{port}->{}", socket.local_addr()?);
+    // 只查询受管 PID 打开的连接。先发无凭据的请求行，让内核完成 accept。
+    let mut socket = socket;
+    write!(socket, "GET /{endpoint} HTTP/1.0\r\n")?;
+    let sockets = output(Command::new("/usr/sbin/lsof").args([
+        "-nP",
+        "-a",
+        "-p",
+        &pid.to_string(),
+        "-iTCP",
+        "-sTCP:ESTABLISHED",
+        "-Fn",
+    ]))
+    .context("无法确认受管服务已接受控制连接")?;
+    ensure!(
+        sockets.lines().any(|line| line == peer),
+        "控制连接不属于受管服务"
+    );
+    write!(
+        socket,
+        "Host: 127.0.0.1:{port}\r\nAuthorization: Bearer {secret}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut data = Vec::new();
+    socket.read_to_end(&mut data)?;
+    let split = data
+        .windows(4)
+        .position(|p| p == b"\r\n\r\n")
+        .context("控制响应缺少 HTTP 头")?;
+    ensure!(
+        data.starts_with(b"HTTP/1.0 200 ") || data.starts_with(b"HTTP/1.1 200 "),
+        "控制请求失败"
+    );
+    Ok(serde_json::from_slice(&data[split + 4..])?)
+}
+
+fn config_api(job: &str, config: &Path, endpoint: &str) -> Result<Value> {
+    let cfg: Value = serde_json::from_reader(File::open(config)?)?;
+    let api_cfg = &cfg["experimental"]["clash_api"];
+    let port = api_cfg["external_controller"]
+        .as_str()
+        .and_then(|v| v.strip_prefix("127.0.0.1:"))
+        .context("控制端口必须绑定回环地址")?
+        .parse()?;
+    api(
+        job,
+        port,
+        api_cfg["secret"].as_str().context("缺少控制令牌")?,
+        endpoint,
+    )
+}
+
+pub fn ready(job: &str, config: &Path) -> Result<()> {
+    let response = if job == tun::JOB {
+        let response = tun_api("version")?;
+        // 候选 TUN 与系统代理同时启用时，两者都生效才允许替换开机启动项。
+        let cfg: Value = serde_json::from_reader(File::open(config)?)?;
+        let inbounds = cfg["inbounds"].as_array().context("缺少入站配置")?;
+        if let Some(inbound) = inbounds.iter().find(|v| v["set_system_proxy"] == true) {
+            let port: u16 = inbound["listen_port"]
+                .as_u64()
+                .context("缺少系统代理端口")?
+                .try_into()?;
+            ensure!(
+                system_proxy(port)? == SystemProxy::Active,
+                "macOS 系统代理尚未指向本机端口 {port}"
+            );
+        }
+        response
+    } else {
+        config_api(job, config, "version")?
+    };
+    ensure!(response["version"].is_string(), "内核未返回版本");
+    Ok(())
+}
+
+const TUN_SOCKET: &str = "/private/var/run/io.localproxy.singbox-tun.sock";
+
+pub fn serve_tun_api(config: &Path) -> Result<()> {
+    ensure!(tun::managed_config(config), "未知的系统 TUN 配置路径");
+    let uid = fs::read_to_string(Path::new(tun::CONFIG).with_file_name("owner"))?
+        .trim()
+        .parse()?;
+    if let Ok(meta) = fs::symlink_metadata(TUN_SOCKET) {
+        ensure!(meta.file_type().is_socket(), "系统控制套接字路径已占用");
+        fs::remove_file(TUN_SOCKET)?;
+    }
+    let listener = UnixListener::bind(TUN_SOCKET)?;
+    fs::set_permissions(TUN_SOCKET, fs::Permissions::from_mode(0o600))?;
+    chown(TUN_SOCKET, Some(uid), None)?;
+    for stream in listener.incoming() {
+        let mut stream = stream?;
+        stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let mut op = [0];
+        if stream.read_exact(&mut op).is_err() {
+            continue;
+        }
+        let endpoint = match op[0] {
+            b'v' => "version",
+            b'c' => "connections",
+            _ => continue,
+        };
+        let reply = config_api(tun::JOB, config, endpoint).map_err(|e| format!("{e:#}"));
+        let _ = serde_json::to_writer(&mut stream, &reply);
+    }
+    Ok(())
+}
+
+pub(crate) fn tun_api(endpoint: &str) -> Result<Value> {
+    let mut stream = UnixStream::connect(TUN_SOCKET)?;
+    stream.set_read_timeout(Some(Duration::from_secs(4)))?;
+    stream.write_all(if endpoint == "version" { b"v" } else { b"c" })?;
+    let reply: Result<Value, String> = serde_json::from_reader(stream)?;
+    reply.map_err(anyhow::Error::msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotates_a_continuous_stream_before_exit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let size = 4 << 20;
+        collect_log(&mut std::io::repeat(42).take(2 * size + 1), dir.path())?;
+        assert_eq!(
+            fs::metadata(dir.path().join("service.previous.log"))?.len(),
+            size
+        );
+        assert_eq!(fs::read(dir.path().join("service.log"))?, [42]);
+        Ok(())
+    }
+}

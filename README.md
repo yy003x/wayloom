@@ -1,0 +1,452 @@
+# Wayloom · 织路
+
+面向 macOS 的个人网络统一入口：把**公司飞连、个人代理、直连和系统全局流量**收拢到一套规则里，用一个本地端口和一块虚拟网卡完成分流。
+
+工作环境里常见的网络组合是：公司内网只能走飞连，公网服务需要个人 SOCKS5，国内站点应该直连，部分应用还要全局接管。Wayloom 参考 Clash Verge 一类的菜单栏代理工具，把这些入口统一到本机 `sing-box` 内核和规则配置中，同时提供飞连容器、TUN 后台、状态诊断和可视化配置界面。
+
+> 首版面向 Apple Silicon Mac（macOS 14+），App、控制程序和内核共用同一份配置与 launchd 服务。
+
+## 为什么需要它
+
+| 常见问题 | Wayloom 的处理方式 |
+| --- | --- |
+| 公司内网、个人代理、国内直连互相抢流量 | 一份规则按域名、网段和规则集选择出口 |
+| 飞连只能整机开启，影响个人网络 | 飞连作为独立 SOCKS5 出口 `127.0.0.1:1080`，只接管命中的公司流量 |
+| 切换 TUN / 系统代理后残留路由或 DNS | 停止时记录并释放本次接管，失败可重试清理 |
+| 配置分散在脚本、App 和终端里 | App、Make 和 CLI 共用 `~/.config/local-proxy/profile.json` |
+| 代理配置改错后整机断网 | 应用前校验配置，开启 TUN 时探测公司、国外、国内和公网目标 |
+
+## 功能
+
+- **统一入口**：本机 `127.0.0.1:2080` 同时提供 HTTP 与 SOCKS5；应用也可以显式连接该端口。
+- **TUN 全局接管**：虚拟网卡接管 TCP / UDP，域名匹配后使用 Fake-IP，DNS 查询由内核处理。
+- **规则分流**：按 `domain`、`domain_suffix`、`ip_cidr`、`rule_set` 和 `network` 匹配，支持转发、拒绝和默认出口。
+- **三种模式**：`rule` 按规则分流，`global` 使用全局出口，`direct` 直接连接目标。
+- **飞连出口**：在 Colima 中运行飞连客户端，提供本机 SOCKS5 1080；首次在浏览器完成飞书授权。
+- **智能 DNS**：TUN 内接管 53 端口；需要真实解析时使用 UDP 或 HTTPS 上游，默认 `1.1.1.1`。
+- **启动探测**：开启 TUN 或替换运行配置前，按顺序检查公司内网、国外、国内和公网目标。
+- **可靠切换**：TUN、系统代理和 mixed 服务可分别启停；停止未完成时保留清理记录并可重试。
+- **菜单栏 App**：概览、代理模式、节点与规则可视化编辑、凭据、飞连、活动连接、运行日志和设置。
+- **凭据保护**：节点密码可存入登录钥匙串；配置和控制令牌只允许当前账户读取。
+- **自动更新**：App 每 24 小时检查 GitHub 正式 Release，也可手动检查。
+
+## 架构
+
+```mermaid
+flowchart LR
+  subgraph Mac["macOS"]
+    Apps["应用 / 浏览器 / 终端"]
+    TUN["TUN 虚拟网卡<br/>172.30.254.0/30"]
+    Mixed["mixed 入口<br/>127.0.0.1:2080"]
+    Kernel["sing-box 内核"]
+    Rules["规则引擎"]
+    Corp["飞连容器<br/>SOCKS5 127.0.0.1:1080"]
+    Public["公网 SOCKS5 节点"]
+    UI["菜单栏 App / Make / CLI"]
+    Manager["TUN 后台<br/>io.localproxy.manager"]
+  end
+
+  Apps -->|系统流量| TUN --> Kernel
+  Apps -->|显式代理| Mixed --> Kernel
+  Kernel --> Rules
+  Rules -->|公司域名 / 网段| Corp --> Company["公司内网"]
+  Rules -->|公网规则| Public --> Internet["互联网"]
+  Rules -->|国内 / 私有地址| Internet
+  UI --> Manager --> TUN
+  UI --> Kernel
+```
+
+控制面由 Rust 程序统一实现：App、Make 和 CLI 都调用同一个 `wayloom` 控制程序，启动、校验、状态查询、停止清理共用同一把服务锁。TUN 由专用后台 `io.localproxy.manager` 管理，首次安装需要管理员批准一次，之后同一账户可免密启停。
+
+## 快速开始
+
+### 环境要求
+
+- Apple Silicon Mac，macOS 14 或更高版本。
+- Xcode Command Line Tools（完整 Xcode 用于打包和签名）。
+- Rust 1.89+。
+- Homebrew 安装的 `sing-box`。
+- 使用飞连时需要 Colima / Docker；App 安装包已随带 Colima、Lima、Docker CLI、Compose 和飞连镜像。
+
+```sh
+make deps                         # 检查并安装依赖
+make sing-box check               # 校验当前配置
+make sing-box start               # 从停止状态启动，默认开启 TUN
+make status                       # 查看服务、飞连、守护和端口状态
+```
+
+验证本机代理：
+
+```sh
+curl --noproxy '' --proxy socks5h://127.0.0.1:2080 \
+  -sS -o /dev/null -w '%{http_code}\n' https://example.com/
+```
+
+停止：
+
+```sh
+make sing-box stop                # 停止宿主机分流，释放 TUN 路由和系统代理
+make corplink stop                # 单独停止飞连容器
+make corplink stop-all            # 停止飞连，并在无其他容器时关闭 Colima
+```
+
+### 安装 App
+
+从 [GitHub 正式发布页](https://github.com/yy003x/wayloom/releases/latest) 下载 `wayloom-arm64.dmg`，打开后将 `Wayloom.app` 拖到「应用程序」。安装包已包含 sing-box；飞连首次使用时需填写自己的企业识别码并完成登录。v1.0.0 使用固定本地证书签名，未经 Apple 公证，其他 Mac 首次打开可能需要在「隐私与安全性」中批准。
+
+旧版 Local Proxy 用户可先退出旧 App，再打开 Wayloom。两者沿用同一 Bundle ID、钥匙串服务、配置目录和 TUN 后台；Wayloom 设置提示后台需更新时，批准安装一次即可。
+
+从源码构建：
+
+```sh
+make build local-dmg              # 生成仅本机可安装的 arm64 DMG
+make build app                    # 只生成 App
+```
+
+命令会打印产物在 `/tmp` 下的完整路径。
+
+源码目录中的 Make 优先调用「应用程序」中的 Wayloom，其次查找旧版 `local-proxy.app`。没有安装 App 时，从源码构建并使用 `~/Library/Application Support/local-proxy/bin/` 下的 CLI。启停、状态查询和诊断共用 App 的配置、服务锁与 launchd 任务。
+
+首次使用 TUN：
+
+1. 打开 App，在「设置 → TUN 后台」点击「安装 TUN 后台…」。
+2. 在系统弹窗中批准一次。
+3. 之后可通过菜单栏、控制面板或 `make sing-box start|stop` 免管理员密码启停。
+
+## 使用方式
+
+### 三种路由模式
+
+| 模式 | 行为 | 适用场景 |
+| --- | --- | --- |
+| `rule`（默认） | 按 `rules` 顺序匹配，未命中使用 `final` | 公司、个人、国内流量混合 |
+| `global` | 全部业务流量使用全局出口，可由顶层 `selected` 指定 | 临时统一走某个代理 |
+| `direct` | 业务流量直接连接目标，规则保留但不执行 | 排障或临时关闭上游 |
+
+切换模式会保留原有规则。TUN 的 DNS 接管和飞连外层连接防回环在三种模式下继续生效。
+
+### 三种流量入口
+
+| 入口 | 开启方式 | 说明 |
+| --- | --- | --- |
+| TUN | 配置 `"tun": true` | 接管全部 TCP / UDP；需要安装 TUN 后台 |
+| macOS 系统代理 | 配置 `"system_proxy": true` | 把系统 HTTP / HTTPS 代理指向 mixed 端口 |
+| mixed 端口 | 始终可用 | `127.0.0.1:2080`，供应用显式连接 |
+
+TUN 与系统代理可以同时开启。已有其他公网 TUN 或外部系统代理时，先释放相应入口，否则启动会失败并给出提示。
+
+## 配置
+
+App、Make 和 CLI 共用 `~/.config/local-proxy/profile.json`。首次使用时自动创建默认直连配置。
+
+最小示例：
+
+```json
+{
+  "tun": true,
+  "system_proxy": false,
+  "mixed_port": 2080,
+  "api_port": 2081,
+  "tun_checks": {
+    "public_url": "https://www.apple.com/library/test/success.html"
+  },
+  "nodes": [],
+  "rules": [],
+  "final": "direct"
+}
+```
+
+### 字段说明
+
+| 字段 | 说明 |
+| --- | --- |
+| `mode` | `rule`、`global` 或 `direct`；省略时默认 `rule` |
+| `tun` | 启动代理时是否启用 TUN |
+| `system_proxy` | 是否设置 macOS 系统代理 |
+| `mixed_port` | HTTP / SOCKS5 混合入口，默认 `2080` |
+| `api_port` | Clash API 控制端口，默认 `2081`，不能与 mixed 相同 |
+| `dns` | 可选，`{"type":"udp"|"https","server":"1.1.1.1"}` |
+| `dns_server` | 旧写法，等价于 UDP 上游 |
+| `tun_checks` | 启动探测目标：`company_url`、`overseas_url`、`domestic_url`、`public_url` |
+| `nodes` | SOCKS5 节点列表 |
+| `groups` | 命名出口组，可在组内切换节点 |
+| `rules` | 分流规则，按顺序匹配 |
+| `selected` | 全局模式或 `selected` 规则的出口 |
+| `final` | 未命中规则时的默认出口 |
+
+### 节点
+
+```json
+{
+  "nodes": [
+    {"tag": "corplink", "server": "127.0.0.1", "port": 1080},
+    {"tag": "public-proxy", "label": "公网代理", "server": "proxy.example.com", "port": 1080,
+     "username": "user"}
+  ]
+}
+```
+
+- `tag` 必须唯一，只能包含字母、数字、`-` 和 `_`。
+- `label` 用于界面显示。
+- 带 `username` 的认证节点省略 `password` 时从钥匙串读取；也可以用 `make sing-box password NODE=节点名` 保存。
+- `tag` 为 `corplink`、地址为本机 1080 的节点会被识别为飞连出口，TUN 会优先放行 Colima 和飞连控制域名。
+
+### 出口组
+
+```json
+{
+  "groups": [
+    {
+      "tag": "office",
+      "outbounds": ["public-proxy", "direct"],
+      "selected": "public-proxy"
+    }
+  ]
+}
+```
+
+组成员只能引用 `direct` 或节点；组内当前出口由 `selected` 指定。规则可以引用组名，在 App「代理模式」中切换。
+
+### 分流规则
+
+```json
+{
+  "rules": [
+    {"label": "公司服务", "domain": ["git.example.com"], "outbound": "corplink"},
+    {"label": "公司网段", "ip_cidr": ["192.0.2.0/24"], "outbound": "corplink"},
+    {"label": "公网代理", "rule_set": ["geosite-openai", "geosite-github"], "outbound": "selected"},
+    {"label": "国内直连", "rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct"},
+    {"label": "阻止 UDP", "network": "udp", "domain": ["example.com"], "action": "reject"}
+  ],
+  "final": "direct"
+}
+```
+
+- 匹配条件：`domain`、`domain_suffix`、`ip_cidr`、`rule_set`，可叠加 `network`（`tcp` / `udp`）。
+- 转发使用 `outbound`，可填节点、`selected` 或 `direct`。
+- 拒绝使用 `"action": "reject"`。
+- `rule_set` 引用 SagerNet 的 `geosite-*` / `geoip-*`，首次启动按需下载并缓存。
+- 完整示例见 [`config/sing-box/profile.routing.example.json`](config/sing-box/profile.routing.example.json)。
+
+### DNS 与探测
+
+进入 TUN 的 TCP / UDP 53 查询由 `sing-box` 接管。匹配域名分流规则的 A / AAAA 查询使用 Fake-IP；需要真实解析时使用配置的上游（`udp` 或 `https`）。
+
+在规则模式中，如果默认出口最终选中 SOCKS5，mixed 收到的域名会保留给出口解析，包括仅在公司内网可解析的名称。此时 CIDR 和 GeoIP 规则匹配已有目标 IP；需要按名称分流的连接可以使用域名规则。
+
+开启 TUN 或替换运行配置时，规则模式会依次访问 `tun_checks` 中的公司、国外、国内和公网目标；前三项可省略，全局和直连模式只检查 `public_url`。每个目标必须在 15 秒内返回 HTTP 2xx / 3xx，且连接经过本项目 TUN，全部通过才接受新配置。
+
+公司 Git 服务使用 SSH 时，可以为其固定内网 IP 单独配置 `ip_cidr` 规则。
+
+## macOS App
+
+从「应用程序」打开 Wayloom 会显示控制面板，菜单栏也可重新打开窗口。
+
+| 页面 | 内容 |
+| --- | --- |
+| 概览 | 服务状态、快速启停、TUN / 系统代理开关、本地入口、节点与规则统计、服务健康、更新检查 |
+| 代理模式 | 路由模式、全局 / `selected` 出口、出口组成员、TUN 与系统代理开关、应用与撤销 |
+| 节点与规则 | 节点卡片、出口组、分流规则查看与搜索；支持可视化编辑和完整 JSON 编辑 |
+| 凭据 | 为带用户名的节点保存或删除钥匙串密码，查看凭据状态 |
+| 飞连出口 | Colima / 容器 / 授权三步状态、启动与停止、飞书授权入口 |
+| 活动连接 | 实时连接表，支持搜索和自动刷新 |
+| 运行日志 | 最近 32 KB 内核输出，支持自动刷新、复制 |
+| 设置 | TUN 后台安装 / 卸载、更新、配置与运行数据位置、版本信息 |
+
+「停止代理」和 `make sing-box stop` 会等待本项目的 TUN 路由和系统代理释放。若显示「停止未完成」，可点击「重试清理」或再次运行停止命令。
+
+「节点与规则」支持导入本地 JSON 文件和 HTTPS 订阅。导入使用同一套校验和切换流程；服务停止时只保存配置。可视化编辑器覆盖基础设置、DNS、探测目标、节点、出口组和规则，保存后仍由内核执行完整校验。
+
+## 飞连出口
+
+飞连客户端运行在 Colima 的 Linux 容器中，通过 macOS 用户登录会话提供本机 SOCKS5：
+
+| 服务 | 地址 |
+| --- | --- |
+| 飞连 SOCKS5 | `127.0.0.1:1080` |
+| 授权与状态服务 | `127.0.0.1:18080` |
+| macOS 系统代理 / DNS | 由使用者通过 Wayloom 管理 |
+
+首次使用：
+
+```sh
+make deps
+make colima start
+make corplink build               # 构建本地飞连镜像
+make corplink start PROBE_URLS="https://git.example.com"
+make corplink auth                # 输入企业识别码，在浏览器完成飞书授权
+make watchdog enable              # 安装登录守护，容器异常时自动恢复
+make corplink check URL="https://git.example.com"
+```
+
+App 侧栏「飞连出口」提供相同的启动、停止和授权入口。没有配置企业识别码时，首次启动会要求输入。
+
+### 生命周期与恢复
+
+- `make corplink stop` 只停止飞连容器，并记住主动停止状态。
+- `make corplink stop-all` 停止飞连，并在没有其他运行容器时关闭 Colima default 虚拟机。
+- 登录守护每分钟检查一次；容器缺失或退出时恢复已启用的服务，状态端口长期无响应时重启容器。
+- `make colima stop` 会暂停自动恢复；再次 `make corplink start` 重新启用。
+- `make corplink rollback` 切回上一版镜像，并继续挂载原登录态目录。
+- 飞书登录失效需要本人确认；待授权状态显示为 `pending`。
+
+升级 App 后，下次启动飞连会比较随包镜像 ID。新镜像就绪或进入等待授权状态后才记为部署成功，启动失败会尝试恢复旧镜像和登录态。显式执行 `make corplink build` 或 `make corplink rollback` 会保留该本地镜像选择。更换容器前会为上一版镜像保留 `previous` 标签。
+
+### 数据位置
+
+| 内容 | 路径 |
+| --- | --- |
+| 飞连配置、设备身份、cookie | `~/.local/share/local-proxy/` |
+| 守护状态、探测地址 | `~/.local/state/local-proxy/` |
+| sing-box 配置 | `~/.config/local-proxy/profile.json` |
+| 配置快照、运行配置、控制令牌、日志 | `~/Library/Application Support/local-proxy/` |
+
+私有部署可把企业根证书以 PEM 格式放入 `~/.local/share/local-proxy/control-ca.pem`。
+
+## 命令手册
+
+`make` 或 `make help` 按组列出常用命令，`make help all` 显示完整列表。单独运行命令组（如 `make corplink`）可查看该组子命令。
+
+### sing-box
+
+| 命令 | 说明 |
+| --- | --- |
+| `make sing-box start` | 从停止状态启动 TUN，并关闭系统代理；运行中保留当前模式 |
+| `make sing-box stop` | 停止宿主机分流，释放 TUN 路由和系统代理 |
+| `make sing-box apply [FILE=路径\|URL=HTTPS地址]` | 应用当前配置，或导入文件 / 订阅 JSON |
+| `make sing-box check` | 校验当前配置 |
+| `make sing-box tun-check` | 检查 TUN 配置及公网路由冲突，不更改网络 |
+| `make sing-box tun-on` / `tun-off` | 开启 / 关闭 TUN；服务停止时只保存设置 |
+| `make sing-box proxy-on` / `proxy-off` | 独立控制 macOS 系统代理 |
+| `make sing-box profile` | 查看节点和规则，隐藏密码 |
+| `make sing-box connections` | 查看活动连接 |
+| `make sing-box logs` | 查看服务日志 |
+| `make sing-box password NODE=名称` | 将 SOCKS5 密码保存到钥匙串 |
+| `make sing-box trace URL=https://目标/` | 查询本次连接的实际出口 |
+| `make sing-box install-helper` | 安装或升级 TUN 后台 |
+| `make sing-box uninstall-helper` | 关闭 TUN 后卸载后台 |
+
+### 飞连与诊断
+
+| 命令 | 说明 |
+| --- | --- |
+| `make corplink start [PROBE_URLS="地址1 地址2"]` | 按需启动 Colima 和飞连容器 |
+| `make corplink stop` / `stop-all` | 停止容器 / 连同 Colima 一起停止 |
+| `make corplink auth` | 首次登录或重新授权 |
+| `make corplink check URL=…` | 通过 1080 实测公司地址 |
+| `make corplink logs` | 查看飞连客户端日志 |
+| `make corplink build` / `rollback` | 构建镜像 / 切回上一版 |
+| `make colima start` / `stop` | 启停 Colima default 虚拟机 |
+| `make watchdog enable` / `disable` | 注册 / 移除登录守护 |
+| `make status` | 一次查看服务、守护、Colima、容器、授权和隧道指标 |
+| `make doctor [URL=…]` | 实测代理连通性和实际出口 |
+| `make lint` | 检查脚本、Rust 格式和 Clippy |
+| `make test [all\|updates\|tun\|images\|live]` | 运行测试 |
+
+## 诊断与恢复
+
+### 状态含义
+
+| 状态 | 含义 | 处理 |
+| --- | --- | --- |
+| `running` | 服务已就绪 | 正常使用 |
+| `stopped` | 服务未运行 | 启动代理 |
+| `unhealthy` | 进程存在但控制接口未就绪 | 查看日志，停止后重试 |
+| `cleanup_required` | 本次停止仍有路由 / 系统代理未释放 | 点击「重试清理」或再次停止 |
+
+停止服务或从 TUN 切到 mixed 时，会先保存本次接管的范围（`stop-network.json`），以便中断后继续清理。退出 TUN 时由已安装的特权后台刷新 macOS DNS 缓存。系统代理仍指向本项目、但无法识别所属网络服务时，受管进程会停止，面板会显示待检查的代理端口。
+
+### 常用排查
+
+```sh
+make status
+make doctor
+make sing-box trace URL=https://example.com/
+make sing-box logs
+make corplink logs
+```
+
+- **启动提示已有其他 TUN**：先关闭其他代理工具的 TUN，或运行 `make sing-box tun-check` 查看冲突。
+- **系统代理冲突**：已有外部系统代理时，先关闭后再启用本项目系统代理。
+- **TUN 后台缺失或版本不匹配**：在「设置」或 `make sing-box install-helper` 安装 / 更新。
+- **飞连一直 `pending`**：打开 `http://127.0.0.1:18080/` 完成飞书授权；失效时执行 `make corplink auth`。
+- **Colima 未运行**：`make colima start`，或用 `make corplink start` 自动拉起。
+- **修改配置后断网**：停止代理，恢复上一份 `profile.json`，再启动并查看 `tun_checks` 探测结果。
+
+## 安全与隐私
+
+- 配置目录权限为 `0700`；运行配置包含认证信息，仅当前账户可读。
+- 控制令牌保存在本机，Clash API 只绑定回环地址，并通过受管进程身份核对控制连接。
+- 节点密码优先保存在登录钥匙串，服务名为 `local-proxy.socks`。
+- HTTPS 订阅只允许 `https://`，通过标准输入传给本机控制程序，限制 1 MiB，不写入日志。
+- 飞连容器使用 TUN 和 `NET_ADMIN`，SOCKS5 与授权端口只接受容器发布端口所在网卡进入的连接。
+- App 更新只读取 GitHub 正式 Release；下载由浏览器完成。
+
+## 开发
+
+```sh
+make deps
+bash scripts/dev-env.sh cargo test --workspace --locked
+make lint
+make test
+```
+
+Rust 编译产物与依赖缓存、Swift 模块缓存和测试临时文件默认位于 `/tmp/wayloom-<用户 ID>-<工作区标识>/`。直接调用语言工具时使用 `bash scripts/dev-env.sh <命令>` 加载相同环境。开发和测试入口默认加载 `.env.example`，可用本机 `.env` 覆盖目录前缀及公证配置。
+
+习惯直接运行 `cargo test` 的开发者，在新工作区执行一次：
+
+```sh
+bash scripts/dev-env.sh --configure-cargo
+```
+
+该命令把当前工作区的临时编译路径写入本机 `.cargo/config.toml`，Git 会忽略这个文件。
+
+### 目录结构
+
+```text
+apps/
+  cli/                 Rust 控制程序（App 与 Make 共用）
+  macos/app/           SwiftUI 菜单栏 App
+backend/               sing-box 配置渲染、平台与 launchd 管理
+providers/corplink/    飞连客户端、隧道与控制面源码
+config/sing-box/       配置示例
+scripts/               依赖、打包、飞连和诊断脚本
+tests/                 生命周期、恢复、镜像和更新测试
+packaging/macos/       Info.plist、签名与许可证材料
+launchd/               TUN 后台与飞连守护任务
+```
+
+### 构建与发布
+
+```sh
+make build app                    # 本机 App
+make build local-dmg              # 本机可安装 DMG
+make build dmg SING_BOX_SOURCE_DIR=/绝对路径/对应源码
+```
+
+`make build dmg` 使用固定本地证书，生成 `dist/wayloom-arm64.dmg`。从对应的 Homebrew 安装目录复制 `.brew/sing-box.rb`，按配方取得上游源码归档及 `Patches/` 下的补丁，放入 `SING_BOX_SOURCE_DIR`。打包时核对已安装内核的配方和 SBOM 摘要，仅将指定的文件写入 DMG 根目录的 `sing-box-source.tar.gz`。正式飞连镜像从仓库内的 Dockerfile 构建。如需 Apple 公证，另行指定：
+
+```sh
+make build dmg \
+  SING_BOX_SOURCE_DIR=/绝对路径/对应源码 \
+  SIGN_IDENTITY="Developer ID Application: …" \
+  NOTARY_PROFILE=…
+```
+
+构建机钥匙串需要持有 [`packaging/macos/local-signing.sha1`](packaging/macos/local-signing.sha1) 对应的签名身份与私钥。安装包的最低 macOS 版本取 App、控制程序、sing-box 和随包工具部署目标中的最高值；在较新的 SDK 上打包前，先确认依赖二进制的部署目标。正式发布使用根 `Cargo.toml` 的版本号；把提交标记为 `v1.0.0`（后续递增），在 GitHub 发布为 Latest 正式 Release，并上传 `wayloom-arm64.dmg` 作为同名附件。更新检查读取 `yy003x/wayloom` 的 `releases/latest`，无需 Token。
+
+### 测试
+
+| 命令 | 覆盖内容 |
+| --- | --- |
+| `make test updates` | App 更新版本判断和 DMG 附件选择 |
+| `make test tun` | launchd 启停与 TUN 回退 |
+| `make test images` | 镜像升级与回退 |
+| `make test live URL=…` | 短暂停止本机飞连容器，验证守护恢复与数据面恢复 |
+| `make test all` | 常规测试和隔离回归 |
+
+## 许可证与第三方组件
+
+- `sing-box` 以 GPL-3.0 分发；正式 DMG 附带对应源码 `sing-box-source.tar.gz`，App 内附 GPL 全文、版权声明和 SBOM。
+- 飞连容器所用的源码、构建文件、许可证和依赖补丁位于同版本的 [providers/corplink/](providers/corplink/)。
+- 本仓库未单独声明开源许可证；分发和再使用前请核对各第三方组件的许可证与商标要求。

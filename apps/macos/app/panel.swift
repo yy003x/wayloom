@@ -829,7 +829,7 @@ struct ModesPage: View {
         .buttonStyle(QuietActionStyle())
         .disabled(!m.settingsChanged || m.busy)
       Button("应用模式设置") {
-        Task { await m.act("update", edit: true, switches: true) }
+        Task { await m.act("update") }
       }
       .buttonStyle(ProminentActionStyle())
       .disabled(!m.settingsChanged || m.busy || !m.loaded)
@@ -911,7 +911,7 @@ struct ConfigPage: View {
     guard !search.isEmpty else { return m.ruleSections }
     return m.ruleSections.compactMap { section in
       let rows = section.rows.filter { entry in
-        entry.label.localizedCaseInsensitiveContains(search)
+        section.label.localizedCaseInsensitiveContains(search)
           || entry.matches.contains { $0.localizedCaseInsensitiveContains(search) }
           || m.displayName(entry.target).localizedCaseInsensitiveContains(search)
       }

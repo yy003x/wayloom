@@ -154,7 +154,6 @@ struct ProxyGroup: Identifiable, Equatable {
 
 struct RuleEntry: Identifiable, Equatable {
   let id: Int
-  let label: String
   let domains: [String]
   let suffixes: [String]
   let cidrs: [String]
@@ -186,7 +185,6 @@ struct ConnectionRow: Identifiable, Equatable {
   let rule: String
   let upload: Int64
   let download: Int64
-  let started: Date?
 
   var target: String { host.isEmpty ? destination : host }
   var chainText: String {
@@ -211,8 +209,9 @@ struct ConnectionRow: Identifiable, Equatable {
 
 @MainActor final class Model: ObservableObject {
   @Published var service = LiveStatus()
-  @Published var profile = ""
-  private var base = ""
+  @Published private(set) var profile = ""
+  private var saved: (tun: Bool?, systemProxy: Bool?, mode: String, selected: String) =
+    (nil, nil, "rule", "direct")
   @Published var error = ""
   @Published var notice = ""
   @Published var statusError = ""
@@ -223,7 +222,6 @@ struct ConnectionRow: Identifiable, Equatable {
   @Published var system = false
   @Published var mode = RoutingMode.rule
   @Published var selected = "direct"
-  @Published var storedSelection = "direct"
   @Published var groups: [ProxyGroup] = []
   @Published var choices: [String: String] = [:]
   @Published var nodes: [NodeSummary] = []
@@ -232,7 +230,6 @@ struct ConnectionRow: Identifiable, Equatable {
   @Published var fallback = "direct"
   @Published var rulesUseSelection = false
   @Published var mixedPort = 2080
-  @Published var apiPort = 2081
   @Published var tags: [String] = ["direct"]
   @Published var loaded = false
   @Published var rawLoaded = false
@@ -245,7 +242,6 @@ struct ConnectionRow: Identifiable, Equatable {
   @Published var logsError = ""
   @Published var connections: [ConnectionRow] = []
   @Published var connectionsError = ""
-  @Published var lastUpdated: Date?
 
   var serviceState: ServiceState { service.state }
   var isRunning: Bool { service.state == .running }
@@ -262,18 +258,27 @@ struct ConnectionRow: Identifiable, Equatable {
   var groupCount: Int { groups.count }
   var authenticatedNodes: [NodeSummary] { nodes.filter(\.needsAuthentication) }
 
-  var settingsChanged: Bool {
-    guard loaded, let saved = (try? JSONSerialization.jsonObject(with: Data(base.utf8))) as? [String: Any]
-    else { return false }
-    return (saved["mode"] as? String ?? "rule") != mode.rawValue
-      || (saved["tun"] as? Bool) != tun || (saved["system_proxy"] as? Bool) != system
-      || storedSelection != selected || groups.contains { choices[$0.tag] != $0.selected }
+  private var changedSettings: [String: Any] {
+    guard loaded else { return [:] }
+    var fields: [String: Any] = [:]
+    if saved.tun != tun { fields["tun"] = tun }
+    if saved.systemProxy != system { fields["system_proxy"] = system }
+    if saved.mode != mode.rawValue { fields["mode"] = mode.rawValue }
+    if saved.selected != selected { fields["selected"] = selected }
+    var changedGroups: [String: String] = [:]
+    for group in groups where choices[group.tag] != group.selected {
+      changedGroups[group.tag] = choices[group.tag]
+    }
+    if !changedGroups.isEmpty { fields["group_selections"] = changedGroups }
+    return fields
   }
+
+  var settingsChanged: Bool { !changedSettings.isEmpty }
 
   func displayName(_ tag: String) -> String {
     if tag == "direct" { return "本机直连" }
     if tag == "selected" { return "已选出口" }
-    return nodeLabels[tag] ?? groups.first(where: { $0.tag == tag })?.tag ?? tag
+    return nodeLabels[tag] ?? tag
   }
 
   func groupNames(for node: NodeSummary) -> [String] {
@@ -336,7 +341,6 @@ struct ConnectionRow: Identifiable, Equatable {
       next.systemProxyError = obj["system_proxy_error"] as? String ?? ""
       service = next
       statusError = ""
-      lastUpdated = Date()
     } catch {
       service = LiveStatus()
       statusError = error.localizedDescription
@@ -356,7 +360,6 @@ struct ConnectionRow: Identifiable, Equatable {
 
   private func applyProfile(_ text: String) throws {
     profile = text
-    base = text
     rawLoaded = true
     let obj: [String: Any]
     do {
@@ -370,11 +373,7 @@ struct ConnectionRow: Identifiable, Equatable {
       ruleSections = []
       throw error
     }
-    tun = obj["tun"] as? Bool ?? false
-    system = obj["system_proxy"] as? Bool ?? false
-    mode = RoutingMode(rawValue: obj["mode"] as? String ?? "rule") ?? .rule
     mixedPort = obj["mixed_port"] as? Int ?? 2080
-    apiPort = obj["api_port"] as? Int ?? 2081
     fallback = obj["final"] as? String ?? "direct"
 
     nodes = (obj["nodes"] as? [[String: Any]] ?? []).compactMap { item in
@@ -398,9 +397,14 @@ struct ConnectionRow: Identifiable, Equatable {
     }
     choices = Dictionary(groups.map { ($0.tag, $0.selected) }, uniquingKeysWith: { _, new in new })
     tags = ["direct"] + nodes.map(\.tag) + groups.map(\.tag)
-    storedSelection =
+    saved = (
+      obj["tun"] as? Bool, obj["system_proxy"] as? Bool, obj["mode"] as? String ?? "rule",
       obj["selected"] as? String ?? (groups.count == 1 ? groups[0].tag : "direct")
-    selected = storedSelection
+    )
+    tun = saved.tun ?? false
+    system = saved.systemProxy ?? false
+    mode = RoutingMode(rawValue: saved.mode) ?? .rule
+    selected = saved.selected
 
     let rules = obj["rules"] as? [[String: Any]] ?? []
     rulesUseSelection =
@@ -410,7 +414,6 @@ struct ConnectionRow: Identifiable, Equatable {
       let label = rule["label"] as? String ?? ""
       let entry = RuleEntry(
         id: index,
-        label: label,
         domains: rule["domain"] as? [String] ?? [],
         suffixes: rule["domain_suffix"] as? [String] ?? [],
         cidrs: rule["ip_cidr"] as? [String] ?? [],
@@ -429,39 +432,23 @@ struct ConnectionRow: Identifiable, Equatable {
   }
 
   @discardableResult
-  func act(_ op: String, edit: Bool = false, switches: Bool = false) async -> Bool {
+  func act(_ op: String) async -> Bool {
     guard !busy else { return false }
     busy = true
-    busyLabel = busyText(for: op, edit: edit)
+    busyLabel = busyText(for: op)
     defer {
       busy = false
       busyLabel = ""
     }
     do {
-      if edit {
-        var request: [String: Any] = ["replace": ["base": base, "text": profile]]
-        if switches {
-          guard let saved = try JSONSerialization.jsonObject(with: Data(base.utf8)) as? [String: Any]
-          else { return false }
-          var fields: [String: Any] = [:]
-          if saved["tun"] as? Bool != tun { fields["tun"] = tun }
-          if saved["system_proxy"] as? Bool != system { fields["system_proxy"] = system }
-          if storedSelection != selected { fields["selected"] = selected }
-          if (saved["mode"] as? String ?? "rule") != mode.rawValue { fields["mode"] = mode.rawValue }
-          var changedGroups: [String: String] = [:]
-          for group in groups where choices[group.tag] != group.selected {
-            changedGroups[group.tag] = choices[group.tag]
-          }
-          if !changedGroups.isEmpty { fields["group_selections"] = changedGroups }
-          request = ["changes": fields]
-        }
-        let data = try JSONSerialization.data(withJSONObject: request)
+      if op == "update" {
+        let data = try JSONSerialization.data(withJSONObject: ["changes": changedSettings])
         notice = try await call(["panel-update"], String(decoding: data, as: UTF8.self))
       } else {
         notice = try await call(["sing-box", op])
       }
       error = ""
-      if edit { await load() }
+      if op == "update" { await load() }
     } catch {
       self.error = error.localizedDescription
       await refresh()
@@ -471,14 +458,13 @@ struct ConnectionRow: Identifiable, Equatable {
     return true
   }
 
-  private func busyText(for op: String, edit: Bool) -> String {
-    if edit { return "正在校验并应用配置…" }
+  private func busyText(for op: String) -> String {
     switch op {
     case "start": return "正在启动代理…"
     case "stop": return "正在停止并释放网络接管…"
     case "install-helper": return "正在安装 TUN 后台…"
     case "uninstall-helper": return "正在卸载 TUN 后台…"
-    case "update": return "正在应用配置…"
+    case "update": return "正在校验并应用配置…"
     case "tun-on", "tun-off": return "正在切换 TUN…"
     case "proxy-on", "proxy-off": return "正在切换系统代理…"
     default: return "正在执行…"
@@ -513,10 +499,6 @@ struct ConnectionRow: Identifiable, Equatable {
   func uninstallHelper() async {
     _ = await act("uninstall-helper")
     await readHelperStatus()
-  }
-
-  func discardRaw() {
-    profile = base
   }
 
   func importProfile(file: URL? = nil, subscription: String = "") async {
@@ -568,7 +550,7 @@ struct ConnectionRow: Identifiable, Equatable {
       busyLabel = ""
     }
     do {
-      let request: [String: Any] = ["replace": ["base": base, "text": text]]
+      let request: [String: Any] = ["replace": ["base": profile, "text": text]]
       let data = try JSONSerialization.data(withJSONObject: request)
       notice = try await call(["panel-update"], String(decoding: data, as: UTF8.self))
       error = ""
@@ -619,28 +601,12 @@ struct ConnectionRow: Identifiable, Equatable {
           destination: destination, network: meta["network"] as? String ?? "",
           chains: Array(chains), rule: rule.isEmpty ? "—" : rule,
           upload: (item["upload"] as? NSNumber)?.int64Value ?? 0,
-          download: (item["download"] as? NSNumber)?.int64Value ?? 0,
-          started: (item["start"] as? String).flatMap(Self.parseDate))
+          download: (item["download"] as? NSNumber)?.int64Value ?? 0)
       }
       connectionsError = ""
     } catch {
       connectionsError = error.localizedDescription
     }
-  }
-
-  private static let dateFormatters: [ISO8601DateFormatter] = {
-    let precise = ISO8601DateFormatter()
-    precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    let basic = ISO8601DateFormatter()
-    basic.formatOptions = [.withInternetDateTime]
-    return [precise, basic]
-  }()
-
-  private static func parseDate(_ text: String) -> Date? {
-    for formatter in dateFormatters {
-      if let date = formatter.date(from: text) { return date }
-    }
-    return nil
   }
 
   func refreshCredentials() {

@@ -77,7 +77,7 @@ put_config() {
 }
 put_config "$state/config.json" /data/config.json
 
-# make login-test 使用的端到端验收：正式客户端以 --check 强制账号密码登录，建连后经隧道访问
+# 正式客户端以 --check 强制账号密码登录，建连后经隧道访问
 # 隧道内的 HTTP 服务（IP 与隧道 DNS 解析的域名），上报断开后退出。
 # 每轮使用独立的登录态目录。
 run_check() {

@@ -8,16 +8,54 @@ profile_state() {
     colima list --json | jq -rs 'map(select(.name == "default")) | .[0].status // "Absent"'
 }
 
+start_colima() {
+    local state
+    require_tool colima
+    require_tool jq
+    state=$(profile_state)
+    if [[ $state == Running ]]; then
+        echo 'Colima default 已运行。'
+        return 0
+    fi
+    require_tool docker
+    case "$state" in
+        Absent)
+            colima start --profile default --activate=false --ssh-config=false --runtime docker \
+                --cpus 1 --memory 1 --disk 10 ;;
+        Stopped) colima start --profile default --activate=false ;;
+        *) echo "Colima default 当前为 $state，请用 colima status 查看。" >&2; return 1 ;;
+    esac
+    docker --context colima info --format '{{.ServerVersion}}' >/dev/null
+    echo 'Colima default 和 Docker 已就绪。'
+}
+
+stop_colima() {
+    local brew loaded state
+    require_tool colima
+    require_tool jq
+    # 已有 Homebrew 登录服务时只停止本次运行，保留用户的登录启动设置。
+    if launchctl print "gui/$(id -u)/homebrew.mxcl.colima" >/dev/null 2>&1; then
+        brew=$(command -v brew || echo /opt/homebrew/bin/brew)
+        loaded=$("$brew" services info colima --json | jq -r '.[0].loaded // false')
+        if [[ $loaded == true ]]; then "$brew" services kill colima; fi
+    fi
+    state=$(profile_state)
+    case "$state" in
+        Absent|Stopped) echo 'Colima default 已停止或尚未创建。' ;;
+        *) colima stop --profile default ;;
+    esac
+}
+
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     set -euo pipefail
     source "$(dirname "$0")/corplink/common.sh"
     if [[ ${1:-} != --locked ]]; then locked "$0" --locked "$@"; exit; fi
     case "$2" in
-        start) /bin/bash "$root/scripts/colima-start.sh"; rm -f "$control/colima-paused" ;;
+        start) start_colima; rm -f "$control/colima-paused" ;;
         stop)
             touch "$control/colima-paused"
             if [[ $(profile_state) == Running ]]; then stop_managed_if_running; fi
-            /bin/bash "$root/scripts/colima-stop.sh" ;;
+            stop_colima ;;
         *) fail '用法：make colima start 或 make colima stop' ;;
     esac
 fi

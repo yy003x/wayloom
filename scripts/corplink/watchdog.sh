@@ -12,7 +12,7 @@ case "$1" in
             fi
             exit 0
         fi
-        if [[ $(profile_state) != Running ]]; then /bin/bash "$root/scripts/colima-start.sh"; fi
+        if [[ $(profile_state) != Running ]]; then start_colima; fi
         dc info >/dev/null
         id=$(managed_id)
         if [[ -z $id || $(dc inspect -f '{{.State.Running}}' "$id") != true ]]; then

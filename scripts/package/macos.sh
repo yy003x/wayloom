@@ -27,6 +27,8 @@ if [[ $mode != dmg || -z ${NOTARY_PROFILE:-} ]]; then
 fi
 stage=$(mktemp -d "$TMPDIR/package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
+# 临时目录仅当前用户可访问，分发包内的 App 需要对安装机器上的使用者可读。
+umask 022
 app="$stage/Wayloom.app"
 bundle="$app/Contents"
 mkdir -p "$bundle"/{MacOS,Resources,Helpers}

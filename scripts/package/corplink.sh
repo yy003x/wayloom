@@ -13,7 +13,8 @@ if [[ $2 == dmg ]]; then
         builder=("$(brew --prefix)/lib/docker/cli-plugins/docker-buildx")
     fi
     DOCKER_CONTEXT="$context" "${builder[@]}" build --target runtime --platform linux/arm64 \
-        --load --iidfile "$stage/image.id" "$root/providers/corplink"
+        --build-arg "BUILD_JOBS=${CORPLINK_BUILD_JOBS:-1}" --load \
+        --iidfile "$stage/image.id" "$root/providers/corplink"
     tag=$(cat "$stage/image.id")
 fi
 image=$(docker --context "$context" image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$tag") || {

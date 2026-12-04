@@ -71,7 +71,11 @@ jq -n --arg server "http://$gw_ip:18081" \
     private_key: $key, public_key: $pub
 }' >"$state/config.json"
 chmod 600 "$state/config.json"
-docker cp "$state/config.json" "$gw:/data/config.json"
+# Docker cp 可能保留 macOS 的 UID；在测试卷内按生产容器的身份创建 0600 配置。
+put_config() {
+    docker exec -i "$gw" sh -c 'umask 077; cat > "$1"' sh "$2" < "$1"
+}
+put_config "$state/config.json" /data/config.json
 
 # make login-test 使用的端到端验收：正式客户端以 --check 强制账号密码登录，建连后经隧道访问
 # 隧道内的 HTTP 服务（IP 与隧道 DNS 解析的域名），上报断开后退出。
@@ -79,7 +83,7 @@ docker cp "$state/config.json" "$gw:/data/config.json"
 run_check() {
     local dir=/data/check-$2
     docker exec "$gw" mkdir -m 700 "$dir"
-    docker cp "$state/config.json" "$gw:$dir/config.json"
+    put_config "$state/config.json" "$dir/config.json"
     docker run --rm --network "$net" \
         --cap-drop ALL --cap-add NET_ADMIN --device /dev/net/tun \
         --memory 256m --memory-swap 256m --pids-limit 64 --read-only \
@@ -216,7 +220,7 @@ client_id=
 docker cp "$gw:/data/config.json" "$state/config.json"
 [[ $(jq -r .state "$state/config.json") == Login ]] || die "前一场景未留下有效登录态"
 docker exec "$gw" mkdir -m 700 /data/health
-docker cp "$state/config.json" "$gw:/data/health/config.json"
+put_config "$state/config.json" /data/health/config.json
 logins0=$(v1_logins)
 client_id=$(docker run -d --name "$client" --network "$net" \
     --cap-drop ALL --cap-add NET_ADMIN --device /dev/net/tun \
@@ -271,7 +275,7 @@ client_id=
 docker exec "$gw" mkdir -m 700 /data/rejected
 jq '.state = "Init"' "$state/config.json" >"$state/rejected.json"
 chmod 600 "$state/rejected.json"
-docker cp "$state/rejected.json" "$gw:/data/rejected/config.json"
+put_config "$state/rejected.json" /data/rejected/config.json
 logins0=$(v1_logins)
 client_id=$(docker run -d --name "$client" --network "$net" \
     --cap-drop ALL --cap-add NET_ADMIN --device /dev/net/tun \

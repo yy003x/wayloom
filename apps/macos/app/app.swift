@@ -701,23 +701,57 @@ struct MenuContent: View {
     MenuBarExtra {
       MenuContent(m: model, updates: updates)
     } label: {
-      Image(systemName: menuIcon)
-        .accessibilityLabel(updates.available == nil ? "Wayloom" : "Wayloom 有新版本")
-        .task {
-          while !Task.isCancelled {
-            if !model.busy { await model.refresh() }
-            try? await Task.sleep(for: .seconds(5))
-          }
+      Group {
+        if let icon = Self.menuIcons[menuIconName] {
+          Image(nsImage: icon)
+        } else {
+          // 从源码直接运行、资源未打包时退回系统图标，保证菜单栏仍然可见。
+          Image(systemName: menuIconSymbol)
         }
+      }
+      .accessibilityLabel(updates.available == nil ? "Wayloom" : "Wayloom 有新版本")
+      .task {
+        while !Task.isCancelled {
+          if !model.busy { await model.refresh() }
+          try? await Task.sleep(for: .seconds(5))
+        }
+      }
     }
   }
 
-  private var menuIcon: String {
+  private var menuIconName: String {
+    if updates.available != nil { return "MenuBarIconUpdate" }
+    switch model.serviceState {
+    case .unhealthy, .cleanup: return "MenuBarIconAlert"
+    default: return "MenuBarIcon"
+    }
+  }
+
+  private var menuIconSymbol: String {
     if updates.available != nil { return "arrow.down.circle.fill" }
     switch model.serviceState {
-    case .running: return "network"
     case .unhealthy, .cleanup: return "exclamationmark.triangle.fill"
     default: return "network"
     }
   }
+
+  // 打包时由 scripts/package/icon.swift 生成 1x/2x 两档模板图，菜单栏只提供 alpha，
+  // 颜色由系统按浅色或深色外观决定。只在首次访问时读取，避免状态轮询反复解码 PNG。
+  private static let menuIcons: [String: NSImage] = {
+    var icons: [String: NSImage] = [:]
+    for name in ["MenuBarIcon", "MenuBarIconAlert", "MenuBarIconUpdate"] {
+      let image = NSImage(size: NSSize(width: 18, height: 18))
+      for suffix in ["", "@2x"] {
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent(name + suffix + ".png"),
+              let data = try? Data(contentsOf: url),
+              let rep = NSBitmapImageRep(data: data) else { continue }
+        rep.size = NSSize(width: 18, height: 18)
+        image.addRepresentation(rep)
+      }
+      if image.representations.isEmpty { continue }
+      image.isTemplate = true
+      icons[name] = image
+    }
+    return icons
+  }()
 }

@@ -35,9 +35,10 @@ mkdir -p "$bundle"/{MacOS,Resources,Helpers}
 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$root=/src/wayloom --remap-path-prefix=$CARGO_HOME=/cargo --remap-path-prefix=$HOME=/build" \
     cargo build --locked --release --target aarch64-apple-darwin -p wayloom
 cp packaging/macos/info.plist "$bundle/Info.plist"
-mkdir "$stage/Wayloom.iconset"
-xcrun swift -module-cache-path "$CLANG_MODULE_CACHE_PATH" scripts/package/icon.swift "$stage/Wayloom.iconset"
+mkdir "$stage/Wayloom.iconset" "$stage/menubar"
+xcrun swift -module-cache-path "$CLANG_MODULE_CACHE_PATH" scripts/package/icon.swift "$stage/Wayloom.iconset" "$stage/menubar"
 iconutil -c icns "$stage/Wayloom.iconset" -o "$bundle/Resources/Wayloom.icns"
+cp "$stage/menubar/"*.png "$bundle/Resources/"
 cp "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/wayloom" "$bundle/Helpers/wayloom"
 version=$("$bundle/Helpers/wayloom" --version)
 plutil -replace CFBundleShortVersionString -string "${version#wayloom }" "$bundle/Info.plist"

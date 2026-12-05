@@ -1,5 +1,5 @@
 use super::macos::{input, output};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs, net::IpAddr, process::Command};
 
@@ -24,7 +24,7 @@ pub(super) fn dictionary(key: &str) -> Result<String> {
     )
 }
 
-fn field<'a>(dict: &'a str, name: &str) -> Option<&'a str> {
+pub(super) fn field<'a>(dict: &'a str, name: &str) -> Option<&'a str> {
     dict.lines()
         .filter_map(|line| line.trim().split_once(" : "))
         .find_map(|(k, v)| (k == name).then_some(v))
@@ -43,19 +43,38 @@ pub(super) fn service_name(id: &str) -> Result<Option<String>> {
 }
 
 pub(super) fn primary_service() -> Result<String> {
+    active_physical_service()?.context("未找到活动的 Wi-Fi 或以太网服务")
+}
+
+pub(super) fn active_physical_service() -> Result<Option<String>> {
     for family in ["IPv4", "IPv6"] {
         let d = dictionary(&format!("State:/Network/Global/{family}"))?;
         if let Some(id) = field(&d, "PrimaryService")
-            && id.len() == 36
-            && id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+            && physical_service(id)?
         {
-            let iface = dictionary(&format!("Setup:/Network/Service/{id}/Interface"))?;
-            if matches!(field(&iface, "Type"), Some("Ethernet" | "IEEE80211")) {
-                return Ok(id.into());
-            }
+            return Ok(Some(id.into()));
         }
     }
-    bail!("未找到活动的 Wi-Fi 或以太网服务")
+    Ok(None)
+}
+
+pub(super) fn physical_service(id: &str) -> Result<bool> {
+    if id.len() != 36
+        || !id.bytes().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+    {
+        return Ok(false);
+    }
+    let iface = dictionary(&format!("Setup:/Network/Service/{id}/Interface"))?;
+    Ok(matches!(
+        field(&iface, "Type"),
+        Some("Ethernet" | "IEEE80211")
+    ))
 }
 
 fn read_dns(name: &str) -> Result<Vec<String>> {

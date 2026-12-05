@@ -47,6 +47,7 @@ restore_legacy_dns() {
 }
 if [ "$op" = uninstall ]; then
     [ ! -e /Library/LaunchDaemons/io.localproxy.singbox-tun.plist ] && ! launchctl print system/io.localproxy.singbox-tun >/dev/null 2>&1 || fail '请先关闭 TUN 再卸载后台服务'
+    [ ! -e tun-system-proxy.json ] || fail '后台仍持有系统代理租约，请先停止代理并完成清理'
     restore_legacy_dns current/local-proxy
     if "$loaded"; then unload; fi
     rm -f "$plist" "$socket" current owner

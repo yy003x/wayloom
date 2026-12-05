@@ -100,7 +100,7 @@ struct Panel: View {
       ConfigEditorSheet(m: m, draft: draft)
     }
     .sheet(isPresented: $showRaw) {
-      RawEditorSheet(m: m, text: rawText)
+      RawEditorSheet(m: m, base: rawText)
     }
     .sheet(isPresented: $showSubscription) {
       SubscriptionSheet(m: m)
@@ -223,7 +223,7 @@ struct Panel: View {
   }
 
   private func openRaw() {
-    rawText = RawEditorSheet.pretty(m.profile) ?? m.profile
+    rawText = m.profile
     showRaw = true
   }
 
@@ -286,11 +286,10 @@ struct OverviewPage: View {
             title: "本地入口", value: m.localEndpoint, detail: "HTTP / SOCKS5",
             icon: "point.3.connected.trianglepath.dotted", tint: Brand.sky)
           MetricTile(
-            title: "TUN", value: m.liveTun.map { $0 ? "接管中" : "已释放" } ?? "未运行",
-            detail: m.liveTun == nil ? "服务未运行" : "虚拟网卡",
+            title: "TUN", value: m.service.tunText, detail: "虚拟网卡",
             icon: "network", tint: Brand.mint)
           MetricTile(
-            title: "系统代理", value: m.liveSystem.map { $0 ? "已开启" : "已关闭" } ?? "未运行",
+            title: "系统代理", value: m.service.systemProxyText,
             detail: "macOS 全局代理", icon: "desktopcomputer", tint: Brand.amber)
           MetricTile(
             title: "节点 / 规则", value: "\(m.nodeCount) / \(m.ruleCount)",
@@ -317,30 +316,16 @@ struct OverviewPage: View {
   private var entryCard: some View {
     VStack(alignment: .leading, spacing: 14) {
       CardTitle(
-        title: "流量入口", subtitle: "切换后立即作用于运行中的服务",
+        title: "当前流量入口", subtitle: "运行中可分别切换，关闭最后一个入口会停止代理",
         icon: "arrow.left.arrow.right", tint: Brand.sky)
-      ToggleRow(
+      liveToggle(.tun, value: m.service.tun,
         title: "TUN 虚拟网卡",
-        subtitle: "接管全部 TCP / UDP，按规则选择出口",
-        icon: "network", tint: Brand.mint,
-        isOn: Binding(
-          get: { m.tun },
-          set: { value in
-            m.tun = value
-            Task { await m.setNetwork(.tun, enabled: value) }
-          }),
-        disabled: !m.loaded || m.busy || m.settingsChanged)
-      ToggleRow(
+        subtitle: "接管 TCP / UDP，按当前路由模式选择出口",
+        icon: "network", tint: Brand.mint)
+      liveToggle(.systemProxy, value: m.service.systemProxy,
         title: "macOS 系统代理",
-        subtitle: "把系统 HTTP / HTTPS 流量指向本机端口",
-        icon: "desktopcomputer", tint: Brand.amber,
-        isOn: Binding(
-          get: { m.system },
-          set: { value in
-            m.system = value
-            Task { await m.setNetwork(.systemProxy, enabled: value) }
-          }),
-        disabled: !m.loaded || m.busy || m.settingsChanged)
+        subtitle: "让遵循 macOS 代理设置的应用使用本地端口",
+        icon: "desktopcomputer", tint: Brand.amber)
       Divider().opacity(0.5)
       HStack {
         Text("路由模式").font(.callout).foregroundStyle(.secondary)
@@ -349,13 +334,24 @@ struct OverviewPage: View {
         Button("调整") { go(.modes) }
           .buttonStyle(.link)
       }
-      if m.settingsChanged {
-        Label("有未应用的模式设置，请先在「代理模式」应用。", systemImage: "info.circle")
-          .font(.caption)
-          .foregroundStyle(Brand.amber)
-      }
     }
     .card()
+  }
+
+  @ViewBuilder
+  private func liveToggle(
+    _ kind: NetworkKind, value: Bool?, title: String, subtitle: String, icon: String, tint: Color
+  ) -> some View {
+    if let value {
+      ToggleRow(
+        title: title, subtitle: subtitle, icon: icon, tint: tint,
+        isOn: Binding(get: { value }, set: { enabled in
+          Task { await m.setNetwork(kind, enabled: enabled) }
+        }),
+        disabled: !m.canSwitchNetwork)
+    } else {
+      KeyValueRow(title: title, value: "状态未知", icon: icon, tint: tint)
+    }
   }
 
   private var healthCard: some View {
@@ -525,8 +521,8 @@ struct StatusHero: View {
 
         HStack(spacing: 9) {
           heroPill("本地入口", m.localEndpoint, "point.3.connected.trianglepath.dotted")
-          heroPill("TUN", tunText, "network")
-          heroPill("系统代理", systemText, "desktopcomputer")
+          heroPill("TUN", m.service.tunText, "network")
+          heroPill("系统代理", m.service.systemProxyText, "desktopcomputer")
           Spacer(minLength: 0)
           if m.busy {
             HStack(spacing: 6) {
@@ -569,7 +565,7 @@ struct StatusHero: View {
   private var heroTint: Color {
     switch m.serviceState {
     case .running: Brand.mint
-    case .unhealthy: Brand.amber
+    case .unhealthy, .localOnly: Brand.amber
     case .cleanup: Brand.rose
     default: .white.opacity(0.6)
     }
@@ -578,6 +574,7 @@ struct StatusHero: View {
   private var headline: String {
     switch m.serviceState {
     case .running: "代理正在运行"
+    case .localOnly: "仅本地代理端口开放"
     case .stopped: "代理已停止"
     case .unhealthy: "服务尚未就绪"
     case .cleanup: "停止尚未完成"
@@ -588,39 +585,34 @@ struct StatusHero: View {
   private var subheadline: String {
     switch m.serviceState {
     case .running:
-      return "\(m.liveMode?.title ?? m.mode.title) · \(m.localEndpoint) · 已按规则选择出口"
+      return "\(m.liveMode?.title ?? m.mode.title) · \(m.localEndpoint)"
+    case .localOnly:
+      return "可在「当前流量入口」开启 TUN 或系统代理"
     case .stopped:
-      return "点击右侧电源键启动；启动前可在「代理模式」调整入口"
+      return "启动时开启本地端口和 TUN，系统代理沿用上次选择"
     case .unhealthy:
       return m.service.tunError.isEmpty ? "内核未返回控制接口，请查看运行日志" : m.service.tunError
     case .cleanup:
+      if m.service.needsHelperUpdate { return "更新后台后可恢复 TUN 或重试清理" }
       return "点击电源键重试清理本项目的 TUN 路由和系统代理"
     case .unknown:
       return m.statusError.isEmpty ? "正在连接本机控制程序" : m.statusError
     }
   }
 
-  private var tunText: String {
-    guard let value = m.liveTun else { return "未运行" }
-    return value ? "接管中" : "已释放"
-  }
-
-  private var systemText: String {
-    guard let value = m.liveSystem else { return "未运行" }
-    return value ? "已开启" : "已关闭"
-  }
-
   private var primaryIcon: String {
+    if m.service.needsHelperUpdate { return "arrow.down.circle" }
     switch m.serviceState {
-    case .running, .unhealthy, .cleanup: "stop.fill"
-    default: "play.fill"
+    case .running, .localOnly, .unhealthy, .cleanup: return "stop.fill"
+    default: return "play.fill"
     }
   }
 
   private var primaryTitle: String {
-    switch m.serviceState {
+    if m.service.needsHelperUpdate { return "更新 TUN 后台" }
+    return switch m.serviceState {
     case .cleanup: "重试清理"
-    case .running: "停止"
+    case .running, .localOnly: "停止"
     case .unhealthy: "停止服务"
     default: "启动"
     }
@@ -628,8 +620,12 @@ struct StatusHero: View {
 
   private func primaryAction() {
     Task {
+      if m.service.needsHelperUpdate {
+        await m.installHelper()
+        return
+      }
       switch m.serviceState {
-      case .running, .unhealthy, .cleanup:
+      case .running, .localOnly, .unhealthy, .cleanup:
         await m.act("stop")
       default:
         await m.act("start")
@@ -667,7 +663,7 @@ struct ModesPage: View {
     VStack(spacing: 0) {
       ScrollView {
         VStack(alignment: .leading, spacing: 18) {
-          PageHeader(title: "代理模式", subtitle: "决定流量从哪里进入，以及按什么策略选择出口") {
+          PageHeader(title: "代理模式", subtitle: "选择规则分流、全局代理或直连，并设置对应出口") {
             EmptyView()
           }
 
@@ -690,26 +686,6 @@ struct ModesPage: View {
               .foregroundStyle(.secondary)
               .card()
           }
-
-          VStack(alignment: .leading, spacing: 14) {
-            CardTitle(
-              title: "Mac 流量入口", subtitle: "TUN 与系统代理可分别开启",
-              icon: "desktopcomputer", tint: Brand.mint)
-            ToggleRow(
-              title: "启动时启用 TUN",
-              subtitle: "虚拟网卡接管全部 TCP / UDP 流量",
-              icon: "network", tint: Brand.mint, isOn: $m.tun,
-              disabled: !m.loaded)
-            ToggleRow(
-              title: "macOS 系统代理",
-              subtitle: "将系统 HTTP / HTTPS 代理指向本地 mixed 端口",
-              icon: "desktopcomputer", tint: Brand.amber, isOn: $m.system,
-              disabled: !m.loaded)
-            Text("TUN 与系统代理同时开启时，两者都生效。服务运行中应用设置会重新加载配置。")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
-          .card()
 
           summaryCard
         }
@@ -792,12 +768,6 @@ struct ModesPage: View {
         title: "路由模式", value: m.mode.title, icon: "arrow.triangle.branch",
         tint: Brand.violet)
       KeyValueRow(
-        title: "TUN", value: m.tun ? "启动时开启" : "启动时关闭", icon: "network",
-        tint: Brand.mint)
-      KeyValueRow(
-        title: "系统代理", value: m.system ? "开启" : "关闭", icon: "desktopcomputer",
-        tint: Brand.amber)
-      KeyValueRow(
         title: "分流规则", value: "\(m.ruleCount) 条 · 默认 \(m.displayName(m.fallback))",
         icon: "list.bullet", tint: Brand.sky)
       if m.mode == .global || m.rulesUseSelection {
@@ -822,7 +792,7 @@ struct ModesPage: View {
       } else {
         Image(systemName: "checkmark.circle.fill")
           .foregroundStyle(Brand.mint)
-        Text("设置已与运行配置同步").font(.callout).foregroundStyle(.secondary)
+        Text("设置已保存").font(.callout).foregroundStyle(.secondary)
       }
       Spacer()
       Button("撤销") { Task { await m.load() } }
@@ -1376,7 +1346,7 @@ struct ConnectionsPage: View {
           .padding(.bottom, 8)
       }
 
-      if m.serviceState != .running {
+      if !m.isRunning {
         EmptyStateView(
           icon: "point.3.connected.trianglepath.dotted", title: "代理已停止",
           message: "启动代理后，这里会显示内核当前实际转发的连接。")

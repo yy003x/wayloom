@@ -215,12 +215,21 @@ impl Rule {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
     pub profile: Profile,
     pub secret: String,
     pub passwords: BTreeMap<String, String>,
+}
+
+impl Snapshot {
+    pub(crate) fn tun_kernel(&self) -> Self {
+        // 系统代理租约独立于内核配置，切换这个开关无需替换 TUN。
+        let mut kernel = self.clone();
+        kernel.profile.system_proxy = false;
+        kernel
+    }
 }
 
 fn domain(name: &str) -> bool {
@@ -378,6 +387,11 @@ impl Profile {
 
 impl Snapshot {
     pub fn render(&self) -> Result<Value> {
+        let ipv6 = self.profile.tun && crate::platform::ipv6::available()?;
+        self.render_with_tun_ipv6(ipv6)
+    }
+
+    pub(crate) fn render_with_tun_ipv6(&self, ipv6: bool) -> Result<Value> {
         let p = &self.profile;
         p.validate()?;
         let active_rules: &[Rule] = if p.mode.is_rule() { &p.rules } else { &[] };
@@ -434,31 +448,43 @@ impl Snapshot {
         upstream["tag"] = json!("upstream");
         let mut dns = json!({"servers":[upstream],"final":"upstream","reverse_mapping":true});
         if p.tun {
-            inbound.push(json!({"type":"tun","tag":"tun","address":[format!("{TUN_V4}/30"),format!("{TUN_V6}/126")],"auto_route":true,"strict_route":true,"route_exclude_address":["127.0.0.0/8","::1/128"]}));
+            let mut addresses = vec![format!("{TUN_V4}/30")];
+            let mut excluded = vec!["127.0.0.0/8"];
+            // sing-box 把两个地址池共同作为缓存标识。改变任意一项都会清空已有 IPv4 映射。
+            let mapped = json!({"type":"fakeip","tag":"mapped","inet4_range":"198.19.0.0/16","inet6_range":"fc00:198:19::/96"});
+            if ipv6 {
+                addresses.push(format!("{TUN_V6}/126"));
+                excluded.push("::1/128");
+            }
+            inbound.push(json!({"type":"tun","tag":"tun","address":addresses,
+                "auto_route":true,"strict_route":true,"route_exclude_address":excluded}));
             // 域名映射由用户的路由规则决定，只作用于进入 sing-box 的 DNS 查询。
             let mut dns_rules = Vec::new();
-            for r in active_rules {
-                if r.action.as_deref() == Some("reject") {
-                    continue;
+            let domains = active_rules
+                .iter()
+                .filter(|r| r.action.as_deref() != Some("reject"))
+                .filter_map(Rule::domain_match)
+                .chain((p.mode == RoutingMode::Global).then(|| json!({})));
+            for mut rule in domains {
+                if !ipv6 {
+                    let mut empty = rule.clone();
+                    empty["query_type"] = json!(["AAAA"]);
+                    empty["action"] = json!("predefined");
+                    empty["rcode"] = json!("NOERROR");
+                    dns_rules.push(empty);
                 }
-                let Some(mut d) = r.domain_match() else {
-                    continue;
+                rule["query_type"] = if ipv6 {
+                    json!(["A", "AAAA"])
+                } else {
+                    json!(["A"])
                 };
-                d["query_type"] = json!(["A", "AAAA"]);
-                d["action"] = json!("route");
-                d["server"] = json!("mapped");
-                dns_rules.push(d);
-            }
-            if p.mode == RoutingMode::Global {
-                dns_rules
-                    .push(json!({"query_type":["A","AAAA"],"action":"route","server":"mapped"}));
-            }
-            // Fake-IP 只在本项目的 TUN 中可达，限制应用在退出后继续复用旧地址的时间。
-            for rule in &mut dns_rules {
+                rule["action"] = json!("route");
+                rule["server"] = json!("mapped");
                 rule["rewrite_ttl"] = json!(1);
+                dns_rules.push(rule);
             }
             // 即使新模式不分配 Fake-IP，仍须识别应用缓存中上一模式分配的地址。
-            dns["servers"].as_array_mut().unwrap().push(json!({"type":"fakeip","tag":"mapped","inet4_range":"198.19.0.0/16","inet6_range":"fc00:198:19::/96"}));
+            dns["servers"].as_array_mut().unwrap().push(mapped);
             if !dns_rules.is_empty() {
                 dns["rules"] = json!(dns_rules);
             }

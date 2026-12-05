@@ -251,9 +251,15 @@ fn switching_mode_keeps_saved_rules_and_changes_effective_traffic() {
                 .any(|r| r["action"] == "hijack-dns")
         );
         if mode == "global" {
+            let dual = cfg["inbounds"][1]["address"].as_array().unwrap().len() == 2;
+            let types = if dual {
+                json!(["A", "AAAA"])
+            } else {
+                json!(["A"])
+            };
             assert_eq!(
-                cfg["dns"]["rules"][0],
-                json!({"query_type":["A","AAAA"],"action":"route","server":"mapped","rewrite_ttl":1})
+                cfg["dns"]["rules"].as_array().unwrap().last().unwrap(),
+                &json!({"query_type":types,"action":"route","server":"mapped","rewrite_ttl":1})
             );
         }
         check_kernel(&cfg);

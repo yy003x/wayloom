@@ -52,18 +52,20 @@ pub enum Change {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ApplyMode {
     Apply,
-    StartSaved,
-    StartWithTun,
+    Start,
 }
 
 impl ApplyMode {
     fn prepare(self, p: &mut Profile) -> bool {
-        if self == Self::StartWithTun && (!p.tun || p.system_proxy) {
+        if self == Self::Start && !p.tun {
             p.tun = true;
-            p.system_proxy = false;
             return true;
         }
         false
+    }
+
+    fn stops_running_service(self, p: &Profile) -> bool {
+        self == Self::Apply && !p.tun && !p.system_proxy
     }
 }
 
@@ -275,23 +277,48 @@ impl Controller {
             .filter(|v| v["version"].is_string());
         let record = self.stop_record()?;
         let p = active.map(|s| s.profile);
-        let live_tun = if let Some(record) = &record {
-            record.remaining_routes().map(|r| !r.is_empty())
+        let live_routes = if let Some(record) = &record {
+            record.remaining_routes()
         } else {
             tun::loaded().and_then(|loaded| {
                 if loaded {
-                    release::owned_routes().map(|r| !r.is_empty())
+                    release::owned_routes()
                 } else {
-                    Ok(false)
+                    Ok(Vec::new())
                 }
             })
         };
+        let live_tun = live_routes.as_ref().map(|routes| {
+            if record.is_some() {
+                !routes.is_empty()
+            } else {
+                release::route_families(routes).0
+            }
+        });
+        let tun_ipv6 = live_routes
+            .as_ref()
+            .ok()
+            .filter(|r| !r.is_empty())
+            .map(|r| release::route_families(r).1);
         let mut can_resume_tun = false;
+        let mut needs_helper_update = false;
         let cleanup_detail = if let Some(record) = &record {
             match record.pending() {
                 Ok(None) if !tracked && record.refresh_dns => {
-                    can_resume_tun = true;
-                    Some("等待刷新系统 DNS 缓存".into())
+                    Some(match manager::supports_network_control() {
+                        Ok(true) => {
+                            can_resume_tun = true;
+                            "等待刷新系统 DNS 缓存".into()
+                        }
+                        Ok(false) => {
+                            needs_helper_update = true;
+                            "请更新 TUN 后台后重试清理或恢复 TUN".into()
+                        }
+                        Err(e) => {
+                            needs_helper_update = true;
+                            format!("无法连接 TUN 后台（{e:#}），请修复后台后重试")
+                        }
+                    })
                 }
                 Ok(reason) => reason,
                 Err(e) => Some(format!("无法确认网络是否释放：{e:#}")),
@@ -303,8 +330,15 @@ impl Controller {
         } else {
             None
         };
+        let proxy = p
+            .as_ref()
+            .map(|p| release::effective_proxy(p.mixed_port))
+            .transpose();
         let state = if (record.is_some() && tracked) || cleanup_detail.is_some() {
             "cleanup_required"
+        } else if api.is_some() && matches!(live_tun, Ok(false)) && matches!(proxy, Ok(Some(false)))
+        {
+            "local_only"
         } else if api.is_some() {
             "running"
         } else if tracked {
@@ -312,10 +346,6 @@ impl Controller {
         } else {
             "stopped"
         };
-        let proxy = p
-            .as_ref()
-            .map(|p| release::effective_proxy(p.mixed_port))
-            .transpose();
         let corplink_nodes: Vec<_> = p
             .iter()
             .flat_map(|p| &p.nodes)
@@ -323,9 +353,10 @@ impl Controller {
             .map(|n| n.tag.as_str())
             .collect();
         Ok(
-            json!({"state":state,"ready":api.is_some(),"tun":live_tun.as_ref().ok(),
+            json!({"state":state,"ready":api.is_some(),"tun":live_tun.as_ref().ok(),"tun_ipv6":tun_ipv6,
            "tun_error":live_tun.err().map(|e| format!("{e:#}")),
            "cleanup_detail":cleanup_detail,"can_resume_tun":can_resume_tun,
+           "needs_helper_update":needs_helper_update,
            "system_proxy":proxy.as_ref().ok().map(|v| v.unwrap_or(false)),
            "system_proxy_error":proxy.err().map(|e| format!("{e:#}")),
            "mixed_port":p.as_ref().map(|v|v.mixed_port),"version":api.and_then(|v|v.get("version").cloned()),
@@ -365,7 +396,13 @@ impl Controller {
         os::guard_network(s.profile.tun, s.profile.system_proxy)?;
         os::check_ports(&[s.profile.api_port, s.profile.mixed_port], switching)?;
         if s.profile.tun {
-            return tun::start(s);
+            tun::start(s)?;
+            if let Err(e) = self.sync_tun_proxy(&s.profile) {
+                self.stop_service()
+                    .with_context(|| format!("设置系统代理失败（{e:#}），撤销启动也失败"))?;
+                return Err(e);
+            }
+            return Ok(());
         }
         private_write(
             &self.path("runtime.json"),
@@ -402,10 +439,87 @@ impl Controller {
         bail!("sing-box 或所请求的系统代理未就绪，见服务日志")
     }
     fn stop_snapshot(&self, s: Option<&Snapshot>) -> Result<()> {
+        self.release_listener_proxy(s)?;
         if s.is_some_and(|s| s.profile.tun) || tun::registered()? {
             tun::stop()?;
         }
         os::stop_mixed()
+    }
+    fn sync_tun_proxy(&self, p: &Profile) -> Result<()> {
+        release::migrate_tun_proxy(&self.path("tun-system-proxy.json"))?;
+        manager::set_system_proxy(p.system_proxy)
+    }
+
+    // 返回需要由旧版内核在退出时释放的端口。新后台在监听还存活时释放并核对租约。
+    fn release_listener_proxy(&self, active: Option<&Snapshot>) -> Result<Option<u16>> {
+        release::migrate_tun_proxy(&self.path("tun-system-proxy.json"))?;
+        let registered = tun::registered()?;
+        if registered && manager::supports_network_control()? {
+            manager::set_system_proxy(false)?;
+        } else if registered
+            && let Some(s) = active.filter(|s| s.profile.tun && s.profile.system_proxy)
+            && manager::legacy_kernel_sets_proxy()?
+        {
+            return Ok(Some(s.profile.mixed_port));
+        }
+        if let Some(s) = active
+            && self.is_enabled()?
+        {
+            let port = s.profile.mixed_port;
+            if !s.profile.tun && s.profile.system_proxy && os::loaded()? {
+                let runtime: Value =
+                    serde_json::from_reader(File::open(self.path("runtime.json"))?)?;
+                if runtime["inbounds"].as_array().is_some_and(|list| {
+                    list.iter().any(|i| {
+                        i["type"] == "mixed"
+                            && i["listen"] == "127.0.0.1"
+                            && i["listen_port"] == port
+                            && i["set_system_proxy"] == true
+                    })
+                }) {
+                    NetworkRelease::capture(false, Some(port), false)?.release_proxy()?;
+                }
+            }
+            release::ensure_proxy_detached(port)?;
+        }
+        Ok(None)
+    }
+
+    fn replace_tun(&self, previous: &Snapshot, next: &Snapshot, current_build: bool) -> Result<()> {
+        release::migrate_tun_proxy(&self.path("tun-system-proxy.json"))?;
+        let reuse = current_build
+            && serde_json::to_vec(&previous.tun_kernel())?
+                == serde_json::to_vec(&next.tun_kernel())?
+            && self.api(previous, "version").is_ok();
+        if reuse {
+            // 单独切换系统代理时，已经恢复且有路由的 TUN 无需重试上次换网候选。
+            if manager::network_state()?.is_none_or(|s| !s.tun) {
+                tun::refresh_network()?;
+            }
+        } else {
+            let port_changed = previous.profile.mixed_port != next.profile.mixed_port;
+            if port_changed {
+                self.release_listener_proxy(Some(previous))?;
+            }
+            if let Err(err) = tun::install(next, true) {
+                if port_changed && previous.profile.system_proxy {
+                    self.sync_tun_proxy(&previous.profile).with_context(|| {
+                        format!("更换端口失败（{err:#}），恢复原系统代理也失败")
+                    })?;
+                }
+                return Err(err);
+            }
+        }
+        if let Err(e) = self.sync_tun_proxy(&next.profile) {
+            if !reuse {
+                tun::install(previous, true)
+                    .with_context(|| format!("切换系统代理失败（{e:#}），恢复 TUN 也失败"))?;
+            }
+            self.sync_tun_proxy(&previous.profile)
+                .with_context(|| format!("切换系统代理失败（{e:#}），恢复原入口也失败"))?;
+            return Err(e);
+        }
+        Ok(())
     }
     fn is_enabled(&self) -> Result<bool> {
         Ok(self.path("enabled").exists() || os::loaded()? || tun::registered()?)
@@ -438,9 +552,7 @@ impl Controller {
         let _lock = self.lock()?;
         match change {
             Change::Action { op, edit } => self.apply_action(&op, edit.as_deref()),
-            Change::StartWithTun => {
-                self.apply_profile(self.profile()?, ApplyMode::StartWithTun, false)
-            }
+            Change::StartWithTun => self.apply_action("start", None),
             Change::Panel(text) => {
                 let edit: PanelEdit = serde_json::from_str(&text)?;
                 self.apply_profile(edit.merge(&self.profile_text()?)?, ApplyMode::Apply, true)
@@ -458,7 +570,7 @@ impl Controller {
             self.profile()?
         };
         let mode = match op {
-            "start" => ApplyMode::StartSaved,
+            "start" => ApplyMode::Start,
             "apply" => ApplyMode::Apply,
             _ => bail!("未知操作"),
         };
@@ -469,15 +581,10 @@ impl Controller {
         let record_path = self.path("stop-network.json");
         let saved = self.stop_record()?;
         let retry = saved.is_some();
+        let port = self.release_listener_proxy(self.last()?.as_ref())?;
         let record = match saved {
             Some(record) => record,
             None => {
-                let active = self.last()?;
-                let managed = self.is_enabled()?;
-                let port = active
-                    .as_ref()
-                    .filter(|s| managed && s.profile.system_proxy)
-                    .map(|s| s.profile.mixed_port);
                 let loaded_tun = tun::loaded()?;
                 let record =
                     NetworkRelease::capture(loaded_tun, port, loaded_tun || tun::registered()?)?;
@@ -496,11 +603,22 @@ impl Controller {
         Ok("已停止，已释放本项目的网络接管".into())
     }
 
+    fn stop_without_inlets(&self, p: &Profile, save_profile: bool) -> Result<String> {
+        self.stop_service()?;
+        if save_profile {
+            private_write(&self.profile_path, &serde_json::to_vec_pretty(p)?)?;
+        }
+        Ok("最后一个流量入口已关闭，代理已停止".into())
+    }
+
     fn switch_tun_to_mixed(&self, previous: &Snapshot, next: &Snapshot) -> Result<()> {
-        let port = previous
-            .profile
-            .system_proxy
-            .then_some(previous.profile.mixed_port);
+        if next.profile.system_proxy {
+            ensure!(
+                os::system_proxy(previous.profile.mixed_port)? != os::SystemProxy::Other,
+                "当前网络服务已有其他系统代理，请解除冲突后再关闭 TUN"
+            );
+        }
+        let port = self.release_listener_proxy(Some(previous))?;
         let mut record = NetworkRelease::capture(os::job_loaded(tun::JOB)?, port, true)?;
         record.suspended = true;
         let path = self.path("stop-network.json");
@@ -520,6 +638,10 @@ impl Controller {
         if let Err(err) = switch {
             tun::resume()
                 .with_context(|| format!("切换 mixed 失败（{err:#}），恢复原 TUN 也失败"))?;
+            if previous.profile.system_proxy && port.is_none() {
+                self.sync_tun_proxy(&previous.profile)
+                    .with_context(|| format!("切换 mixed 失败（{err:#}），恢复系统代理也失败"))?;
+            }
             fs::remove_file(&path)?;
             private_write(&self.path("last-start-mode"), b"tun")?;
             return Err(err);
@@ -536,14 +658,49 @@ impl Controller {
     }
     fn apply_network(&self, switch: NetworkSwitch, enabled: Option<bool>) -> Result<String> {
         let mut profile = self.profile()?;
+        let saved = (profile.tun, profile.system_proxy);
+        let running = self.is_enabled()?;
+        // 独立切换只改当前点击的入口；另一个入口以实际接管状态为准。
+        if running
+            && self.stop_record()?.is_none()
+            && let Some(active) = self.last()?
+        {
+            // 后台单队列内读取完整状态。正在替换的 TUN 会先完成验收或恢复。
+            let state = if active.profile.tun && manager::supports_network_control()? {
+                release::migrate_tun_proxy(&self.path("tun-system-proxy.json"))?;
+                manager::network_state()?
+            } else {
+                None
+            };
+            match switch {
+                NetworkSwitch::Tun => {
+                    profile.system_proxy = match state {
+                        Some(s) => s.proxy,
+                        None => release::effective_proxy(active.profile.mixed_port)?,
+                    }
+                }
+                NetworkSwitch::SystemProxy => {
+                    profile.tun = match state {
+                        Some(s) => s.tun,
+                        None => {
+                            tun::loaded()? && release::route_families(&release::owned_routes()?).0
+                        }
+                    }
+                }
+            }
+        }
         let (name, value) = match switch {
             NetworkSwitch::Tun => ("TUN", &mut profile.tun),
             NetworkSwitch::SystemProxy => ("系统代理", &mut profile.system_proxy),
         };
         let requested = enabled.unwrap_or(!*value);
-        let changed = requested != *value;
         *value = requested;
         let setting = if *value { "开" } else { "关" };
+        let changed = saved != (profile.tun, profile.system_proxy);
+        if running && ApplyMode::Apply.stops_running_service(&profile) {
+            // 关闭最后一个入口不启动内核，也无需读取上游节点的钥匙串凭据。
+            return self.stop_without_inlets(&profile, changed);
+        }
         let result = self.apply_profile(profile, ApplyMode::Apply, changed)?;
         Ok(format!("{name}设置为{setting}。{result}"))
     }
@@ -552,22 +709,24 @@ impl Controller {
     fn apply_profile(&self, mut p: Profile, mode: ApplyMode, save_profile: bool) -> Result<String> {
         let mut resuming_tun = false;
         if let Some(record) = self.stop_record()? {
-            // 旧后台无法刷新 DNS 时仍允许恢复原 TUN，缓存里的地址会重新可达。
-            resuming_tun = mode != ApplyMode::Apply
-                && (p.tun || mode == ApplyMode::StartWithTun)
+            // 有恢复能力的后台可重新接管缓存中的地址。
+            resuming_tun = mode == ApplyMode::Start
                 && record.refresh_dns
                 && !self.is_enabled()?
-                && record.pending()?.is_none();
+                && record.pending()?.is_none()
+                && manager::supports_network_control()?;
             if !resuming_tun {
                 self.stop_service().context("上次停止尚未完成")?;
             }
         }
         let old = self.last()?;
         let on = self.is_enabled()?;
-        if mode != ApplyMode::Apply
+        if mode == ApplyMode::Start
             && on
             && let Some(active) = &old
             && self.api(active, "version").is_ok()
+            && ((tun::loaded()? && !release::owned_routes()?.is_empty())
+                || release::effective_proxy(active.profile.mixed_port)?)
         {
             // App 与 Make 在同一把锁内检查实际控制端，重复启动保留当前进程和模式。
             return Ok("已在运行，保留当前 TUN 和系统代理设置".into());
@@ -575,6 +734,17 @@ impl Controller {
         let save_profile = mode.prepare(&mut p) || save_profile;
         let new = self.snapshot(p)?;
         self.check_snapshot(&new)?;
+        let applied = serde_json::to_vec(&new)?;
+        let profile = serde_json::to_vec_pretty(&new.profile)?;
+        // 升级前已经只开放本地端口时，单独修改路由模式仍然保留原有监听。
+        if on
+            && mode.stops_running_service(&new.profile)
+            && old
+                .as_ref()
+                .is_none_or(|s| s.profile.tun || s.profile.system_proxy)
+        {
+            return self.stop_without_inlets(&new.profile, save_profile);
+        }
         if new.profile.tun && (on || mode != ApplyMode::Apply) {
             if !on {
                 self.guard_transition(&new, None)?;
@@ -587,15 +757,22 @@ impl Controller {
             Some(s) => os::mixed_uses_launcher()? && self.mixed_runtime_matches(s)?,
             None => true,
         };
-        let applied = serde_json::to_vec(&new)?;
-        let profile = serde_json::to_vec_pretty(&new.profile)?;
         if mode == ApplyMode::Apply
             && on
             && current_build
             && let Some(active) = &old
             && self.api(active, "version").is_ok()
             && serde_json::to_vec(active)? == applied
+            && if new.profile.system_proxy {
+                os::system_proxy(new.profile.mixed_port)? == os::SystemProxy::Active
+            } else {
+                !release::effective_proxy(new.profile.mixed_port)?
+            }
         {
+            if new.profile.tun {
+                tun::refresh_network()?;
+                self.sync_tun_proxy(&new.profile)?;
+            }
             if save_profile {
                 private_write(&self.profile_path, &profile)?;
             }
@@ -607,7 +784,7 @@ impl Controller {
         if on && !replace_tun {
             // 旧版 TUN 无法通过新控制套接字自证。停用已核验身份的旧任务后，
             // start_snapshot 会按此时真正存在的路由和系统代理检查冲突。
-            if mode == ApplyMode::StartWithTun || current_build || !previous_tun {
+            if mode == ApplyMode::Start || current_build || !previous_tun {
                 self.guard_transition(&new, old.as_ref())?;
             }
             if !suspend_tun {
@@ -621,7 +798,11 @@ impl Controller {
             if current_build || old.as_ref().is_some_and(|s| self.api(s, "version").is_ok()) {
                 self.guard_transition(&new, old.as_ref())?;
             }
-            tun::install(&new, true)
+            self.replace_tun(
+                old.as_ref().context("缺少当前 TUN 配置")?,
+                &new,
+                current_build,
+            )
         } else if let Some(previous) = old.as_ref().filter(|_| suspend_tun) {
             self.switch_tun_to_mixed(previous, &new)?;
             Ok(())
@@ -650,8 +831,8 @@ impl Controller {
                 fs::remove_file(self.path("stop-network.json"))?;
             }
         }
-        Ok(if mode == ApplyMode::StartWithTun {
-            "TUN 已开启，系统代理已关闭"
+        Ok(if mode == ApplyMode::Start {
+            "本地代理和 TUN 已开启"
         } else if should_run {
             "已运行，新配置已生效"
         } else {
@@ -695,24 +876,182 @@ mod tests {
     }
 
     #[test]
-    fn make_start_uses_tun_for_stopped_profiles() -> Result<()> {
+    fn start_enables_tun_and_preserves_system_proxy_for_every_saved_combination() -> Result<()> {
         for (tun, system_proxy) in [(false, false), (true, false), (true, true), (false, true)] {
             let mut p: Profile = serde_json::from_str(config::EXAMPLE)?;
             p.tun = tun;
             p.system_proxy = system_proxy;
             p.mixed_port = 12080;
             let mut expected = serde_json::to_value(&p)?;
-            assert!(!ApplyMode::StartSaved.prepare(&mut p));
+            assert!(!ApplyMode::Apply.prepare(&mut p));
             assert_eq!(serde_json::to_value(&p)?, expected);
-            expected["tun"] = json!(true);
-            expected["system_proxy"] = json!(false);
             assert_eq!(
-                ApplyMode::StartWithTun.prepare(&mut p),
-                !tun || system_proxy
+                ApplyMode::Apply.stops_running_service(&p),
+                !tun && !system_proxy
             );
+            expected["tun"] = json!(true);
+            assert_eq!(ApplyMode::Start.prepare(&mut p), !tun);
             assert_eq!(serde_json::to_value(&p)?, expected);
-            assert!(!ApplyMode::StartWithTun.prepare(&mut p));
+            assert!(!ApplyMode::Start.prepare(&mut p));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn tun_address_and_fakeip_follow_the_same_uplink_family() -> Result<()> {
+        let mut s = Snapshot {
+            profile: serde_json::from_str(config::EXAMPLE)?,
+            secret: "0123456789abcdef0123456789abcdef".into(),
+            passwords: BTreeMap::new(),
+        };
+        s.profile.tun = true;
+        s.profile.mode = config::RoutingMode::Global;
+        let v4 = s.render_with_tun_ipv6(false)?;
+        let dual = s.render_with_tun_ipv6(true)?;
+        assert_eq!(v4["inbounds"][1]["address"], json!(["172.30.254.1/30"]));
+        assert_eq!(
+            dual["inbounds"][1]["address"],
+            json!(["172.30.254.1/30", "fd12:3456:789a::1/126"])
+        );
+        assert_eq!(v4["dns"]["servers"][1], dual["dns"]["servers"][1]);
+        assert_eq!(dual["dns"]["servers"][1]["inet6_range"], "fc00:198:19::/96");
+        assert_eq!(
+            v4["dns"]["rules"][0],
+            json!({"query_type":["AAAA"],"action":"predefined","rcode":"NOERROR"})
+        );
+        assert_eq!(v4["dns"]["rules"][1]["query_type"], json!(["A"]));
+        for cfg in [&v4, &dual] {
+            assert_eq!(cfg["dns"]["servers"][1]["inet4_range"], "198.19.0.0/16");
+            os::input(
+                Command::new(os::kernel()?).args(["check", "-c", "/dev/stdin"]),
+                &serde_json::to_vec(cfg)?,
+            )?;
+        }
+        assert_eq!(v4["route"], dual["route"]);
+        assert_eq!(v4["outbounds"], dual["outbounds"]);
+        Ok(())
+    }
+
+    #[test]
+    fn fakeip_mappings_survive_dual_ipv4_dual_with_the_real_kernel() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let port = std::net::UdpSocket::bind(("127.0.0.1", 0))?
+            .local_addr()?
+            .port();
+        let mut s = Snapshot {
+            profile: serde_json::from_str(config::EXAMPLE)?,
+            secret: "0123456789abcdef0123456789abcdef".into(),
+            passwords: BTreeMap::new(),
+        };
+        s.profile.tun = true;
+        s.profile.mode = config::RoutingMode::Global;
+        let mut addresses = BTreeMap::new();
+        for (ipv6, names) in [
+            (true, ["one.test.", "two.test."]),
+            (false, ["three.test.", "one.test."]),
+            (true, ["four.test.", "three.test."]),
+        ] {
+            let mut cfg = s.render_with_tun_ipv6(ipv6)?;
+            // 用回环 DNS 入站复用真实的规则、Fake-IP 和磁盘缓存，避免修改机器的 TUN 与解析器。
+            cfg["inbounds"] = json!([{"type":"direct","tag":"test-dns","network":"udp","listen":"127.0.0.1","listen_port":port}]);
+            cfg["route"]["rules"] = json!([{"inbound":"test-dns","action":"hijack-dns"}]);
+            cfg["experimental"]
+                .as_object_mut()
+                .unwrap()
+                .remove("clash_api");
+            cfg["log"]["level"] = json!("error");
+            let path = dir.path().join("runtime.json");
+            private_write(&path, &serde_json::to_vec(&cfg)?)?;
+            let mut child = Command::new(os::kernel()?)
+                .current_dir(dir.path())
+                .args(["run", "-c"])
+                .arg(path)
+                .stdout(std::process::Stdio::null())
+                .spawn()?;
+            let query = |name: &str, kind: &str| -> Result<Option<std::net::IpAddr>> {
+                let mut cmd = Command::new("/usr/bin/dig");
+                cmd.args([
+                    "@127.0.0.1",
+                    "-p",
+                    &port.to_string(),
+                    "+tries=1",
+                    "+time=1",
+                    "+noall",
+                    "+comments",
+                    "+answer",
+                    name,
+                    kind,
+                ]);
+                let answer = os::output(&mut cmd)?;
+                ensure!(answer.contains("status: NOERROR"), "{answer}");
+                Ok(answer
+                    .lines()
+                    .filter(|l| l.starts_with(name))
+                    .find_map(|l| l.split_whitespace().last()?.parse().ok()))
+            };
+            let check = (|| -> Result<()> {
+                let deadline = std::time::Instant::now() + Duration::from_secs(4);
+                let v6 = loop {
+                    match query("ipv6.test.", "AAAA") {
+                        Err(_) if std::time::Instant::now() < deadline => {
+                            thread::sleep(Duration::from_millis(50))
+                        }
+                        result => break result?,
+                    }
+                };
+                ensure!(
+                    if ipv6 {
+                        v6.is_some_and(|a| a.to_string().starts_with("fc00:198:19:"))
+                    } else {
+                        v6.is_none()
+                    },
+                    "AAAA 应答异常：{v6:?}"
+                );
+                for name in names {
+                    let addr = query(name, "A")?.context("缺少 A 记录")?;
+                    ensure!(
+                        addr.to_string().starts_with("198.19."),
+                        "地址来自其他地址池"
+                    );
+                    if let Some(saved) = addresses.get(name) {
+                        ensure!(*saved == addr, "切换地址族后 {name} 原有地址失效");
+                    } else {
+                        ensure!(
+                            !addresses.values().any(|v| *v == addr),
+                            "旧地址被分配给新域名 {name}"
+                        );
+                        addresses.insert(name, addr);
+                    }
+                }
+                Ok(())
+            })();
+            unsafe {
+                libc::kill(child.id() as i32, libc::SIGTERM);
+            }
+            let status = child.wait()?;
+            check?;
+            ensure!(status.success(), "内核退出异常：{status}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn toggling_system_proxy_keeps_the_same_tun_kernel() -> Result<()> {
+        let mut s = Snapshot {
+            profile: serde_json::from_str(config::EXAMPLE)?,
+            secret: "0123456789abcdef0123456789abcdef".into(),
+            passwords: BTreeMap::new(),
+        };
+        s.profile.tun = true;
+        s.profile.system_proxy = false;
+        s.profile.mixed_port = 12080;
+        let before = s.tun_kernel().render()?;
+        s.profile.system_proxy = true;
+        assert_eq!(s.tun_kernel().render()?, before);
+        assert!(s.profile.system_proxy);
+        assert!(before["inbounds"].as_array().unwrap().iter().any(|i| {
+            i["type"] == "mixed" && i["listen_port"] == 12080 && i["set_system_proxy"] == false
+        }));
         Ok(())
     }
 

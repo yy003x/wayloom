@@ -99,6 +99,11 @@ manage_job() (
     cat "$kernel" > "$stage/sing-box"
     cat "$config" > "$stage/runtime.json"
     cat "$controller" > "$stage/local-proxy"
+    shift 9
+    if [ "${1:-}" = --snapshot ]; then
+        cat "$2" > "$stage/snapshot.json"
+        shift 2
+    fi
     [ "$(digest "$stage/local-proxy")" = "$controller_hash" ] && [ "$(digest "$stage/sing-box")" = "$kernel_hash" ] && [ "$(digest "$stage/runtime.json")" = "$config_hash" ] || fail "授权期间安装输入发生变化"
     chmod 700 "$stage/sing-box" "$stage/local-proxy"
     codesign --verify --strict "$stage/sing-box"
@@ -123,6 +128,8 @@ manage_job() (
         rc=$?; trap - EXIT
         if launchctl print "$domain/$label" >/dev/null 2>&1; then unload || fail "候选 TUN 卸载失败，备份位于 $stage"; fi
         if [ -n "$previous" ]; then
+            # 协议 12 的旧启动器会在回滚时重新渲染，标记让它使用原先验收的配置。
+            if [ -f "$previous/snapshot.json" ]; then : > "$previous/use-checked-runtime-once"; fi
             launchctl bootstrap "$domain" "$plist" && ready "$previous" || fail "原 TUN 恢复失败，已保留启动项"
             echo '已恢复上一次 TUN 配置及内核。' >&2
         fi
@@ -133,11 +140,13 @@ manage_job() (
     trap rollback EXIT
     mkdir -p "$slot"
     mv -f "$stage/sing-box" "$stage/local-proxy" "$stage/runtime.json" "$slot/"
+    if [ -f "$stage/snapshot.json" ]; then
+        mv "$stage/snapshot.json" "$slot/"
+    fi
     if [ ! -f owner ]; then printf '%s\n' "$owner" > owner; fi
     # 先临时加载，验收成功才发布开机启动项。失败恢复仍由同一个后台任务完成。
     launchctl bootstrap "$domain" "$stage/job.plist" || fail "launchd 未能加载独立 TUN 服务"
     ready "$slot" || fail "内核启动后控制端口未就绪"
-    shift 9
     tun_ip=
     if [ "$(plutil -extract inbounds.1.type raw -o - "$slot/runtime.json" 2>/dev/null || :)" = tun ]; then
         prefix=$(plutil -extract inbounds.1.address.0 raw -o - "$slot/runtime.json")

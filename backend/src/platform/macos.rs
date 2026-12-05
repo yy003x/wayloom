@@ -196,6 +196,13 @@ fn matches_system_proxy(settings: &str, port: u16) -> SystemProxy {
     }
 }
 
+pub(super) fn proxy_enabled(settings: &str) -> bool {
+    settings
+        .lines()
+        .filter_map(|l| l.strip_prefix("  "))
+        .any(|field| !field.starts_with(' ') && field.ends_with("Enable : 1"))
+}
+
 fn public_tunnel(table: &str) -> Option<&str> {
     table.lines().find_map(|line| {
         let mut fields = line.split_whitespace();
@@ -242,7 +249,7 @@ pub(crate) fn guard_network(tun: bool, system_proxy: bool) -> Result<()> {
     if system_proxy {
         let proxy = output(Command::new("/usr/sbin/scutil").arg("--proxy"))?;
         ensure!(
-            !proxy.lines().any(|l| l.trim().ends_with("Enable : 1")),
+            !proxy_enabled(&proxy),
             "已有 macOS 系统代理，请先关闭后再启用本项目系统代理"
         );
     }

@@ -3,8 +3,11 @@ use super::{
     manager::{self, Request},
 };
 use crate::Snapshot;
-use anyhow::Result;
-use std::{path::Path, process::Command};
+use anyhow::{Result, ensure};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub(crate) const JOB: &str = "system/io.localproxy.singbox-tun";
 pub(crate) const CONFIG: &str = "/private/var/db/io.localproxy.singbox-tun/runtime.json";
@@ -18,6 +21,22 @@ pub(crate) fn managed_config(path: &Path) -> bool {
     })
 }
 const INSTALLED: &str = "/Library/LaunchDaemons/io.localproxy.singbox-tun.plist";
+
+pub(super) fn running_config() -> Result<Option<PathBuf>> {
+    if !Path::new(INSTALLED).try_exists()? || !job_loaded(JOB)? {
+        return Ok(None);
+    }
+    let path = PathBuf::from(output(Command::new("/usr/bin/plutil").args([
+        "-extract",
+        "ProgramArguments.3",
+        "raw",
+        "-o",
+        "-",
+        INSTALLED,
+    ]))?);
+    ensure!(managed_config(&path), "活动 TUN 配置路径不符");
+    Ok(Some(path))
+}
 
 pub(crate) fn loaded() -> Result<bool> {
     Ok(job_loaded(JOB)? || job_loaded("system/io.localproxy.tun")?)
@@ -44,12 +63,17 @@ pub(crate) fn start(s: &Snapshot) -> Result<()> {
     install(s, false)
 }
 
+pub(crate) fn refresh_network() -> Result<()> {
+    Request::RefreshNetwork.call().map(|_| ())
+}
+
 pub(crate) fn install(s: &Snapshot, replace: bool) -> Result<()> {
     manager::prepare_tun()?;
+    let kernel = s.tun_kernel();
     let request = if replace {
-        Request::Replace(s)
+        Request::Replace(&kernel)
     } else {
-        Request::Start(s)
+        Request::Start(&kernel)
     };
     request.call()?;
     Ok(())
@@ -68,7 +92,7 @@ pub(crate) fn stop() -> Result<()> {
 }
 
 pub(crate) fn suspend() -> Result<()> {
-    manager::prepare_tun()?;
+    manager::ensure_installed()?;
     Request::Suspend.call()?;
     Ok(())
 }

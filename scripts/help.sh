@@ -20,7 +20,7 @@ rollback               切回上一版镜像，复用登录态
 EOF
             ;;
         sing-box) cat <<'EOF'
-start                  从停止状态开启 TUN 并关闭系统代理，运行中保留当前模式
+start                  开启本地端口和 TUN，沿用系统代理偏好
 stop                   停止宿主机分流服务
 apply [FILE=路径|URL=HTTPS地址]    应用当前配置，或导入文件或订阅 JSON
 check                  校验当前配置
@@ -29,9 +29,9 @@ tun-check              检查 TUN 配置及公网路由冲突
 tun-on                 开启 TUN，服务停止时只保存设置
 install-helper         首次批准安装专用后台服务，或升级已安装版本
 uninstall-helper       TUN 关闭后卸载专用后台服务
-tun-off                关闭 TUN，服务运行时切回普通 mixed 模式
+tun-off                关闭 TUN；系统代理也关闭时停止服务
 proxy-on               开启 macOS 系统代理
-proxy-off              关闭 macOS 系统代理
+proxy-off              关闭 macOS 系统代理；TUN 也关闭时停止服务
 profile                查看当前配置
 connections            查看活动连接
 password NODE=名称     将 SOCKS5 节点密码存入钥匙串

@@ -25,7 +25,8 @@ if [[ $1 == sing-box && ${2:-} == apply && ${LOCAL_PROXY_PROFILE_FILE+x} ]]; the
     }
     exec "$cli" sing-box update < "$LOCAL_PROXY_PROFILE_FILE"
 fi
-if [[ $1 == sing-box && ${2:-} == start ]]; then
+if [[ $# == 2 && $1 == sing-box && $2 == start ]]; then
+    # 已安装的旧 CLI 通过 --tun 才会同时开启本地监听和 TUN。
     exec "$cli" sing-box start --tun
 fi
 exec "$cli" "$@"

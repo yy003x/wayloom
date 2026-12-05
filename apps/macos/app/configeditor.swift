@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ProfileDraft: Identifiable, Codable {
   var id = UUID()
+  private(set) var base = ""
   var mode = "rule"
   var tun = false
   var systemProxy = false
@@ -39,6 +40,7 @@ struct ProfileDraft: Identifiable, Codable {
         userInfo: [NSLocalizedDescriptionKey: "配置不是有效的 UTF-8 文本"])
     }
     self = try JSONDecoder().decode(ProfileDraft.self, from: data)
+    base = text
   }
 
   init(from decoder: Decoder) throws {
@@ -354,12 +356,6 @@ struct ConfigEditorSheet: View {
             labeledNumber("Clash API", value: $draft.apiPort)
           }
         }
-        editorField("入口开关", hint: "启动代理时是否接管对应流量") {
-          VStack(alignment: .leading, spacing: 8) {
-            Toggle("启用 TUN 虚拟网卡", isOn: $draft.tun)
-            Toggle("启用 macOS 系统代理", isOn: $draft.systemProxy)
-          }
-        }
       }
 
       editorCard("DNS", icon: "globe", tint: Brand.sky) {
@@ -555,7 +551,7 @@ struct ConfigEditorSheet: View {
     }
     saving = true
     Task {
-      let ok = await m.applyProfileText(text)
+      let ok = await m.applyProfileText(text, base: draft.base)
       saving = false
       if ok {
         dismiss()
@@ -906,6 +902,7 @@ struct StringListField: View {
 
 struct RawEditorSheet: View {
   @ObservedObject var m: Model
+  let base: String
   @State var text: String
   @Environment(\.dismiss) private var dismiss
   @State private var localError = ""
@@ -913,9 +910,10 @@ struct RawEditorSheet: View {
   @State private var working = false
   @State private var copied = false
 
-  init(m: Model, text: String) {
+  init(m: Model, base: String) {
     self.m = m
-    _text = State(initialValue: text)
+    self.base = base
+    _text = State(initialValue: Self.pretty(base) ?? base)
   }
 
   private var lineCount: Int {
@@ -1057,7 +1055,7 @@ struct RawEditorSheet: View {
     }
     working = true
     Task {
-      let ok = await m.applyProfileText(text)
+      let ok = await m.applyProfileText(text, base: base)
       working = false
       if ok {
         dismiss()

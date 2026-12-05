@@ -1,4 +1,4 @@
-use super::{dns, macos::output, manager};
+use super::{dns, macos, macos::output, manager};
 use crate::config::{TUN_V4, TUN_V6};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,12 @@ pub(crate) struct Route {
     destination: String,
     gateway: String,
     host: bool,
+}
+
+impl Route {
+    pub(crate) fn is_ipv6(&self) -> bool {
+        self.gateway == TUN_V6
+    }
 }
 
 fn routes_in(table: &str) -> Vec<Route> {
@@ -77,6 +83,25 @@ pub(crate) fn owned_routes() -> Result<Vec<Route>> {
         .into_iter()
         .filter(|r| interface_owns_gateway(&interfaces, r))
         .collect())
+}
+
+pub(crate) fn route_families(routes: &[Route]) -> (bool, bool) {
+    // auto_route 会将公网拆为多个前缀。忽略仅剩的主机或私网路由。
+    let covers = |ip: std::net::IpAddr| {
+        routes.iter().any(|r| {
+            !r.host
+                && r.is_ipv6() == ip.is_ipv6()
+                && (r.destination == "default"
+                    || route_destination(r)
+                        .ok()
+                        .and_then(|s| s.parse::<ipnet::IpNet>().ok())
+                        .is_some_and(|net| net.contains(&ip)))
+        })
+    };
+    (
+        covers([1, 1, 1, 1].into()) && covers([140, 82, 112, 1].into()),
+        covers(std::net::Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888).into()),
+    )
 }
 
 pub(super) fn process_routes(job: &str) -> Result<Vec<Route>> {
@@ -216,6 +241,13 @@ impl ProxyKind {
             Self::Socks => ("SOCKS", "-setsocksfirewallproxystate"),
         }
     }
+    fn set_command(self) -> &'static str {
+        match self {
+            Self::Http => "-setwebproxy",
+            Self::Https => "-setsecurewebproxy",
+            Self::Socks => "-setsocksfirewallproxy",
+        }
+    }
 }
 
 fn proxy_kinds(settings: &str, port: u16) -> Vec<ProxyKind> {
@@ -247,7 +279,7 @@ pub(crate) fn effective_proxy(port: u16) -> Result<bool> {
     .is_empty())
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct ProxyLease {
     service: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -257,6 +289,15 @@ struct ProxyLease {
 }
 
 impl ProxyLease {
+    fn new(service: String, port: u16) -> Self {
+        Self {
+            service: Some(service),
+            service_error: None,
+            port,
+            kinds: vec![ProxyKind::Http, ProxyKind::Https, ProxyKind::Socks],
+        }
+    }
+
     fn current(&self, service: &str) -> Result<Vec<ProxyKind>> {
         let settings = dns::dictionary(&format!("Setup:/Network/Service/{service}/Proxies"))?;
         Ok(proxy_kinds(&settings, self.port)
@@ -264,6 +305,205 @@ impl ProxyLease {
             .filter(|k| self.kinds.contains(k))
             .collect())
     }
+
+    fn release(&self) -> Result<()> {
+        if let Some(id) = self.service.as_deref()
+            && let Some(name) = dns::service_name(id)?
+        {
+            for kind in &self.kinds {
+                if self.current(id)?.contains(kind) {
+                    output(Command::new("/usr/sbin/networksetup").args([
+                        kind.keys().1,
+                        &name,
+                        "off",
+                    ]))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn release_and_wait(&self) -> Result<()> {
+        self.release()?;
+        NetworkRelease {
+            proxy: Some(self.clone()),
+            ..Default::default()
+        }
+        .wait()
+    }
+}
+
+pub(crate) fn ensure_proxy_detached(port: u16) -> Result<()> {
+    let configured = match dns::active_physical_service()? {
+        Some(id) => !proxy_kinds(
+            &dns::dictionary(&format!("Setup:/Network/Service/{id}/Proxies"))?,
+            port,
+        )
+        .is_empty(),
+        None => false,
+    };
+    ensure!(
+        !configured && !effective_proxy(port)?,
+        "macOS 仍有代理指向 127.0.0.1:{port}，无法确认归属。请在系统设置的「网络 → 代理」中解除手工设置后重试，Wayloom 将保留本地监听"
+    );
+    Ok(())
+}
+
+// 只有已授权的后台读写这份记录。迁移失败时保留启用意图，停用中断时只继续释放。
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct TunProxy {
+    pub(super) enabled: bool,
+    lease: Option<ProxyLease>,
+    acquiring: bool,
+}
+
+impl TunProxy {
+    pub(super) fn migrating(&self) -> Result<bool> {
+        if !self.enabled {
+            return Ok(false);
+        }
+        let primary = dns::active_physical_service()?;
+        Ok(self.acquiring
+            || self
+                .lease
+                .as_ref()
+                .is_none_or(|l| primary.is_none() || l.service != primary))
+    }
+
+    pub(super) fn load(path: &Path) -> Result<Self> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn save(&self, path: &Path) -> Result<()> {
+        if self.enabled || self.lease.is_some() {
+            crate::private_write(path, &serde_json::to_vec(self)?)
+        } else {
+            match fs::remove_file(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => Ok(other?),
+            }
+        }
+    }
+
+    fn detach(&mut self, path: &Path) -> Result<()> {
+        if let Some(lease) = &self.lease {
+            lease.release_and_wait()?;
+            self.lease = None;
+        }
+        self.acquiring = false;
+        self.save(path)
+    }
+
+    pub(super) fn disable(&mut self, path: &Path) -> Result<()> {
+        self.enabled = false;
+        self.save(path)?;
+        self.detach(path)
+    }
+
+    pub(super) fn enable(&mut self, path: &Path, port: u16) -> Result<()> {
+        let was_enabled = self.enabled;
+        self.enabled = true;
+        self.save(path)?;
+        if let Err(err) = self.reconcile(path, port, true) {
+            if !was_enabled {
+                self.disable(path)
+                    .with_context(|| format!("启用系统代理失败（{err:#}），撤销也失败"))?;
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub(super) fn reconcile(&mut self, path: &Path, port: u16, explicit: bool) -> Result<()> {
+        if !self.enabled {
+            return if self.lease.is_some() {
+                self.detach(path)
+            } else {
+                Ok(())
+            };
+        }
+        let id = dns::primary_service()?;
+        if self
+            .lease
+            .as_ref()
+            .is_some_and(|l| l.service.as_ref() == Some(&id) && l.port == port)
+            && !self.acquiring
+            && (!explicit || macos::system_proxy(port)? == macos::SystemProxy::Active)
+        {
+            return Ok(());
+        }
+        self.detach(path)?;
+        macos::guard_network(false, true)?;
+        let settings = dns::dictionary(&format!("Setup:/Network/Service/{id}/Proxies"))?;
+        ensure!(!macos::proxy_enabled(&settings), "当前网络服务已有系统代理");
+        let name = dns::service_name(&id)?.context("当前网络服务已移除")?;
+        let lease = ProxyLease::new(id.clone(), port);
+        self.lease = Some(lease.clone());
+        self.acquiring = true;
+        self.save(path)?;
+        for kind in &lease.kinds {
+            output(Command::new("/usr/sbin/networksetup").args([
+                kind.set_command(),
+                &name,
+                "127.0.0.1",
+                &port.to_string(),
+                "off",
+            ]))?;
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while lease.current(&id)? != lease.kinds
+            || dns::primary_service()? != id
+            || macos::system_proxy(port)? != macos::SystemProxy::Active
+        {
+            ensure!(
+                std::time::Instant::now() < deadline,
+                "macOS 系统代理尚未指向本地端口 {port}"
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+        self.acquiring = false;
+        self.save(path)
+    }
+
+    pub(super) fn adopt(&mut self, path: &Path, service: String, port: u16) -> Result<()> {
+        ensure!(dns::physical_service(&service)?, "旧租约的网络服务无效");
+        let mut old = ProxyLease::new(service.clone(), port);
+        old.kinds = old.current(&service)?;
+        if old.kinds.is_empty() {
+            return Ok(());
+        }
+        if let Some(held) = &self.lease {
+            ensure!(
+                held.service == old.service && held.port == port,
+                "现有后台租约与旧租约不符"
+            );
+            return Ok(());
+        }
+        self.lease = Some(old);
+        self.enabled = true;
+        self.save(path)
+    }
+}
+
+pub(crate) fn migrate_tun_proxy(path: &Path) -> Result<()> {
+    let old: ProxyLease = match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let id = old
+        .service
+        .as_deref()
+        .context("无法确认旧系统代理所属网络服务")?;
+    if !old.current(id)?.is_empty() {
+        manager::adopt_proxy(id, old.port)?;
+    }
+    fs::remove_file(path)?;
+    Ok(())
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -362,10 +602,7 @@ impl NetworkRelease {
     fn wait(&self) -> Result<()> {
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         while let Some(reason) = self.pending()? {
-            ensure!(
-                std::time::Instant::now() < deadline,
-                "代理已退出，{reason}。可重试清理"
-            );
+            ensure!(std::time::Instant::now() < deadline, "{reason}。可重试清理");
             thread::sleep(Duration::from_millis(150));
         }
         Ok(())
@@ -382,21 +619,15 @@ impl NetworkRelease {
         Ok(())
     }
 
-    fn retry(&self) -> Result<()> {
-        if let Some(proxy) = &self.proxy
-            && let Some(id) = proxy.service.as_deref()
-            && let Some(name) = dns::service_name(id)?
-        {
-            for kind in &proxy.kinds {
-                if proxy.current(id)?.contains(kind) {
-                    output(Command::new("/usr/sbin/networksetup").args([
-                        kind.keys().1,
-                        &name,
-                        "off",
-                    ]))?;
-                }
-            }
+    pub(crate) fn release_proxy(&self) -> Result<()> {
+        if let Some(proxy) = &self.proxy {
+            proxy.release_and_wait()?;
         }
+        Ok(())
+    }
+
+    fn retry(&self) -> Result<()> {
+        self.release_proxy()?;
         if !self.remaining_routes()?.is_empty() {
             manager::repair_routes(self.suspended)?;
         }
@@ -454,5 +685,38 @@ mod tests {
     fn tracks_each_loopback_proxy_without_claiming_foreign_or_nested_settings() {
         let settings = "  HTTPEnable : 1\n  HTTPProxy : 127.0.0.1\n  HTTPPort : 2080\n  HTTPSEnable : 1\n  HTTPSProxy : 127.0.0.1\n  HTTPSPort : 3128\n    SOCKSEnable : 1\n    SOCKSProxy : 127.0.0.1\n    SOCKSPort : 2080";
         assert_eq!(proxy_kinds(settings, 2080), [ProxyKind::Http]);
+    }
+
+    #[test]
+    fn partial_or_scoped_routes_do_not_confirm_tun_recovery() {
+        let mut routes = routes_in("10 172.30.254.1 UGSc utun7\n128/1 172.30.254.1 UGScI utun7");
+        assert_eq!(route_families(&routes), (false, false));
+        routes.extend(routes_in(
+            "1 172.30.254.1 UGSc utun7\n128/1 172.30.254.1 UGSc utun7",
+        ));
+        assert_eq!(route_families(&routes), (true, false));
+        routes.extend(routes_in("2000::/3 fd12:3456:789a::1 UGSc utun7"));
+        assert_eq!(route_families(&routes), (true, true));
+    }
+
+    #[test]
+    fn migration_keeps_intent_after_releasing_a_removed_service() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("lease.json");
+        let mut proxy = TunProxy {
+            enabled: true,
+            acquiring: false,
+            lease: Some(ProxyLease::new(
+                "00000000-0000-4000-8000-000000000000".into(),
+                2080,
+            )),
+        };
+        proxy.save(&path)?;
+        TunProxy::load(&path)?.detach(&path)?;
+        proxy = TunProxy::load(&path)?;
+        assert!(proxy.enabled && proxy.lease.is_none());
+        proxy.disable(&path)?;
+        assert!(!path.exists());
+        Ok(())
     }
 }

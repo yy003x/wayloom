@@ -30,6 +30,7 @@ pub fn run(kernel: &Path, config: &Path) -> Result<()> {
         .spawn()?;
     let mut log = File::from(OwnedFd::from(writer));
     let launch = || -> Result<()> {
+        // 开机和进程恢复都读取已验收的配置。地址族变化由后台另建候选并验收。
         let cfg: Value = serde_json::from_reader(File::open(config)?)?;
         let inbounds = cfg["inbounds"]
             .as_array()
@@ -149,6 +150,15 @@ pub fn ready(job: &str, config: &Path) -> Result<()> {
         // 候选 TUN 与系统代理同时启用时，两者都生效才允许替换开机启动项。
         let cfg: Value = serde_json::from_reader(File::open(config)?)?;
         let inbounds = cfg["inbounds"].as_array().context("缺少入站配置")?;
+        if let Some(tun) = inbounds.iter().find(|v| v["type"] == "tun") {
+            let expects_v6 = tun["address"]
+                .as_array()
+                .context("配置缺少 TUN 地址")?
+                .iter()
+                .any(|ip| ip.as_str().is_some_and(|ip| ip.contains(':')));
+            let (v4, v6) = super::release::route_families(&super::release::owned_routes()?);
+            ensure!(v4 && (!expects_v6 || v6), "请求的 TUN 公网路由尚未就绪");
+        }
         if let Some(inbound) = inbounds.iter().find(|v| v["set_system_proxy"] == true) {
             let port: u16 = inbound["listen_port"]
                 .as_u64()

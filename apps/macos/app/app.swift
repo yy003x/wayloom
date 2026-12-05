@@ -72,11 +72,12 @@ enum RoutingMode: String, CaseIterable, Identifiable {
 }
 
 enum ServiceState: String {
-  case running, stopped, unhealthy, cleanup, unknown
+  case running, localOnly, stopped, unhealthy, cleanup, unknown
 
   var title: String {
     switch self {
     case .running: "运行中"
+    case .localOnly: "仅本地端口"
     case .stopped: "已停止"
     case .unhealthy: "服务未就绪"
     case .cleanup: "停止未完成"
@@ -88,7 +89,7 @@ enum ServiceState: String {
     switch self {
     case .running: Brand.mint
     case .stopped: .secondary
-    case .unhealthy: Brand.amber
+    case .unhealthy, .localOnly: Brand.amber
     case .cleanup: Brand.rose
     case .unknown: .secondary
     }
@@ -98,7 +99,7 @@ enum ServiceState: String {
     switch self {
     case .running: "checkmark.circle.fill"
     case .stopped: "pause.circle.fill"
-    case .unhealthy: "exclamationmark.triangle.fill"
+    case .unhealthy, .localOnly: "exclamationmark.triangle.fill"
     case .cleanup: "exclamationmark.octagon.fill"
     case .unknown: "circle.dotted"
     }
@@ -112,6 +113,7 @@ enum NetworkKind {
 struct LiveStatus {
   var state: ServiceState = .unknown
   var tun: Bool?
+  var tunIPv6: Bool?
   var systemProxy: Bool?
   var mode: RoutingMode?
   var mixedPort: Int?
@@ -123,8 +125,16 @@ struct LiveStatus {
   var publicURL = ""
   var cleanupDetail = ""
   var canResumeTun = false
+  var needsHelperUpdate = false
   var tunError = ""
   var systemProxyError = ""
+
+  var tunText: String {
+    guard let tun else { return "状态未知" }
+    guard tun else { return "已释放" }
+    return tunIPv6.map { $0 ? "IPv4 + IPv6" : "仅 IPv4" } ?? "接管中"
+  }
+  var systemProxyText: String { systemProxy.map { $0 ? "已开启" : "已关闭" } ?? "状态未知" }
 }
 
 struct NodeSummary: Identifiable, Equatable {
@@ -210,16 +220,13 @@ struct ConnectionRow: Identifiable, Equatable {
 @MainActor final class Model: ObservableObject {
   @Published var service = LiveStatus()
   @Published private(set) var profile = ""
-  private var saved: (tun: Bool?, systemProxy: Bool?, mode: String, selected: String) =
-    (nil, nil, "rule", "direct")
+  private var saved = (mode: "rule", selected: "direct")
   @Published var error = ""
   @Published var notice = ""
   @Published var statusError = ""
   @Published var busy = false
   @Published var busyLabel = ""
 
-  @Published var tun = false
-  @Published var system = false
   @Published var mode = RoutingMode.rule
   @Published var selected = "direct"
   @Published var groups: [ProxyGroup] = []
@@ -244,14 +251,15 @@ struct ConnectionRow: Identifiable, Equatable {
   @Published var connectionsError = ""
 
   var serviceState: ServiceState { service.state }
-  var isRunning: Bool { service.state == .running }
-  var liveTun: Bool? { service.tun }
-  var liveSystem: Bool? { service.systemProxy }
+  var isRunning: Bool { service.state == .running || service.state == .localOnly }
+  var canSwitchNetwork: Bool { isRunning && loaded && !busy }
   var liveMode: RoutingMode? { service.mode }
   var cleanupDetail: String { service.cleanupDetail }
   var canResumeTun: Bool { service.canResumeTun }
   var localEndpoint: String {
-    service.mixedPort.map { "127.0.0.1:\($0)" } ?? (loaded ? "127.0.0.1:\(mixedPort)" : "—")
+    if serviceState == .stopped { return "已关闭" }
+    guard isRunning else { return "状态未知" }
+    return service.mixedPort.map { "127.0.0.1:\($0)" } ?? (loaded ? "127.0.0.1:\(mixedPort)" : "—")
   }
   var nodeCount: Int { nodes.count }
   var ruleCount: Int { ruleSections.reduce(0) { $0 + $1.rows.count } }
@@ -261,8 +269,6 @@ struct ConnectionRow: Identifiable, Equatable {
   private var changedSettings: [String: Any] {
     guard loaded else { return [:] }
     var fields: [String: Any] = [:]
-    if saved.tun != tun { fields["tun"] = tun }
-    if saved.systemProxy != system { fields["system_proxy"] = system }
     if saved.mode != mode.rawValue { fields["mode"] = mode.rawValue }
     if saved.selected != selected { fields["selected"] = selected }
     var changedGroups: [String: String] = [:]
@@ -309,12 +315,14 @@ struct ConnectionRow: Identifiable, Equatable {
       next.state =
         switch obj["state"] as? String {
         case "running": .running
+        case "local_only": .localOnly
         case "stopped": .stopped
         case "unhealthy": .unhealthy
         case "cleanup_required": .cleanup
         default: .unknown
         }
       next.tun = obj["tun"] as? Bool
+      next.tunIPv6 = obj["tun_ipv6"] as? Bool
       next.systemProxy = obj["system_proxy"] as? Bool
       next.mode = RoutingMode(rawValue: obj["mode"] as? String ?? "rule")
       next.mixedPort = obj["mixed_port"] as? Int
@@ -337,6 +345,7 @@ struct ConnectionRow: Identifiable, Equatable {
       next.cleanupDetail =
         obj["cleanup_detail"] as? String ?? obj["tun_error"] as? String ?? ""
       next.canResumeTun = obj["can_resume_tun"] as? Bool == true
+      next.needsHelperUpdate = obj["needs_helper_update"] as? Bool == true
       next.tunError = obj["tun_error"] as? String ?? ""
       next.systemProxyError = obj["system_proxy_error"] as? String ?? ""
       service = next
@@ -347,11 +356,16 @@ struct ConnectionRow: Identifiable, Equatable {
     }
   }
 
-  func load(clearError: Bool = true) async {
+  func load(clearError: Bool = true, keepingModeEdits: Bool = false) async {
     do {
       let saved = try await call(["panel-profile"])
       let text = try JSONDecoder().decode(String.self, from: Data(saved.utf8))
-      try applyProfile(text)
+      if keepingModeEdits && settingsChanged {
+        // 概览切换入口只更新已保存的原文，模式页尚未应用的选择留给用户。
+        profile = text
+      } else {
+        try applyProfile(text)
+      }
       if clearError { error = "" }
     } catch {
       self.error = error.localizedDescription
@@ -398,11 +412,9 @@ struct ConnectionRow: Identifiable, Equatable {
     choices = Dictionary(groups.map { ($0.tag, $0.selected) }, uniquingKeysWith: { _, new in new })
     tags = ["direct"] + nodes.map(\.tag) + groups.map(\.tag)
     saved = (
-      obj["tun"] as? Bool, obj["system_proxy"] as? Bool, obj["mode"] as? String ?? "rule",
+      obj["mode"] as? String ?? "rule",
       obj["selected"] as? String ?? (groups.count == 1 ? groups[0].tag : "direct")
     )
-    tun = saved.tun ?? false
-    system = saved.systemProxy ?? false
     mode = RoutingMode(rawValue: saved.mode) ?? .rule
     selected = saved.selected
 
@@ -448,7 +460,12 @@ struct ConnectionRow: Identifiable, Equatable {
         notice = try await call(["sing-box", op])
       }
       error = ""
-      if op == "update" { await load() }
+      switch op {
+      case "update": await load()
+      case "start", "tun-on", "tun-off", "proxy-on", "proxy-off":
+        await load(clearError: false, keepingModeEdits: true)
+      default: break
+      }
     } catch {
       self.error = error.localizedDescription
       await refresh()
@@ -479,20 +496,19 @@ struct ConnectionRow: Identifiable, Equatable {
   }
 
   func setNetwork(_ kind: NetworkKind, enabled: Bool) async {
-    guard !busy else { return }
+    guard canSwitchNetwork else { return }
     if kind == .tun {
-      tun = enabled
       _ = await act(enabled ? "tun-on" : "tun-off")
     } else {
-      system = enabled
       _ = await act(enabled ? "proxy-on" : "proxy-off")
     }
-    // 失败时保留 act 写入的提示，同时把开关恢复为磁盘上的真实设置。
-    await load(clearError: false)
   }
 
   func installHelper() async {
-    _ = await act("install-helper")
+    if await act("install-helper"), service.tun == true {
+      // 后台与运行中的 TUN 分别安装；复用已有切换入口，使新版立即接手现有服务。
+      _ = await act("tun-on")
+    }
     await readHelperStatus()
   }
 
@@ -541,7 +557,7 @@ struct ConnectionRow: Identifiable, Equatable {
   }
 
   @discardableResult
-  func applyProfileText(_ text: String) async -> Bool {
+  func applyProfileText(_ text: String, base: String) async -> Bool {
     guard !busy else { return false }
     busy = true
     busyLabel = "正在校验并应用配置…"
@@ -550,7 +566,7 @@ struct ConnectionRow: Identifiable, Equatable {
       busyLabel = ""
     }
     do {
-      let request: [String: Any] = ["replace": ["base": profile, "text": text]]
+      let request: [String: Any] = ["replace": ["base": base, "text": text]]
       let data = try JSONSerialization.data(withJSONObject: request)
       notice = try await call(["panel-update"], String(decoding: data, as: UTF8.self))
       error = ""
@@ -573,7 +589,7 @@ struct ConnectionRow: Identifiable, Equatable {
   }
 
   func loadConnections() async {
-    guard service.state == .running else {
+    guard isRunning else {
       connections = []
       connectionsError = ""
       return
@@ -660,19 +676,27 @@ struct MenuContent: View {
 
   var body: some View {
     Text("Wayloom · \(m.serviceState.title)")
-    Text("\(m.mode.title) · \(m.localEndpoint)")
+    Text("\(m.liveMode?.title ?? m.mode.title) · \(m.localEndpoint)")
     Divider()
     Button("打开控制面板") {
       NSApp.activate(ignoringOtherApps: true)
       openWindow(id: "dashboard")
     }
-    if m.serviceState == .running || m.serviceState == .unhealthy {
+    if m.serviceState == .localOnly {
+      Button("启动代理") { Task { await m.act("start") } }
+        .disabled(m.busy)
+    }
+    if m.isRunning || m.serviceState == .unhealthy {
       Button("停止代理") { Task { await m.act("stop") } }
         .disabled(m.busy)
     } else if m.serviceState == .cleanup {
+      if m.service.needsHelperUpdate {
+        Button("更新 TUN 后台") { Task { await m.installHelper() } }
+          .disabled(m.busy)
+      }
       Button("重试清理") { Task { await m.act("stop") } }
         .disabled(m.busy)
-      if m.canResumeTun && m.tun {
+      if m.canResumeTun {
         Button("恢复 TUN") { Task { await m.act("start") } }
           .disabled(m.busy)
       }

@@ -1,4 +1,5 @@
 use super::{
+    ipv6,
     macos::{job_loaded, kernel, output},
     release, tun,
 };
@@ -12,14 +13,14 @@ use std::{
     os::{
         fd::AsRawFd,
         unix::{
-            fs::{FileTypeExt, PermissionsExt, chown},
+            fs::{FileTypeExt, MetadataExt, PermissionsExt, chown},
             net::{UnixListener, UnixStream},
         },
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const ROOT: &str = "/private/var/db/io.localproxy.manager";
@@ -33,7 +34,7 @@ const JOB_SCRIPT: &str = concat!(
     include_str!("../../../scripts/sing-box-tun.sh")
 );
 const LIMIT: u64 = 8 << 20;
-const PROTOCOL_VERSION: &str = "11";
+const PROTOCOL_VERSION: &str = "13";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -42,6 +43,11 @@ pub(super) enum Request<T> {
     ProtocolVersion,
     Start(T),
     Replace(T),
+    RefreshNetwork,
+    CheckNetwork,
+    NetworkState,
+    SetSystemProxy(bool),
+    AdoptSystemProxy { service: String, port: u16 },
     Suspend,
     Resume,
     Stop,
@@ -167,22 +173,38 @@ pub(crate) fn prepare_tun() -> Result<()> {
     ensure_installed()?;
     // 只有显式安装或升级才请求授权，普通启停只通过已批准的套接字执行。
     ensure!(
-        matches!(
-            Request::ProtocolVersion
-                .call()
-                .context("请在 App 概览检查 TUN 后台")?
-                .as_str(),
-            "8" | "9" | "10" | PROTOCOL_VERSION
-        ),
-        "TUN 后台版本不匹配，请在 App 概览设置后台，或运行 make sing-box install-helper"
+        supports_network_control().context("请在 App 概览检查 TUN 后台")?,
+        "请在概览更新 TUN 后台，以管理系统代理并按实际网络选择 IPv4 或 IPv6"
     );
+    Ok(())
+}
+
+pub(crate) fn supports_network_control() -> Result<bool> {
+    Ok(is_installed()? && Request::ProtocolVersion.call()? == PROTOCOL_VERSION)
+}
+
+pub(crate) fn legacy_kernel_sets_proxy() -> Result<bool> {
+    Ok(matches!(
+        Request::ProtocolVersion.call()?.as_str(),
+        "8" | "9" | "10" | "11"
+    ))
+}
+
+pub(crate) fn adopt_proxy(service: &str, port: u16) -> Result<()> {
+    prepare_tun()?;
+    Request::AdoptSystemProxy {
+        service: service.into(),
+        port,
+    }
+    .call()?;
     Ok(())
 }
 
 pub(super) fn repair_routes(suspended: bool) -> Result<()> {
     let version = Request::ProtocolVersion.call()?;
     ensure!(
-        version == PROTOCOL_VERSION || (version == "10" && !suspended),
+        matches!(version.as_str(), "11" | "12" | PROTOCOL_VERSION)
+            || (version == "10" && !suspended),
         "请在概览更新 TUN 后台后重试清理"
     );
     Request::RepairRoutes.call().map(|_| ())
@@ -192,7 +214,7 @@ pub(crate) fn refresh_dns() -> Result<()> {
     ensure!(
         matches!(
             Request::ProtocolVersion.call()?.as_str(),
-            "10" | PROTOCOL_VERSION
+            "10" | "11" | "12" | PROTOCOL_VERSION
         ),
         "TUN 已退出，请在概览更新 TUN 后台后重试清理 DNS 缓存"
     );
@@ -206,26 +228,202 @@ pub fn setup_status() -> Result<&'static str> {
     let version = Request::ProtocolVersion.call()?;
     Ok(if version == PROTOCOL_VERSION {
         "已就绪"
-    } else if version == "10" {
-        "可更新（支持切换 mixed 时清理残留路由）"
-    } else if matches!(version.as_str(), "8" | "9") {
-        "可更新（支持清理路由和 DNS 缓存）"
+    } else if matches!(version.as_str(), "8" | "9" | "10" | "11" | "12") {
+        "可更新（支持系统代理租约与换网恢复）"
     } else {
         "版本不匹配"
     })
 }
 
-fn execute(request: Request<Snapshot>, owner: u32) -> Result<String> {
+struct ActiveTun {
+    config: PathBuf,
+    ipv6: bool,
+    port: u16,
+    native_proxy: bool,
+}
+
+impl ActiveTun {
+    fn load() -> Result<Option<Self>> {
+        let Some(config) = tun::running_config()? else {
+            return Ok(None);
+        };
+        let runtime: serde_json::Value = serde_json::from_reader(File::open(&config)?)?;
+        let inputs = runtime["inbounds"].as_array().context("活动配置缺少入口")?;
+        let mixed = inputs
+            .iter()
+            .find(|i| i["type"] == "mixed" && i["listen"] == "127.0.0.1")
+            .context("活动配置缺少本地监听")?;
+        let port = mixed["listen_port"]
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok())
+            .context("本地端口无效")?;
+        let addresses = inputs
+            .iter()
+            .find(|i| i["type"] == "tun")
+            .and_then(|i| i["address"].as_array())
+            .context("活动配置缺少 TUN 地址")?;
+        let ipv6 = addresses
+            .iter()
+            .any(|a| a.as_str().is_some_and(|s| s.contains(':')));
+        Ok(Some(Self {
+            config,
+            ipv6,
+            port,
+            native_proxy: mixed["set_system_proxy"] == true,
+        }))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct NetworkState {
+    pub(crate) tun: bool,
+    pub(crate) proxy: bool,
+}
+
+pub(crate) fn network_state() -> Result<Option<NetworkState>> {
+    Ok(serde_json::from_str(&Request::NetworkState.call()?)?)
+}
+
+pub(crate) fn set_system_proxy(enabled: bool) -> Result<()> {
+    Request::SetSystemProxy(enabled).call()?;
+    Ok(())
+}
+
+fn detach_proxy(path: &Path, active: Option<&ActiveTun>) -> Result<()> {
+    release::TunProxy::load(path)?.disable(path)?;
+    if let Some(a) = active {
+        if a.native_proxy {
+            // 更早的 sing-box 自己设置系统代理，使用已安装配置中的端口完成交接。
+            release::NetworkRelease::capture(false, Some(a.port), false)?.release_proxy()?;
+        }
+        release::ensure_proxy_detached(a.port)?;
+    }
+    Ok(())
+}
+
+#[derive(PartialEq, Eq)]
+struct NetworkCandidate {
+    accepted_inode: u64,
+    ipv6: bool,
+    network: Vec<String>,
+}
+
+impl NetworkCandidate {
+    fn should_try(&self, failed: Option<&Self>, automatic: bool) -> bool {
+        !automatic || failed != Some(self)
+    }
+}
+
+fn refresh_network(
+    owner: u32,
+    automatic: bool,
+    failed: &mut Option<NetworkCandidate>,
+    proxy_path: &Path,
+) -> Result<()> {
+    let Some(active) = ActiveTun::load()? else {
+        *failed = None;
+        if proxy_path.try_exists()? && !tun::registered()? {
+            release::TunProxy::load(proxy_path)?.disable(proxy_path)?;
+        }
+        return Ok(());
+    };
+    let proxy = release::TunProxy::load(proxy_path)?.reconcile(proxy_path, active.port, false);
+    let source = active.config.with_file_name("snapshot.json");
+    if source.try_exists()? {
+        let ipv6 = ipv6::available()?;
+        let needs_repair = !automatic && {
+            let (v4, v6) = release::route_families(&release::owned_routes()?);
+            !v4 || (ipv6 && !v6)
+        };
+        if ipv6 != active.ipv6 || needs_repair {
+            let candidate = NetworkCandidate {
+                accepted_inode: source.metadata()?.ino(),
+                ipv6,
+                network: ipv6::network_identity()?,
+            };
+            if candidate.should_try(failed.as_ref(), automatic) {
+                let snapshot = serde_json::from_reader(File::open(source)?)?;
+                if let Err(e) = install_snapshot(owner, "replace", &snapshot, ipv6) {
+                    if super::service::tun_api("version").is_ok() {
+                        *failed = Some(candidate);
+                    }
+                    if let Err(p) = proxy {
+                        return Err(e.context(format!("系统代理迁移也失败（{p:#}）")));
+                    }
+                    return Err(e);
+                }
+                *failed = None;
+            }
+        } else {
+            *failed = None;
+        }
+    }
+    proxy
+}
+
+fn execute(
+    request: Request<Snapshot>,
+    owner: u32,
+    failed: &mut Option<NetworkCandidate>,
+) -> Result<String> {
     let root = Path::new(ROOT);
-    let release = root.join("current");
-    let build = fs::read_to_string(release.join("build"))?;
-    let (app_hash, kernel_hash) = build.trim_end().split_once('\n').context("安装摘要缺失")?;
     let receipt = Path::new("/private/var/run/io.localproxy.singbox-tun.stop-routes.json");
+    let proxy_path = root.join("tun-system-proxy.json");
     let action = match &request {
-        Request::Build => return Ok(format!("{app_hash} {kernel_hash}")),
+        Request::Build => {
+            return Ok(fs::read_to_string(root.join("current/build"))?
+                .trim_end()
+                .replace('\n', " "));
+        }
         Request::ProtocolVersion => return Ok(PROTOCOL_VERSION.into()),
-        Request::Start(_) => "start",
-        Request::Replace(_) => "replace",
+        Request::RefreshNetwork | Request::CheckNetwork => {
+            refresh_network(
+                owner,
+                matches!(request, Request::CheckNetwork),
+                failed,
+                &proxy_path,
+            )?;
+            return Ok(String::new());
+        }
+        Request::NetworkState => {
+            let state = ActiveTun::load()?
+                .map(|active| -> Result<NetworkState> {
+                    let held = release::TunProxy::load(&proxy_path)?;
+                    Ok(NetworkState {
+                        tun: release::route_families(&release::owned_routes()?).0,
+                        proxy: release::effective_proxy(active.port)? || held.migrating()?,
+                    })
+                })
+                .transpose()?;
+            return Ok(serde_json::to_string(&state)?);
+        }
+        Request::AdoptSystemProxy { service, port } => {
+            let active =
+                ActiveTun::load()?.context("请先确认旧版系统代理设置，后台尚无活动 TUN")?;
+            ensure!(active.port == *port, "旧租约端口与活动 TUN 不符");
+            release::TunProxy::load(&proxy_path)?.adopt(&proxy_path, service.clone(), *port)?;
+            return Ok(String::new());
+        }
+        Request::SetSystemProxy(enabled) => {
+            let active = ActiveTun::load()?;
+            if *enabled {
+                let a = active.context("TUN 尚未启动")?;
+                release::TunProxy::load(&proxy_path)?.enable(&proxy_path, a.port)?;
+            } else {
+                detach_proxy(&proxy_path, active.as_ref())?;
+            }
+            return Ok(String::new());
+        }
+        Request::Start(s) | Request::Replace(s) => {
+            let action = if matches!(request, Request::Start(_)) {
+                "start"
+            } else {
+                "replace"
+            };
+            let result = install_snapshot(owner, action, s, ipv6::available()?)?;
+            *failed = None;
+            return Ok(result);
+        }
         Request::Suspend => "suspend",
         Request::Resume => "resume",
         Request::Stop => "stop",
@@ -253,6 +451,9 @@ fn execute(request: Request<Snapshot>, owner: u32) -> Result<String> {
             return Ok(String::new());
         }
     };
+    if matches!(request, Request::Stop | Request::Suspend) {
+        detach_proxy(&proxy_path, ActiveTun::load()?.as_ref())?;
+    }
     if matches!(request, Request::Stop | Request::Suspend) && job_loaded(tun::JOB)? {
         let info = output(Command::new("/bin/launchctl").args(["print", tun::JOB]))?;
         let program = info
@@ -267,6 +468,19 @@ fn execute(request: Request<Snapshot>, owner: u32) -> Result<String> {
         let routes = release::process_routes(&info)?;
         crate::private_write(receipt, &serde_json::to_vec(&routes)?)?;
     }
+    let result = output(&mut job_command(owner, action))?;
+    if matches!(request, Request::Resume) && receipt.try_exists()? {
+        fs::remove_file(receipt)?;
+    } else if matches!(request, Request::Stop) && receipt.try_exists()? {
+        let saved: Vec<release::Route> = serde_json::from_slice(&fs::read(receipt)?)?;
+        if !release::routes()?.iter().any(|r| saved.contains(r)) {
+            fs::remove_file(receipt)?;
+        }
+    }
+    Ok(result)
+}
+
+fn job_command(owner: u32, action: &str) -> Command {
     let mut cmd = Command::new("/usr/bin/lockf");
     cmd.args([
         "-k",
@@ -280,45 +494,89 @@ fn execute(request: Request<Snapshot>, owner: u32) -> Result<String> {
         action,
     ])
     .arg(owner.to_string());
-    // 特权端重新校验并生成运行配置。内核、脚本和 plist 全部来自已批准的安装。
-    if let Request::Start(snapshot) | Request::Replace(snapshot) = request {
-        ensure!(snapshot.profile.tun, "后台服务只接受 TUN 配置");
-        let data = serde_json::to_vec(&snapshot.render()?)?;
-        let mut cfg = tempfile::NamedTempFile::new_in(root)?;
-        cfg.write_all(&data)?;
-        cfg.as_file().sync_all()?;
-        let cfg_hash = digest(cfg.path())?;
-        cmd.arg(release.join("sing-box"))
-            .arg(kernel_hash)
-            .arg(cfg.path())
-            .arg(cfg_hash)
-            .arg(TUN_PLIST)
-            .arg(release.join("local-proxy"))
-            .arg(app_hash);
-        for (label, url) in snapshot.profile.tun_checks.targets(snapshot.profile.mode) {
-            cmd.arg(label).arg(url);
-        }
-        return output(&mut cmd);
-    }
-    let result = output(&mut cmd)?;
-    if matches!(request, Request::Resume) && receipt.try_exists()? {
-        fs::remove_file(receipt)?;
-    } else if matches!(request, Request::Stop) && receipt.try_exists()? {
-        let saved: Vec<release::Route> = serde_json::from_slice(&fs::read(receipt)?)?;
-        if !release::routes()?.iter().any(|r| saved.contains(r)) {
-            fs::remove_file(receipt)?;
-        }
-    }
-    Ok(result)
+    cmd
 }
 
-fn handle(socket: &mut UnixStream, owner: u32) -> Result<String> {
+fn install_snapshot(owner: u32, action: &str, snapshot: &Snapshot, ipv6: bool) -> Result<String> {
+    let root = Path::new(ROOT);
+    let release = root.join("current");
+    let build = fs::read_to_string(release.join("build"))?;
+    let (app_hash, kernel_hash) = build.trim_end().split_once('\n').context("安装摘要缺失")?;
+    let mut cmd = job_command(owner, action);
+    // 特权端重新校验并生成运行配置。内核、脚本和 plist 全部来自已批准的安装。
+    ensure!(snapshot.profile.tun, "后台服务只接受 TUN 配置");
+    let snapshot = snapshot.tun_kernel();
+    if action == "replace"
+        && let Some(old) = ActiveTun::load()?
+        && old.port != snapshot.profile.mixed_port
+    {
+        release::ensure_proxy_detached(old.port)?;
+    }
+    let data = serde_json::to_vec(&snapshot.render_with_tun_ipv6(ipv6)?)?;
+    let mut cfg = tempfile::NamedTempFile::new_in(root)?;
+    cfg.write_all(&data)?;
+    cfg.as_file().sync_all()?;
+    // 每个 slot 保存对应的源配置，换网或开机时能据此重新生成，也能随该 slot 回滚。
+    let source = tempfile::NamedTempFile::new_in(root)?;
+    serde_json::to_writer(source.as_file(), &snapshot)?;
+    source.as_file().sync_all()?;
+    let cfg_hash = digest(cfg.path())?;
+    cmd.arg(release.join("sing-box"))
+        .arg(kernel_hash)
+        .arg(cfg.path())
+        .arg(cfg_hash)
+        .arg(TUN_PLIST)
+        .arg(release.join("local-proxy"))
+        .arg(app_hash)
+        .arg("--snapshot")
+        .arg(source.path());
+    for (label, url) in snapshot.profile.tun_checks.targets(snapshot.profile.mode) {
+        cmd.arg(label).arg(url);
+    }
+    output(&mut cmd)
+}
+
+fn handle(
+    socket: &mut UnixStream,
+    owner: u32,
+    failed: &mut Option<NetworkCandidate>,
+) -> Result<String> {
     let peer = peer_uid(socket)?;
     ensure!(peer == owner || peer == 0, "后台服务属于另一账户");
     let mut bytes = Vec::new();
     socket.take(LIMIT + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= LIMIT, "后台请求超过大小限制");
-    execute(serde_json::from_slice(&bytes)?, owner)
+    execute(serde_json::from_slice(&bytes)?, owner, failed)
+}
+
+fn watch_network() {
+    unsafe extern "C" {
+        fn notify_register_check(name: *const libc::c_char, token: *mut libc::c_int) -> u32;
+        fn notify_check(token: libc::c_int, changed: *mut libc::c_int) -> u32;
+    }
+    // Darwin 网络变更通知只用于唤起复查；丢失通知或从睡眠恢复也会定期核对。
+    let mut token = 0;
+    let registered = unsafe {
+        notify_register_check(
+            c"com.apple.system.config.network_change".as_ptr(),
+            &mut token,
+        ) == 0
+    };
+    let mut last = None;
+    loop {
+        thread::sleep(Duration::from_secs(3));
+        let mut changed = 0;
+        let notified =
+            registered && unsafe { notify_check(token, &mut changed) == 0 } && changed != 0;
+        if !notified && last.is_some_and(|t: Instant| t.elapsed() < Duration::from_secs(60)) {
+            continue;
+        }
+        last = Some(Instant::now());
+        if let Err(error) = Request::CheckNetwork.call() {
+            eprintln!("按网络变化更新 TUN 失败：{error:#}");
+            thread::sleep(Duration::from_secs(30));
+        }
+    }
 }
 
 pub fn serve() -> Result<()> {
@@ -338,6 +596,10 @@ pub fn serve() -> Result<()> {
     let listener = UnixListener::bind(SOCKET)?;
     fs::set_permissions(SOCKET, fs::Permissions::from_mode(0o600))?;
     chown(SOCKET, Some(owner), None)?;
+    thread::Builder::new()
+        .name("tun-network".into())
+        .spawn(watch_network)?;
+    let mut failed = None;
     loop {
         let (mut socket, _) = match listener.accept() {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -345,7 +607,7 @@ pub fn serve() -> Result<()> {
         };
         socket.set_read_timeout(Some(Duration::from_secs(5)))?;
         socket.set_write_timeout(Some(Duration::from_secs(5)))?;
-        let reply = handle(&mut socket, owner).map_err(|e| format!("{e:#}"));
+        let reply = handle(&mut socket, owner, &mut failed).map_err(|e| format!("{e:#}"));
         let _ = serde_json::to_writer(socket, &reply);
     }
 }
@@ -353,6 +615,21 @@ pub fn serve() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retries_a_failed_family_only_on_a_new_network_config_or_explicit_request() {
+        let candidate = |network: &str, accepted_inode, ipv6| NetworkCandidate {
+            accepted_inode,
+            ipv6,
+            network: vec![network.into()],
+        };
+        let failed = candidate("Wi-Fi", 81, false);
+        assert!(!candidate("Wi-Fi", 81, false).should_try(Some(&failed), true));
+        assert!(candidate("Ethernet", 81, false).should_try(Some(&failed), true));
+        assert!(candidate("Wi-Fi", 82, false).should_try(Some(&failed), true));
+        assert!(candidate("Wi-Fi", 81, true).should_try(Some(&failed), true));
+        assert!(failed.should_try(Some(&failed), false));
+    }
 
     #[test]
     fn manager_accepts_only_the_fixed_protocol() {
@@ -376,7 +653,7 @@ mod tests {
         assert_eq!(peer_uid(&server)?, uid);
         if uid != 0 {
             assert_eq!(
-                handle(&mut server, 0).unwrap_err().to_string(),
+                handle(&mut server, 0, &mut None).unwrap_err().to_string(),
                 "后台服务属于另一账户"
             );
         }

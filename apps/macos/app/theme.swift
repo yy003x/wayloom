@@ -208,7 +208,7 @@ struct ToggleRow: View {
         Text(subtitle).font(.caption).foregroundStyle(.secondary)
       }
       Spacer(minLength: 12)
-      Toggle("", isOn: $isOn).labelsHidden().toggleStyle(.switch)
+      Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.switch)
     }
     .disabled(disabled)
     .opacity(disabled ? 0.55 : 1)

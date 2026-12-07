@@ -48,7 +48,7 @@ EOF
         build) cat <<'EOF'
 app                    构建本机 arm64 App
 local-dmg              生成可在本机安装的 arm64 DMG
-dmg                    生成固定签名并附源码的 arm64 DMG，可选 Apple 公证
+dmg                    生成 GitHub Releases 用的 arm64 DMG，附 sing-box 对应源码
 EOF
             ;;
         test) cat <<'EOF'

@@ -10,25 +10,22 @@ mode=${1:-app}
 identity=$(cat packaging/macos/local-signing.sha1)
 sign=(--sign "$identity" --timestamp=none)
 case $mode in
-    app|local-dmg) ;;
-    dmg)
-        : "${SING_BOX_SOURCE_DIR:?请指定随 DMG 交付的对应源码目录，见 README}"
-        export SING_BOX_SOURCE_DIR
-        if [[ -n ${NOTARY_PROFILE:-} ]]; then
-            : "${SIGN_IDENTITY:?公证需要 Developer ID Application 签名身份}"
-            identity=$SIGN_IDENTITY
-            sign=(--sign "$identity" --timestamp --options runtime)
-        fi ;;
+    app|local-dmg|dmg) ;;
     *) fail '用法：macos.sh app|local-dmg|dmg' ;;
 esac
-if [[ $mode != dmg || -z ${NOTARY_PROFILE:-} ]]; then
-    /usr/bin/security find-identity -p codesigning | awk -v cert="$identity" '$2==cert {found=1} END {exit !found}' ||
-        fail "钥匙串缺少 Wayloom 的固定签名身份 $identity（需要证书及私钥）。"
-fi
-prefix=$(brew --prefix sing-box)
-/bin/bash "$root/scripts/check-kernel.sh" "$prefix/bin/sing-box"
+/usr/bin/security find-identity -p codesigning | awk -v cert="$identity" '$2==cert {found=1} END {exit !found}' ||
+    fail "钥匙串缺少 Wayloom 的固定签名身份 $identity（需要证书及私钥）。"
 stage=$(mktemp -d "$TMPDIR/package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
+prefix=$(/bin/bash scripts/package/bottle.sh sing-box "$stage/bottles")
+if [[ $mode == dmg ]]; then
+    if [[ -z ${SING_BOX_SOURCE_DIR:-} ]]; then
+        SING_BOX_SOURCE_DIR="$stage/kernel-source"
+        /bin/bash scripts/package/prepare-source.sh "$prefix/.brew/sing-box.rb" "$SING_BOX_SOURCE_DIR"
+    fi
+    export SING_BOX_SOURCE_DIR
+fi
+/bin/bash "$root/scripts/check-kernel.sh" "$prefix/bin/sing-box"
 # 临时目录仅当前用户可访问，分发包内的 App 需要对安装机器上的使用者可读。
 umask 022
 app="$stage/Wayloom.app"
@@ -46,6 +43,8 @@ version=$("$bundle/Helpers/wayloom" --version)
 plutil -replace CFBundleShortVersionString -string "${version#wayloom }" "$bundle/Info.plist"
 install -m 755 "$prefix/bin/sing-box" "$bundle/Helpers/sing-box"
 cp "$prefix/LICENSE" "$bundle/Resources/sing-box-license.txt"
+mkdir "$bundle/Resources/rule-data"
+cp config/sing-box/rules/*.txt "$bundle/Resources/rule-data/"
 cp packaging/macos/GPL-3.0.txt "$prefix/.brew/sing-box.rb" "$prefix/sbom.spdx.json" "$bundle/Resources/"
 /bin/bash "$root/scripts/package/corplink.sh" "$bundle/Resources/corplink" "$mode"
 xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
@@ -75,11 +74,6 @@ if [[ $mode == app ]]; then
     echo "$output"
     exit
 fi
-notarize() {
-    local receipt
-    receipt=$(xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json)
-    jq -e '.status=="Accepted"' <<<"$receipt" >/dev/null || { echo "$receipt" >&2; return 1; }
-}
 mkdir "$stage/payload"
 name=wayloom-arm64-local.dmg
 out="$LOCAL_PROXY_WORK_DIR"
@@ -88,25 +82,12 @@ if [[ $mode == dmg ]]; then
     out="$root/dist"
     mv "$stage/sing-box-source.tar.gz" "$stage/payload/"
 fi
-if [[ $mode == dmg && -n ${NOTARY_PROFILE:-} ]]; then
-    details=$(codesign -dvvv "$app" 2>&1)
-    [[ $details == *'Authority=Developer ID Application:'* ]] || fail '签名身份必须为 Developer ID Application。'
-    ditto -c -k --keepParent "$app" "$stage/App.zip"
-    notarize "$stage/App.zip"
-    xcrun stapler staple "$app"
-    spctl --assess --type execute "$app"
-fi
 mv "$app" "$stage/payload/"
 ln -s /Applications "$stage/payload/Applications"
 dmg="$stage/$name"
 hdiutil create -quiet -format UDZO -volname Wayloom -srcfolder "$stage/payload" "$dmg"
 codesign --force "${sign[@]}" --identifier io.localproxy.dmg "$dmg"
 codesign --verify --strict "$dmg"
-if [[ $mode == dmg && -n ${NOTARY_PROFILE:-} ]]; then
-    notarize "$dmg"
-    xcrun stapler staple "$dmg"
-    xcrun stapler validate "$dmg"
-fi
 hdiutil verify -quiet "$dmg"
 mkdir -p "$out"
 mv "$dmg" "$out/$name"

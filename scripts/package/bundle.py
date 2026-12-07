@@ -40,6 +40,8 @@ def set_minimum(bundle):
         if not target:
             raise ValueError(f"{binary.name} 缺少可验证的 macOS 部署目标")
         minimum = max(minimum, target[1], key=version)
+    if version(minimum) > version("15.0"):
+        raise ValueError(f"依赖的部署目标 {minimum} 超出公开支持的 macOS 15.0")
     info["LSMinimumSystemVersion"] = minimum
     path.write_bytes(plistlib.dumps(info))
     print(f"安装包最低版本为 macOS {minimum}")
@@ -51,6 +53,10 @@ def pack_source(resources, stage):
     if (source / "sing-box.rb").read_bytes() != formula:
         raise ValueError("对应源码中的 sing-box.rb 与安装内核的构建配方不一致")
     patches = [p.decode() for p in re.findall(rb'^\s*file "(Patches/[^"]+)"', formula, re.M)]
+    patch_hashes = {"Patches/sing-box/cronet-go.diff": "591c2c98a79346968dc9666112fb3ebeeeb351f2f6db188e82290f8b16cf13bf"}
+    for patch in patches:
+        if hashlib.sha256((source / patch).read_bytes()).hexdigest() != patch_hashes.get(patch):
+            raise ValueError(f"对应源码的补丁与固定构建版本不一致：{patch}")
     sbom = json.loads((resources / "sbom.spdx.json").read_bytes())
     archive = next(f for f in sbom["files"] if f["SPDXID"] == "SPDXRef-File-sing-box")
     expected = next(c["checksumValue"] for c in archive["checksums"] if c["algorithm"] == "SHA256")

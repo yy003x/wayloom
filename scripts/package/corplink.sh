@@ -24,7 +24,7 @@ image=$(docker --context "$context" image inspect --format '{{.Id}} {{.Os}}/{{.A
 [[ $image == *' linux/arm64' ]] || { echo '飞连镜像必须为 linux/arm64。' >&2; exit 1; }
 mkdir -p "$dest"/{bin,licenses,share/lima,scripts/corplink,config}
 for binary in colima docker docker-compose; do
-    prefix=$(brew --prefix "$binary")
+    prefix=$(/bin/bash "$root/scripts/package/bottle.sh" "$binary" "$stage/bottles")
     install -m 755 "$prefix/bin/$binary" "$dest/bin/$binary"
     install -m 644 "$prefix/LICENSE" "$dest/licenses/$binary-LICENSE"
     if [[ -f $prefix/NOTICE ]]; then install -m 644 "$prefix/NOTICE" "$dest/licenses/$binary-NOTICE"; fi
@@ -42,7 +42,9 @@ if [[ ! -f $cached ]] || ! verify "$cached"; then
 fi
 tar -xzf "$cached" -C "$stage" ./bin/limactl ./bin/lima ./share/lima/templates \
     ./share/lima/lima-guestagent.Linux-aarch64.gz ./share/doc/lima/LICENSE
-mv "$stage/bin/limactl" "$stage/bin/lima" "$dest/bin/"
+lima_prefix=$(/bin/bash "$root/scripts/package/bottle.sh" lima "$stage/bottles")
+install -m 755 "$lima_prefix/bin/limactl" "$dest/bin/limactl"
+mv "$stage/bin/lima" "$dest/bin/"
 mv "$stage/share/lima/"* "$dest/share/lima/"
 install -m 644 "$stage/share/doc/lima/LICENSE" "$dest/licenses/lima-LICENSE"
 install -m 644 "$root/compose.yaml" "$dest/"

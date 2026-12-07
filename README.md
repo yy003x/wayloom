@@ -4,7 +4,7 @@ Wayloom 是 macOS 菜单栏代理客户端。使用自己的节点或订阅，�
 
 App 内置 sing-box、Colima、Lima、Docker CLI、Compose 和飞连镜像。首次使用本地代理无需额外安装软件或授权管理员权限。
 
-> **v1.0.0 系统要求：Apple Silicon（M 系列芯片），macOS 27.0 或更高版本。** [下载 Wayloom v1.0.0](https://github.com/yy003x/wayloom/releases/tag/v1.0.0)
+> **当前源码版本 1.1.0 支持 Apple Silicon，最低 macOS 15.0。** 现有 v1.0.0 安装包需要 macOS 27.0。下载时请核对发布版本和系统要求。[GitHub Releases](https://github.com/yy003x/wayloom/releases)
 
 ## 为什么需要它
 
@@ -62,7 +62,7 @@ flowchart LR
 
 ### 环境要求
 
-- v1.0.0 的安装包需要 Apple Silicon Mac 和 macOS 27.0 或更高版本。
+- 1.1.0 安装包的目标为 Apple Silicon 和 macOS 15.0 或更高版本。以下开发工具用于源码开发与打包。
 - Xcode Command Line Tools（完整 Xcode 用于打包和签名）。
 - Rust 1.89+。
 - Homebrew 安装的 `sing-box` 1.13 或更高版本。依赖检查和打包会验证本机内核支持 `local.prefer_go`。
@@ -92,9 +92,9 @@ make corplink stop-all            # 停止飞连，并在无其他容器时关�
 
 ### 安装 App
 
-**下载前请确认：M 系列芯片，macOS 27.0 或更高版本。**
+从 GitHub Releases 下载与你的 macOS 版本兼容的 `wayloom-arm64.dmg`，打开后将 `Wayloom.app` 拖入「应用程序」，再从那里启动。[下载 Wayloom](https://github.com/yy003x/wayloom/releases)
 
-从 [GitHub 正式发布页](https://github.com/yy003x/wayloom/releases/latest) 下载 `wayloom-arm64.dmg`，打开后将 `Wayloom.app` 拖到「应用程序」。安装包已包含 sing-box；飞连首次使用时需填写自己的企业识别码并完成登录。v1.0.0 使用固定本地证书签名，未经 Apple 公证，其他 Mac 首次打开可能需要在「隐私与安全性」中批准。
+安装包使用项目自己的签名证书，未经 Apple 公证。如果首次打开时 macOS 提示无法验证开发者，确认安装包来自项目的 GitHub Release 后，可前往「系统设置 → 隐私与安全性」，在 Wayloom 的提示旁点「仍要打开」。[Apple 的首次打开说明](https://support.apple.com/zh-cn/102445)
 
 1. 打开「节点规则」，选择「导入文件」「添加订阅」或「可视化编辑」。公网节点和凭据由你的代理服务提供方提供。
 2. 预览节点、组和规则，选择订阅自带分流、局域网直连或大陆直连模板，再确认应用。
@@ -105,7 +105,7 @@ make corplink stop-all            # 停止飞连，并在无其他容器时关�
 从源码构建：
 
 ```sh
-make build local-dmg              # 生成仅本机可安装的 arm64 DMG
+make build local-dmg              # 使用本机已有飞连镜像生成测试 DMG
 make build app                    # 只生成 App
 ```
 
@@ -422,7 +422,7 @@ make lint
 make test
 ```
 
-Rust 编译产物与依赖缓存、Swift 模块缓存和测试临时文件默认位于 `/tmp/wayloom-<用户 ID>-<工作区标识>/`。直接调用语言工具时使用 `bash scripts/dev-env.sh <命令>` 加载相同环境。开发和测试入口默认加载 `.env.example`，可用本机 `.env` 覆盖目录前缀及公证配置。
+Rust 编译产物与依赖缓存、Swift 模块缓存和测试临时文件默认位于 `/tmp/wayloom-<用户 ID>-<工作区标识>/`。直接调用语言工具时使用 `bash scripts/dev-env.sh <命令>` 加载相同环境。开发和测试入口默认加载 `.env.example`，可用本机 `.env` 覆盖目录前缀或指定 sing-box 对应源码目录。
 
 习惯直接运行 `cargo test` 的开发者，在新工作区执行一次：
 
@@ -451,20 +451,15 @@ launchd/               TUN 后台与飞连守护任务
 
 ```sh
 make build app                    # 本机 App
-make build local-dmg              # 本机可安装 DMG
-make build dmg SING_BOX_SOURCE_DIR=/绝对路径/对应源码
+make build local-dmg              # 本机测试 DMG
+make build dmg                    # 生成 dist/wayloom-arm64.dmg
 ```
 
-`make build dmg` 使用固定本地证书，生成 `dist/wayloom-arm64.dmg`。从对应的 Homebrew 安装目录复制 `.brew/sing-box.rb`，按配方取得上游源码归档及 `Patches/` 下的补丁，放入 `SING_BOX_SOURCE_DIR`。打包时核对已安装内核的配方和 SBOM 摘要，仅将指定的文件写入 DMG 根目录的 `sing-box-source.tar.gz`。正式飞连镜像从仓库内的 Dockerfile 构建。如需 Apple 公证，另行指定：
+三个构建入口均使用打包机钥匙串中与 `packaging/macos/local-signing.sha1` 匹配的证书及私钥，沿用既有 App 和控制程序的签名身份。安装端无需导入证书。GitHub DMG 构建无需 Developer ID 或 Apple 公证。
 
-```sh
-make build dmg \
-  SING_BOX_SOURCE_DIR=/绝对路径/对应源码 \
-  SIGN_IDENTITY="Developer ID Application: …" \
-  NOTARY_PROFILE=…
-```
+分发包从仓库内 Dockerfile 构建飞连生产镜像，自动获取与内核匹配的 sing-box 源码、配方和补丁，校验后放入 DMG。也可用 `SING_BOX_SOURCE_DIR` 指定已有的源码材料。打包脚本核对可执行文件的架构、最低系统版本和签名，并校验磁盘映像。
 
-构建机钥匙串需要持有 [`packaging/macos/local-signing.sha1`](packaging/macos/local-signing.sha1) 对应的签名身份与私钥。安装包的最低 macOS 版本取 App、控制程序、sing-box 和随包工具部署目标中的最高值；在较新的 SDK 上打包前，先确认依赖二进制的部署目标。正式发布使用根 `Cargo.toml` 的版本号；把提交标记为 `v1.0.0`（后续递增），在 GitHub 发布为 Latest 正式 Release，并上传 `wayloom-arm64.dmg` 作为同名附件。更新检查读取 `yy003x/wayloom` 的 `releases/latest`，无需 Token。
+发布到 GitHub Releases 时，使用与根 `Cargo.toml` 版本匹配的 `v主.次.补丁` 标签，上传 `wayloom-arm64.dmg`。App 的更新检查按这个文件名查找下载附件。
 
 ### 测试
 
@@ -478,6 +473,6 @@ make build dmg \
 
 ## 许可证与第三方组件
 
-- `sing-box` 以 GPL-3.0 分发；正式 DMG 附带对应源码 `sing-box-source.tar.gz`，App 内附 GPL 全文、版权声明和 SBOM。
+- `sing-box` 以 GPL-3.0 分发。GitHub 分发用的 DMG 附带对应源码 `sing-box-source.tar.gz`，App 内附 GPL 全文、版权声明和 SBOM。
 - 飞连容器所用的源码、构建文件、许可证和依赖补丁位于同版本的 [providers/corplink/](providers/corplink/)。
 - 本仓库未单独声明开源许可证；分发和再使用前请核对各第三方组件的许可证与商标要求。

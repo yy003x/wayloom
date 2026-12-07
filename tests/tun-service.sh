@@ -47,6 +47,11 @@ jq -n --arg label "$label" --arg address "127.0.0.1:$port" '{
     inbounds: [{type:"mixed", listen:"127.0.0.1", listen_port:0}],
     experimental:{clash_api:{external_controller:$address, secret:$label}}
 }' > "$tmp/config.json"
+[[ $(ready_timeout "$tmp/config.json") == 7 ]]
+jq '.route.rule_set = [{type:"inline",rules:[{domain:["remote.test"]}]},{type:"local"}]' "$tmp/config.json" > "$tmp/local-rules.json"
+[[ $(ready_timeout "$tmp/local-rules.json") == 7 ]]
+jq '.route.rule_set += [{type:"remote"}]' "$tmp/local-rules.json" > "$tmp/remote-rules.json"
+[[ $(ready_timeout "$tmp/remote-rules.json") == 60 ]]
 kernel_hash=$(openssl dgst -sha256 < "$kernel")
 config_hash=$(openssl dgst -sha256 < "$tmp/config.json")
 # 参数由子 shell 读取。

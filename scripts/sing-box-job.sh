@@ -2,6 +2,20 @@
 # 普通用户的隔离 launchd 验证和系统 TUN 安装共用相同的启停与校验逻辑。
 fail() { echo "$*" >&2; exit 1; }
 
+ready_timeout() {
+    # plutil 以 raw 读取数组时返回元素个数。只有远程规则集可能在启动时等待下载。
+    if count=$(plutil -extract route.rule_set raw -expect array "$1" 2>/dev/null); then
+        index=0
+        while [ "$index" -lt "$count" ]; do
+            if [ "$(plutil -extract "route.rule_set.$index.type" raw "$1" 2>/dev/null)" = remote ]; then
+                echo 60; return
+            fi
+            index=$((index+1))
+        done
+    fi
+    echo 7
+}
+
 manage_job() (
     set -eu
     umask 077
@@ -73,10 +87,7 @@ manage_job() (
     }
     trap cleanup EXIT
     ready() {
-        seconds=7
-        if plutil -extract route.rule_set json -o - "$1/runtime.json" >/dev/null 2>&1; then
-            seconds=60
-        fi
+        seconds=$(ready_timeout "$1/runtime.json")
         deadline=$(( $(date +%s) + seconds ))
         while [ "$(date +%s)" -lt "$deadline" ]; do
             if "$1/local-proxy" service-ready "$domain/$label" "$1/runtime.json" >/dev/null 2>"$stage/ready.err"; then return 0; fi

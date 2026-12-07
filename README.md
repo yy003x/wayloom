@@ -175,6 +175,7 @@ App、Make 和 CLI 共用一份私有配置，默认是 `~/.config/local-proxy/p
 | `api_port` | Clash API 控制端口，默认 `2081`，不能与 mixed 相同 |
 | `dns` | 代理上游 DNS，可选，`{"type":"udp"\|"https","server":"1.1.1.1"}` |
 | `dns_server` | 旧写法，等价于 UDP 上游 |
+| `real_ip_domains` | 可选的 TUN Fake-IP 例外，默认空列表。例如 `["printer.example.com", "+.lab.example.com"]`，前者只匹配自身，后者匹配根域和所有子域。导入和刷新订阅时保留本机设置。 |
 | `tun_checks` | 手动诊断目标和必测项目 `required`，默认只验证内核和路由 |
 | `nodes` | SOCKS5、HTTP(S)、Shadowsocks、Trojan 或 VLESS 上游节点 |
 | `local_rules` | 优先匹配的个人规则，刷新订阅时保留 |
@@ -243,7 +244,9 @@ TUN 后台按实际出口选择地址族。「本地代理」显示「仅 IPv4�
 
 在「本地代理」更新后台时，会同时更新正在运行的 TUN。通过命令行更新后台后，若 TUN 正在运行，执行一次 `make sing-box tun-on` 即可应用新版本。
 
-进入 TUN 的 TCP / UDP 53 查询由 `sing-box` 接管。匹配域名分流规则的 A / AAAA 查询使用 Fake-IP。仅 IPv4 时，这些 AAAA 查询返回空结果。
+进入 TUN 的 TCP / UDP 53 查询由 `sing-box` 接管。规则模式对匹配域名分流规则的地址查询使用 Fake-IP，全局模式对所有域名使用 Fake-IP。在配置编辑器的「DNS → 返回真实 IP 的域名」中添加例外后，这些域名按原有出口选择解析器，返回实际地址。仅 IPv4 时，原本使用 Fake-IP 的域名和对应例外的 AAAA 查询均返回空结果。
+
+例外域名使用可在直连和代理间切换的出口组时，返回的地址 TTL 为 1 秒。多个例外域名共用同一 IP 时，SSH 等不携带域名的连接可能按最近解析的域名分流。若这些域名需要走不同出口，请将它们移出例外名单，使用 Fake-IP 区分。
 
 「本机直连」使用 macOS 当前网络的 DNS。切换有线或 Wi-Fi 后会跟随新出口。代理节点自身的域名使用配置的 UDP 或 HTTPS 上游（默认 `1.1.1.1`）。TUN 查询 HTTPS、SVCB 等真实记录时，使用域名规则所指定出口的 DNS。规则只适用于 TCP 或 UDP、或域名未匹配时，使用默认出口的 DNS。通过 Clash API 在直连和代理节点之间切换后，后续查询会跟随出口组当前的选择。
 

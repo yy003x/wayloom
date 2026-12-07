@@ -187,6 +187,7 @@ impl Controller {
         p.mixed_port = current.mixed_port;
         p.api_port = current.api_port;
         p.dns = current.dns.clone();
+        p.real_ip_domains.clone_from(&current.real_ip_domains);
         p.tun_checks = current.tun_checks.clone();
         let mut legacy_rules = Vec::new();
         let mut personal = Vec::new();
@@ -502,6 +503,7 @@ rules:
         let dir = tempfile::tempdir()?;
         let mut p = empty_profile()?;
         p.mixed_port = 4777;
+        p.real_ip_domains = vec!["printer.test".into(), "+.lab.test".into()];
         p.nodes =
             serde_json::from_value(json!([{"tag":"local","server":"localhost","port":5129}]))?;
         p.local_rules =
@@ -515,6 +517,7 @@ rules:
         let mut first = c.import_candidate(&req)?.profile;
         assert!(first.nodes.iter().any(|n| n.tag == "local"));
         assert_eq!(first.mixed_port, 4777);
+        assert_eq!(first.real_ip_domains, p.real_ip_domains);
         first.groups[0].selected = "direct".into();
         private_write(&c.profile_path, &serde_json::to_vec(&first)?)?;
         req.refresh = true;
@@ -524,6 +527,7 @@ rules:
         let refreshed = c.import_candidate(&req)?;
         assert!(refreshed.issues.is_empty());
         assert_eq!(refreshed.profile.local_rules.len(), 1);
+        assert_eq!(refreshed.profile.real_ip_domains, p.real_ip_domains);
         assert_eq!(refreshed.profile.groups[0].selected, "direct");
         assert_eq!(refreshed.profile.fallback, "selected");
         assert!(

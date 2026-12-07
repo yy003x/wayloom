@@ -178,6 +178,101 @@ fn tun_dns_follows_the_selected_exit_and_preserves_fake_ip_precedence() {
     assert_eq!(udp_domain["server"], "upstream");
 }
 
+#[test]
+fn real_ip_domains_only_change_dns_for_mapped_names() {
+    let mut s = example();
+    assert!(
+        serde_json::to_value(&s.profile)
+            .unwrap()
+            .get("real_ip_domains")
+            .is_none()
+    );
+    let mixed = s.render().unwrap();
+    s.profile.real_ip_domains = vec!["office.example".into(), "+.lab.example".into()];
+    assert_eq!(s.render().unwrap(), mixed);
+
+    s.profile.tun = true;
+    let mut doc = serde_json::to_value(&s.profile).unwrap();
+    doc["nodes"] = json!([{"tag":"office","server":"proxy.example","port":1080}]);
+    doc["groups"] = json!([{"tag":"work","outbounds":["office","direct"],"selected":"office"}]);
+    doc["rules"] = json!([
+        {"domain_suffix":["example"],"outbound":"work"},
+        {"domain_suffix":["test"],"outbound":"office"}
+    ]);
+    s.profile = serde_json::from_value(doc.clone()).unwrap();
+    let filtered = s.render().unwrap();
+    s.profile.real_ip_domains.clear();
+    let original = s.render().unwrap();
+    assert_eq!(filtered["route"]["rules"], original["route"]["rules"]);
+    assert_eq!(filtered["route"]["final"], original["route"]["final"]);
+    assert_eq!(filtered["dns"]["servers"], original["dns"]["servers"]);
+    assert_eq!(filtered["dns"]["final"], original["dns"]["final"]);
+    let mut rules = filtered["dns"]["rules"].as_array().unwrap().iter();
+    for old in original["dns"]["rules"].as_array().unwrap() {
+        if old["server"] == "mapped" {
+            let real = rules.next().unwrap();
+            assert_eq!(real["mode"], "and");
+            assert_eq!(
+                real["rules"],
+                json!([
+                    {"domain_suffix":old["domain_suffix"], "query_type":old["query_type"]},
+                    {"rule_set":["wayloom:real-ip-domains"]}
+                ])
+            );
+            if old["domain_suffix"] == json!(["example"]) {
+                assert_eq!(real["server"], "wayloom:selector:work");
+                assert_eq!(real["disable_cache"], true);
+                assert_eq!(real["rewrite_ttl"], 1);
+            } else {
+                assert_eq!(real["server"], "upstream");
+                assert!(real.get("disable_cache").is_none());
+                assert!(real.get("rewrite_ttl").is_none());
+            }
+        }
+        assert_eq!(rules.next(), Some(old));
+    }
+    assert!(rules.next().is_none());
+    check_kernel(&filtered);
+
+    doc["mode"] = json!("global");
+    s.profile = serde_json::from_value(doc).unwrap();
+    let global = s.render().unwrap();
+    let rules = global["dns"]["rules"].as_array().unwrap();
+    let mapped = rules.iter().position(|r| r["server"] == "mapped").unwrap();
+    let real = &rules[mapped - 1];
+    assert_eq!(
+        real["rules"],
+        json!([
+            {"query_type":rules[mapped]["query_type"]}, {"rule_set":["wayloom:real-ip-domains"]}
+        ])
+    );
+    assert_eq!(real["server"], global["dns"]["final"]);
+    assert_eq!(real["disable_cache"], true);
+    assert_eq!(real["rewrite_ttl"], 1);
+    assert!(rules.last().unwrap().get("rewrite_ttl").is_none());
+    check_kernel(&global);
+    for bad in [
+        "",
+        "+.",
+        "*.example",
+        "a..",
+        "-a.example",
+        "a:53",
+        "https://a.test",
+        "127.0.0.1",
+    ] {
+        s.profile.real_ip_domains = vec![bad.into()];
+        assert!(
+            s.profile
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("真实 IP 域名无效"),
+            "{bad}"
+        );
+    }
+}
+
 fn check_kernel(value: &serde_json::Value) {
     let mut child = Command::new("sing-box")
         .args(["check", "-c", "/dev/stdin"])

@@ -34,7 +34,7 @@ const JOB_SCRIPT: &str = concat!(
     include_str!("../../../scripts/sing-box-tun.sh")
 );
 const LIMIT: u64 = 8 << 20;
-const PROTOCOL_VERSION: &str = "17";
+const PROTOCOL_VERSION: &str = "18";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -195,8 +195,8 @@ pub(crate) enum DnsCleanup {
 impl DnsCleanup {
     fn for_version(version: &str) -> Self {
         match version {
-            "15" | "16" | PROTOCOL_VERSION => Self::RefreshOrResume,
-            "10" | "11" | "12" | "13" | "14" => Self::Refresh,
+            PROTOCOL_VERSION => Self::RefreshOrResume,
+            "10" | "11" | "12" | "13" | "14" | "15" | "16" | "17" => Self::Refresh,
             _ => Self::UpdateHelper,
         }
     }
@@ -214,7 +214,7 @@ pub(crate) fn supports_network_control() -> Result<bool> {
     Ok(is_installed()?
         && matches!(
             Request::ProtocolVersion.call()?.as_str(),
-            "13" | "14" | "15" | "16" | PROTOCOL_VERSION
+            "13" | "14" | "15" | "16" | "17" | PROTOCOL_VERSION
         ))
 }
 
@@ -244,7 +244,7 @@ pub(super) fn repair_routes(suspended: bool) -> Result<()> {
     ensure!(
         matches!(
             version.as_str(),
-            "11" | "12" | "13" | "14" | "15" | "16" | PROTOCOL_VERSION
+            "11" | "12" | "13" | "14" | "15" | "16" | "17" | PROTOCOL_VERSION
         ) || (version == "10" && !suspended),
         "请在「本地代理」更新 TUN 后台后重试清理"
     );
@@ -268,9 +268,9 @@ pub fn setup_status() -> Result<&'static str> {
         "已就绪"
     } else if matches!(
         version.as_str(),
-        "8" | "9" | "10" | "11" | "12" | "13" | "14" | "15" | "16"
+        "8" | "9" | "10" | "11" | "12" | "13" | "14" | "15" | "16" | "17"
     ) {
-        "可更新（支持新版规则与代理协议）"
+        "可更新（支持按域名返回真实 IP）"
     } else {
         "版本不匹配"
     })
@@ -781,7 +781,7 @@ mod tests {
     #[test]
     fn cleanup_checks_the_operation_supported_by_the_installed_helper() {
         assert_eq!(DnsCleanup::for_version("9"), DnsCleanup::UpdateHelper);
-        for version in ["10", "11", "12", "13", "14"] {
+        for version in ["10", "11", "12", "13", "14", "15", "16", "17"] {
             assert_eq!(DnsCleanup::for_version(version), DnsCleanup::Refresh);
         }
         assert_eq!(

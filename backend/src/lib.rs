@@ -1083,6 +1083,7 @@ mod tests {
         };
         s.profile.tun = true;
         s.profile.mode = config::RoutingMode::Global;
+        s.profile.real_ip_domains = vec!["Printer.Test.".into(), "+.Lab.Test.".into()];
         let mut addresses = BTreeMap::new();
         for (ipv6, names) in [
             (true, ["one.test.", "two.test."]),
@@ -1093,6 +1094,17 @@ mod tests {
             // 用回环 DNS 入站复用真实的规则、Fake-IP 和磁盘缓存，避免修改机器的 TUN 与解析器。
             cfg["inbounds"] = json!([{"type":"direct","tag":"test-dns","network":"udp","listen":"127.0.0.1","listen_port":port}]);
             cfg["route"]["rules"] = json!([{"inbound":"test-dns","action":"hijack-dns"}]);
+            // 给隔离解析器固定 A 和 AAAA 记录，以便区分真实应答、Fake-IP 和空应答。
+            let uplink = cfg["dns"]["servers"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|s| s["tag"] == "uplink")
+                .unwrap();
+            let records = ["192.0.2.71", "2001:db8::71"];
+            *uplink = json!({"type":"hosts","tag":"uplink","predefined":{
+                "printer.test":records,"lab.test":records,"deep.sub.lab.test":records
+            }});
             cfg["experimental"]
                 .as_object_mut()
                 .unwrap()
@@ -1145,7 +1157,19 @@ mod tests {
                     },
                     "AAAA 应答异常：{v6:?}"
                 );
-                for name in names {
+                for name in ["printer.test.", "lab.test.", "deep.sub.lab.test."] {
+                    let a = query(name, "A")?;
+                    let aaaa = query(name, "AAAA")?;
+                    ensure!(a == Some(records[0].parse()?), "{name} A 应答异常：{a:?}");
+                    ensure!(
+                        aaaa == ipv6.then_some(records[1].parse()?),
+                        "{name} AAAA 应答异常：{aaaa:?}"
+                    );
+                }
+                for name in names
+                    .into_iter()
+                    .chain(["child.printer.test.", "notlab.test."])
+                {
                     let addr = query(name, "A")?.context("缺少 A 记录")?;
                     ensure!(
                         addr.to_string().starts_with("198.19."),

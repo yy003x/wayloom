@@ -9,6 +9,7 @@ pub const EXAMPLE: &str = include_str!("../../config/sing-box/profile.example.js
 pub(crate) const TUN_V4: &str = "172.30.254.1";
 pub(crate) const TUN_V6: &str = "fd12:3456:789a::1";
 pub(crate) const SELECTOR_DNS: &str = "wayloom:selector:";
+const REAL_IP_DOMAINS: &str = "wayloom:real-ip-domains";
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,6 +22,8 @@ pub struct Profile {
     pub api_port: u16,
     #[serde(flatten, with = "dns_fields")]
     pub dns: Option<DnsUpstream>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub real_ip_domains: Vec<String>,
     #[serde(default)]
     pub tun_checks: TunChecks,
     pub nodes: Vec<Node>,
@@ -297,6 +300,14 @@ fn domain(name: &str) -> bool {
         })
 }
 
+fn real_ip_domain(pattern: &str) -> (&str, &str) {
+    let (field, name) = match pattern.strip_prefix("+.") {
+        Some(suffix) => ("domain_suffix", suffix),
+        None => ("domain", pattern),
+    };
+    (field, name.strip_suffix('.').unwrap_or(name))
+}
+
 impl Profile {
     fn default_selection(&self) -> &str {
         self.selected
@@ -352,6 +363,17 @@ impl Profile {
         }
     }
     pub fn validate(&self) -> Result<()> {
+        for pattern in &self.real_ip_domains {
+            let (_, name) = real_ip_domain(pattern);
+            ensure!(
+                domain(name)
+                    && name.split('.').all(|label| {
+                        !label.is_empty() && !label.starts_with('-') && !label.ends_with('-')
+                    })
+                    && name.parse::<IpAddr>().is_err(),
+                "真实 IP 域名无效：{pattern}（可填写完整域名或 +.example.com）"
+            );
+        }
         ensure!(
             self.tun_checks.required.iter().all(|v| match v.as_str() {
                 "company" => self.tun_checks.company_url.is_some(),
@@ -609,6 +631,7 @@ impl Snapshot {
         let final_dns = resolver(fallback);
         let mut dns = json!({"servers":[upstream],"final":final_dns,"reverse_mapping":true});
         let mut dns_rules = Vec::new();
+        let mut uses_real_ip_domains = false;
         if p.tun {
             let mut addresses = vec![format!("{TUN_V4}/30")];
             let mut excluded = vec!["127.0.0.0/8"];
@@ -650,6 +673,19 @@ impl Snapshot {
                 } else {
                     json!(["A"])
                 };
+                let server = resolver(outbound);
+                if !p.real_ip_domains.is_empty() {
+                    uses_real_ip_domains = true;
+                    let mut real = json!({"type":"logical","mode":"and",
+                        "rules":[address, {"rule_set":[REAL_IP_DOMAINS]}],
+                        "action":"route","server":server});
+                    if server.starts_with(SELECTOR_DNS) {
+                        // 切换出口后，系统和应用也需要尽快重新查询该线路上的地址。
+                        real["disable_cache"] = json!(true);
+                        real["rewrite_ttl"] = json!(1);
+                    }
+                    dns_rules.push(real);
+                }
                 address["action"] = json!("route");
                 address["server"] = json!("mapped");
                 address["rewrite_ttl"] = json!(1);
@@ -657,7 +693,6 @@ impl Snapshot {
                 if p.mode.is_rule() {
                     // HTTPS/SVCB 等真实记录也遵循该域名的出口，以免引入另一线路的地址提示。
                     rule["action"] = json!("route");
-                    let server = resolver(outbound);
                     if server.starts_with(SELECTOR_DNS) {
                         rule["disable_cache"] = json!(true);
                     }
@@ -765,11 +800,22 @@ impl Snapshot {
         let mut cfg = json!({"log":{"level":"info","timestamp":true},"dns":dns,"inbounds":inbound,"outbounds":out,
           "route":{"auto_detect_interface":true,"default_domain_resolver":"upstream","rules":rules,"final":fallback},
           "experimental":{"clash_api":{"external_controller":format!("127.0.0.1:{}",p.api_port),"secret":self.secret}}});
-        if !sets.is_empty() {
-            let definitions = sets
-                .into_iter()
-                .map(|tag: &String| crate::rule_data::definition(tag, cache_root))
-                .collect::<Result<Vec<_>>>()?;
+        let mut definitions = sets
+            .into_iter()
+            .map(|tag: &String| crate::rule_data::definition(tag, cache_root))
+            .collect::<Result<Vec<_>>>()?;
+        if uses_real_ip_domains {
+            let mut names = BTreeMap::new();
+            for pattern in &p.real_ip_domains {
+                let (field, name) = real_ip_domain(pattern);
+                names
+                    .entry(field)
+                    .or_insert_with(Vec::new)
+                    .push(name.to_ascii_lowercase());
+            }
+            definitions.push(json!({"type":"inline","tag":REAL_IP_DOMAINS,"rules":[names]}));
+        }
+        if !definitions.is_empty() {
             cfg["route"]["rule_set"] = json!(definitions);
         }
         if p.tun || cfg["route"]["rule_set"].is_array() {

@@ -9,6 +9,7 @@ struct ProfileDraft: Identifiable, Codable {
   var mixedPort = 2080
   var apiPort = 2081
   var dns: DNSDraft? = nil
+  var realIPDomains: [String] = []
   var tunChecks = TunChecksDraft()
   var nodes: [NodeDraft] = []
   var groups: [GroupDraft] = []
@@ -24,6 +25,7 @@ struct ProfileDraft: Identifiable, Codable {
     case mixedPort = "mixed_port"
     case apiPort = "api_port"
     case dns
+    case realIPDomains = "real_ip_domains"
     case tunChecks = "tun_checks"
     case nodes, groups, rules, selected
     case localRules = "local_rules"
@@ -55,6 +57,7 @@ struct ProfileDraft: Identifiable, Codable {
     mixedPort = try container.decodeIfPresent(Int.self, forKey: .mixedPort) ?? 2080
     apiPort = try container.decodeIfPresent(Int.self, forKey: .apiPort) ?? 2081
     dns = try container.decodeIfPresent(DNSDraft.self, forKey: .dns)
+    realIPDomains = try container.decodeIfPresent([String].self, forKey: .realIPDomains) ?? []
     if dns == nil {
       // 兼容旧字段 dns_server；保存时统一写成 dns 结构。
       let legacy = try decoder.container(keyedBy: LegacyKeys.self)
@@ -439,6 +442,12 @@ struct ConfigEditorSheet: View {
               .buttonStyle(QuietActionStyle())
           }
         }
+        StringListField(
+          title: "返回真实 IP 的域名", placeholder: "printer.example.com 或 +.lab.example.com",
+          values: $draft.realIPDomains)
+        Text("完整域名只匹配自身。+.lab.example.com 匹配 lab.example.com 及其所有子域。留空时沿用默认的 TUN DNS 规则。\n多个例外域名共用同一 IP 时，SSH 等连接可能按最近解析的域名选择出口。请为它们设置同一出口，需要不同出口的域名请移出名单以使用 Fake-IP。")
+          .font(.caption)
+          .foregroundStyle(.secondary)
       }
 
       editorCard("TUN 探测目标", icon: "checkmark.seal", tint: Brand.mint) {

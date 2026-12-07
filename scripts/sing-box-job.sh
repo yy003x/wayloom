@@ -151,6 +151,20 @@ manage_job() (
     if [ "$(plutil -extract inbounds.1.type raw -o - "$slot/runtime.json" 2>/dev/null || :)" = tun ]; then
         prefix=$(plutil -extract inbounds.1.address.0 raw -o - "$slot/runtime.json")
         tun_ip=${prefix%/*}
+        # 使用路由表验证网络接管，网站响应由用户单独选择。
+        verify_route() {
+            device=$(/sbin/route -n get "$1" "$2" | awk '$1 == "interface:" {print $2}')
+            case "$device" in utun[0-9]*) ;; *) fail "TUN 路由经由其他接口 $device" ;; esac
+            /sbin/ifconfig "$device" | awk -v ip="$tun_ip" '$1 == "inet" && $2 == ip {ok=1} END {exit !ok}' || fail '路由不属于当前 TUN'
+        }
+        families=ipv4
+        verify_route -inet 1.1.1.1
+        verify_route -inet 140.82.112.1
+        if plutil -extract inbounds.1.address.1 raw -o - "$slot/runtime.json" >/dev/null 2>&1; then
+            families=dual
+            verify_route -inet6 2001:4860:4860::8888
+        fi
+        "$slot/local-proxy" service-check-routes "$families" || fail 'TUN 公网路由覆盖不完整'
     fi
     while [ "$#" -gt 0 ]; do
         probe=$1; url=$2; shift 2
@@ -161,9 +175,7 @@ manage_job() (
         if [ -n "$tun_ip" ]; then
             peer=${response#* }
             case "$peer" in *:*) family=-inet6 ;; *) family=-inet ;; esac
-            device=$(/sbin/route -n get "$family" "$peer" | awk '$1 == "interface:" {print $2}')
-            case "$device" in utun[0-9]*) ;; *) fail "TUN ${probe}探测经由其他接口 $device" ;; esac
-            /sbin/ifconfig "$device" | awk -v ip="$tun_ip" '$1 == "inet" && $2 == ip {ok=1} END {exit !ok}' || fail "TUN ${probe}探测路由不属于本项目"
+            verify_route "$family" "$peer"
         fi
     done
     mv -f "$next_plist" "$plist"

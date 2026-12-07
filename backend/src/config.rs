@@ -27,6 +27,10 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<Group>,
     pub rules: Vec<Rule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_rules: Vec<Rule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<crate::imports::Subscription>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected: Option<String>,
     #[serde(rename = "final")]
@@ -51,6 +55,8 @@ impl RoutingMode {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TunChecks {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub company_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,6 +67,20 @@ pub struct TunChecks {
 }
 
 impl TunChecks {
+    pub(crate) fn required_targets(
+        &self,
+        mode: RoutingMode,
+    ) -> impl Iterator<Item = (&'static str, &str)> {
+        self.targets(mode).filter(|(label, _)| {
+            let key = match *label {
+                "公司内网" => "company",
+                "国外" => "overseas",
+                "国内" => "domestic",
+                _ => "public",
+            };
+            self.required.iter().any(|s| s == key)
+        })
+    }
     pub(crate) fn targets(&self, mode: RoutingMode) -> impl Iterator<Item = (&'static str, &str)> {
         [
             ("公司内网", self.company_url.as_deref()),
@@ -128,6 +148,7 @@ mod dns_fields {
 impl Default for TunChecks {
     fn default() -> Self {
         Self {
+            required: Vec::new(),
             company_url: None,
             overseas_url: None,
             domestic_url: None,
@@ -140,6 +161,12 @@ impl Default for TunChecks {
 #[serde(deny_unknown_fields)]
 pub struct Node {
     pub tag: String,
+    #[serde(default, skip_serializing_if = "crate::protocol::Protocol::is_socks")]
+    pub protocol: crate::protocol::Protocol,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<crate::protocol::Options>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
     pub server: String,
@@ -154,11 +181,23 @@ pub struct Node {
 #[serde(deny_unknown_fields)]
 pub struct Group {
     pub tag: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
     pub outbounds: Vec<String>,
     pub selected: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_test: Option<UrlTest>,
 }
 
-fn valid_tag(tag: &str) -> bool {
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UrlTest {
+    pub url: String,
+    pub interval: u32,
+    pub tolerance: u16,
+}
+
+pub(crate) fn valid_tag(tag: &str) -> bool {
     !tag.is_empty()
         && tag.len() <= 64
         && tag
@@ -168,21 +207,26 @@ fn valid_tag(tag: &str) -> bool {
 
 impl Node {
     pub(crate) fn is_corplink(&self) -> bool {
-        self.tag == "corplink"
+        self.protocol.is_socks()
+            && self.tag == "corplink"
             && self.port == 1080
             && matches!(self.server.as_str(), "127.0.0.1" | "localhost" | "::1")
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_resolve: Option<bool>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub domain: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub domain_suffix: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domain_keyword: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ip_cidr: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -196,6 +240,9 @@ pub struct Rule {
 }
 
 impl Rule {
+    pub(crate) fn has_address_condition(&self) -> bool {
+        !self.ip_cidr.is_empty() || self.rule_set.iter().any(|s| s.starts_with("geoip-"))
+    }
     fn domain_match(&self) -> Option<Value> {
         let sites: Vec<_> = self
             .rule_set
@@ -209,6 +256,9 @@ impl Rule {
         if !self.domain_suffix.is_empty() {
             fields.insert("domain_suffix".into(), json!(self.domain_suffix));
         }
+        if !self.domain_keyword.is_empty() {
+            fields.insert("domain_keyword".into(), json!(self.domain_keyword));
+        }
         if !sites.is_empty() {
             fields.insert("rule_set".into(), json!(sites));
         }
@@ -220,7 +270,9 @@ impl Rule {
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
     pub profile: Profile,
+    #[serde(default)]
     pub secret: String,
+    #[serde(default)]
     pub passwords: BTreeMap<String, String>,
 }
 
@@ -251,32 +303,46 @@ impl Profile {
             .as_deref()
             .unwrap_or(match self.groups.as_slice() {
                 [group] => &group.tag,
+                [] if self.nodes.len() == 1 => &self.nodes[0].tag,
                 _ => "direct",
             })
     }
 
     fn remote_outbound(&self, outbound: &str) -> bool {
-        let tag = if outbound == "selected" {
+        let mut tag = if outbound == "selected" {
             self.default_selection()
         } else {
             outbound
         };
-        self.groups
-            .iter()
-            .find(|g| g.tag == tag)
-            .map_or(tag, |g| &g.selected)
-            != "direct"
+        while let Some(group) = self.groups.iter().find(|g| g.tag == tag) {
+            tag = &group.selected;
+        }
+        tag != "direct"
     }
 
     fn switches_dns(&self, tag: &str) -> bool {
         if tag == "selected" {
             return !self.nodes.is_empty();
         }
-        self.groups.iter().any(|g| {
-            g.tag == tag
-                && g.outbounds.iter().any(|o| o == "direct")
-                && g.outbounds.iter().any(|o| o != "direct")
-        })
+        let mut pending = vec![tag];
+        let mut seen = HashSet::new();
+        let (mut direct, mut remote) = (false, false);
+        while let Some(next) = pending.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            if next == "direct" {
+                direct = true;
+            } else if let Some(g) = self.groups.iter().find(|g| g.tag == next) {
+                pending.extend(g.outbounds.iter().map(String::as_str));
+            } else {
+                remote = true;
+            }
+            if direct && remote {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn dns_upstream(&self) -> Value {
@@ -286,6 +352,16 @@ impl Profile {
         }
     }
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.tun_checks.required.iter().all(|v| match v.as_str() {
+                "company" => self.tun_checks.company_url.is_some(),
+                "overseas" => self.tun_checks.overseas_url.is_some(),
+                "domestic" => self.tun_checks.domestic_url.is_some(),
+                "public" => true,
+                _ => false,
+            }),
+            "必测项目需要配置对应的网址"
+        );
         for (_, url) in self.tun_checks.targets(RoutingMode::Rule) {
             let authority = url
                 .strip_prefix("https://")
@@ -312,33 +388,74 @@ impl Profile {
                 "节点地址无效：{}",
                 n.tag
             );
-            ensure!(
-                n.password.is_none() || !n.username.is_empty(),
-                "带密码的节点需要用户名"
-            );
+            n.validate_protocol()?;
             ensure!(
                 !(matches!(n.server.as_str(), "localhost" | "127.0.0.1" | "::1")
                     && [self.mixed_port, self.api_port].contains(&n.port)),
                 "上游指向本服务监听端口"
             );
         }
-        let members = tags.clone();
         for group in &self.groups {
             ensure!(
                 valid_tag(&group.tag) && tags.insert(&group.tag),
                 "组名无效或重复"
             );
+        }
+        fn visit<'a>(
+            tag: &'a str,
+            groups: &BTreeMap<&str, &'a Group>,
+            path: &mut HashSet<&'a str>,
+            depths: &mut BTreeMap<&'a str, usize>,
+        ) -> Result<usize> {
+            let Some(group) = groups.get(tag) else {
+                return Ok(0);
+            };
+            if let Some(&depth) = depths.get(tag) {
+                ensure!(path.len() + depth <= 32, "出口组 {tag} 嵌套过深");
+                return Ok(depth);
+            }
+            ensure!(
+                path.len() < 32 && path.insert(tag),
+                "出口组 {tag} 存在循环或嵌套过深"
+            );
+            let mut depth = 1;
+            for member in &group.outbounds {
+                depth = depth.max(1 + visit(member, groups, path, depths)?);
+            }
+            path.remove(tag);
+            depths.insert(tag, depth);
+            Ok(depth)
+        }
+        let groups = self.groups.iter().map(|g| (g.tag.as_str(), g)).collect();
+        let mut depths = BTreeMap::new();
+        for group in &self.groups {
             ensure!(
                 group.outbounds.contains(&group.selected)
                     && group
                         .outbounds
                         .iter()
-                        .all(|tag| tag != "selected" && members.contains(tag.as_str()))
+                        .all(|tag| tag != "selected" && tags.contains(tag.as_str()))
                     && group.outbounds.iter().collect::<HashSet<_>>().len()
                         == group.outbounds.len(),
                 "组 {} 的成员或选中出口无效",
                 group.tag
             );
+            visit(&group.tag, &groups, &mut HashSet::new(), &mut depths)?;
+            if let Some(t) = &group.url_test {
+                ensure!(
+                    (1..=86400).contains(&t.interval)
+                        && (t.url.starts_with("http://") || t.url.starts_with("https://"))
+                        && t.url.split_once("://").is_some_and(|(_, s)| s
+                            .split(['/', '?', '#'])
+                            .next()
+                            .is_some_and(|host| !host.is_empty() && !host.contains('@')))
+                        && !t
+                            .url
+                            .chars()
+                            .any(|c| c.is_control() || c.is_whitespace() || c == '\\'),
+                    "自动测速参数无效"
+                );
+            }
         }
         ensure!(
             self.default_selection() != "selected"
@@ -346,7 +463,7 @@ impl Profile {
                 && tags.contains(self.fallback.as_str()),
             "默认或选中出口不存在"
         );
-        for r in &self.rules {
+        for r in self.local_rules.iter().chain(&self.rules) {
             ensure!(
                 match r.action.as_deref() {
                     None | Some("route") => tags.contains(r.outbound.as_str()),
@@ -359,6 +476,7 @@ impl Profile {
             ensure!(
                 !(r.domain.is_empty()
                     && r.domain_suffix.is_empty()
+                    && r.domain_keyword.is_empty()
                     && r.ip_cidr.is_empty()
                     && r.rule_set.is_empty()),
                 "分流规则缺少匹配条件"
@@ -375,9 +493,9 @@ impl Profile {
                 ensure!(
                     !code.is_empty()
                         && code.len() <= 80
-                        && code
-                            .bytes()
-                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+                        && code.bytes().all(|b| b.is_ascii_lowercase()
+                            || b.is_ascii_digit()
+                            || b"-_!@".contains(&b)),
                     "无效的规则集名称"
                 );
             }
@@ -392,6 +510,12 @@ impl Profile {
                 r.ip_cidr.iter().all(|c| c.parse::<ipnet::IpNet>().is_ok()),
                 "IP 网段无效"
             );
+            ensure!(
+                r.domain_keyword.iter().all(|s| !s.is_empty()
+                    && s.len() <= 253
+                    && !s.chars().any(|c| c.is_control() || c.is_whitespace())),
+                "域名关键词无效"
+            );
         }
         Ok(())
     }
@@ -403,10 +527,27 @@ impl Snapshot {
         self.render_with_tun_ipv6(ipv6)
     }
 
+    pub fn render_in(&self, cache_root: &std::path::Path) -> Result<Value> {
+        let ipv6 = self.profile.tun && crate::platform::ipv6::available()?;
+        self.render_config(ipv6, Some(cache_root))
+    }
+
     pub(crate) fn render_with_tun_ipv6(&self, ipv6: bool) -> Result<Value> {
+        self.render_config(ipv6, None)
+    }
+
+    fn render_config(&self, ipv6: bool, cache_root: Option<&std::path::Path>) -> Result<Value> {
         let p = &self.profile;
         p.validate()?;
-        let active_rules: &[Rule] = if p.mode.is_rule() { &p.rules } else { &[] };
+        let combined;
+        let active_rules: &[Rule] = if !p.mode.is_rule() {
+            &[]
+        } else if p.local_rules.is_empty() {
+            &p.rules
+        } else {
+            combined = [p.local_rules.as_slice(), p.rules.as_slice()].concat();
+            &combined
+        };
         let fallback = match p.mode {
             RoutingMode::Rule => p.fallback.as_str(),
             RoutingMode::Global => p.default_selection(),
@@ -437,28 +578,20 @@ impl Snapshot {
         };
         let mut out = vec![json!({"type":"direct","tag":"direct","domain_resolver":"uplink"})];
         for n in &p.nodes {
-            let mut node = json!({"type":"socks","tag":n.tag,"server":n.server,"server_port":n.port,"version":"5"});
+            let mut node = n.outbound(self.passwords.get(&n.tag))?;
             if n.server.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
                 || n.server == "localhost"
             {
                 // 本机飞连端口始终经回环网卡连接，避免被默认 TUN 重新捕获。
                 node["bind_interface"] = json!(crate::platform::macos::LOOPBACK_DEVICE);
             }
-            if !n.username.is_empty() {
-                node["username"] = json!(n.username);
-                node["password"] = json!(
-                    n.password
-                        .as_ref()
-                        .or_else(|| self.passwords.get(&n.tag))
-                        .ok_or_else(|| anyhow::anyhow!("钥匙串缺少节点 {}", n.tag))?
-                );
-            }
             out.push(node);
         }
         for g in &p.groups {
-            out.push(
-                json!({"type":"selector","tag":g.tag,"outbounds":g.outbounds,"default":g.selected}),
-            );
+            out.push(match &g.url_test {
+                None=>json!({"type":"selector","tag":g.tag,"outbounds":g.outbounds,"default":g.selected}),
+                Some(t)=>json!({"type":"urltest","tag":g.tag,"outbounds":g.outbounds,"url":t.url,"interval":format!("{}s",t.interval),"idle_timeout":format!("{}s",t.interval.max(1800)),"tolerance":t.tolerance}),
+            });
         }
         if fallback == "selected" || active_rules.iter().any(|r| r.outbound == "selected") {
             let choices: Vec<_> = std::iter::once("direct")
@@ -576,21 +709,30 @@ impl Snapshot {
         }
         let mut sets = BTreeSet::new();
         let mut resolved_networks = BTreeSet::new();
+        let mut clash_resolved = BTreeSet::new();
         for (index, r) in active_rules.iter().enumerate() {
             sets.extend(&r.rule_set);
-            // resolve 失败会终止路由。只为可能命中地址规则的网络解析，并为远端 DNS 保留域名。
-            if !p.remote_outbound(fallback)
-                && (!r.ip_cidr.is_empty() || r.rule_set.iter().any(|s| s.starts_with("geoip-")))
+            // Clash 地址规则在其匹配位置解析；未指定解析策略的旧配置继续保留远端域名。
+            let require_lookup = r.no_resolve == Some(false);
+            if r.has_address_condition()
+                && r.no_resolve != Some(true)
+                && (require_lookup || !p.remote_outbound(fallback))
             {
                 for network in ["tcp", "udp"] {
                     let applies =
                         |rule: &Rule| rule.network.as_deref().is_none_or(|n| n == network);
-                    if !applies(r) || !resolved_networks.insert(network) {
+                    if !applies(r) || clash_resolved.contains(network) {
+                        continue;
+                    }
+                    if require_lookup {
+                        clash_resolved.insert(network);
+                    } else if !resolved_networks.insert(network) {
                         continue;
                     }
                     let mut conditions = vec![json!({"network": network})];
                     for later in &active_rules[index..] {
-                        if applies(later)
+                        if !require_lookup
+                            && applies(later)
                             && !later.outbound.is_empty()
                             && (p.remote_outbound(&later.outbound)
                                 || p.switches_dns(&later.outbound))
@@ -616,6 +758,7 @@ impl Snapshot {
             let mut v = serde_json::to_value(r)?;
             // 分类名称仅供配置面板展示，内核只接收匹配条件和动作。
             v.as_object_mut().unwrap().remove("label");
+            v.as_object_mut().unwrap().remove("no_resolve");
             v["action"] = json!(r.action.as_deref().unwrap_or("route"));
             rules.push(v);
         }
@@ -623,11 +766,11 @@ impl Snapshot {
           "route":{"auto_detect_interface":true,"default_domain_resolver":"upstream","rules":rules,"final":fallback},
           "experimental":{"clash_api":{"external_controller":format!("127.0.0.1:{}",p.api_port),"secret":self.secret}}});
         if !sets.is_empty() {
-            let remote: Vec<_> = sets.into_iter().map(|tag: &String| {
-                let family = if tag.starts_with("geosite-") { "geosite" } else { "geoip" };
-                json!({"type":"remote","tag":tag,"format":"binary","url":format!("https://raw.githubusercontent.com/SagerNet/sing-{family}/rule-set/{tag}.srs")})
-            }).collect();
-            cfg["route"]["rule_set"] = json!(remote);
+            let definitions = sets
+                .into_iter()
+                .map(|tag: &String| crate::rule_data::definition(tag, cache_root))
+                .collect::<Result<Vec<_>>>()?;
+            cfg["route"]["rule_set"] = json!(definitions);
         }
         if p.tun || cfg["route"]["rule_set"].is_array() {
             cfg["experimental"]["cache_file"] = json!({"enabled":true,"store_fakeip":p.tun});

@@ -53,9 +53,9 @@ enum ServiceState: String {
 
   var tint: Color {
     switch self {
-    case .running: Brand.mint
+    case .running, .localOnly: Brand.mint
     case .stopped: .secondary
-    case .unhealthy, .localOnly: Brand.amber
+    case .unhealthy: Brand.amber
     case .cleanup: Brand.rose
     case .unknown: .secondary
     }
@@ -63,9 +63,9 @@ enum ServiceState: String {
 
   var icon: String {
     switch self {
-    case .running: "checkmark.circle.fill"
+    case .running, .localOnly: "checkmark.circle.fill"
     case .stopped: "pause.circle.fill"
-    case .unhealthy, .localOnly: "exclamationmark.triangle.fill"
+    case .unhealthy: "exclamationmark.triangle.fill"
     case .cleanup: "exclamationmark.octagon.fill"
     case .unknown: "circle.dotted"
     }
@@ -111,11 +111,13 @@ struct NodeSummary: Identifiable, Equatable {
   let port: Int
   let username: String
   let hasPassword: Bool
+  let kind: String
+  let credentialAccount: String?
 
   var id: String { tag }
   var name: String { label.isEmpty ? tag : label }
   var endpoint: String { "\(server):\(port)" }
-  var needsAuthentication: Bool { !username.isEmpty }
+  var needsAuthentication: Bool { !username.isEmpty || !["http", "socks5"].contains(kind) }
   var isCorplink: Bool {
     tag == "corplink" && port == 1080
       && ["127.0.0.1", "localhost", "::1"].contains(server)
@@ -126,6 +128,7 @@ struct ProxyGroup: Identifiable, Equatable {
   let tag: String
   let outbounds: [String]
   let selected: String
+  let automatic: Bool
   var id: String { tag }
 }
 
@@ -133,6 +136,7 @@ struct RuleEntry: Identifiable, Equatable {
   let id: Int
   let domains: [String]
   let suffixes: [String]
+  let keywords: [String]
   let cidrs: [String]
   let ruleSets: [String]
   let network: String?
@@ -140,7 +144,7 @@ struct RuleEntry: Identifiable, Equatable {
   let outbound: String
 
   var matches: [String] {
-    domains + suffixes.map { $0.hasPrefix("*.") ? $0 : "*.\($0)" } + cidrs + ruleSets
+    domains + suffixes.map { $0.hasPrefix("*.") ? $0 : "*.\($0)" } + keywords.map { "包含 \($0)" } + cidrs + ruleSets
   }
 
   var target: String { action == "reject" ? "拒绝" : outbound }
@@ -207,10 +211,13 @@ struct ConnectionRow: Identifiable, Equatable {
   @Published var tags: [String] = ["direct"]
   @Published var loaded = false
   @Published var rawLoaded = false
+  var editingConfiguration = false
 
   @Published var helperStatus = "读取中"
   @Published var helperInstalled = false
   @Published var storedCredentials: Set<String> = []
+  @Published var subscription: SubscriptionInfo?
+  @Published var profileURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/local-proxy/profile.json")
 
   @Published var logs = ""
   @Published var logsError = ""
@@ -327,21 +334,35 @@ struct ConnectionRow: Identifiable, Equatable {
 
   func load(clearError: Bool = true, keepingModeEdits: Bool = false) async {
     do {
-      let saved = try await call(["panel-profile"])
-      let text = try JSONDecoder().decode(String.self, from: Data(saved.utf8))
-      if keepingModeEdits && settingsChanged {
-        // 切换流量入口只更新已保存的原文，模式页尚未应用的选择留给用户。
-        profile = text
-      } else {
-        try applyProfile(text)
+      struct PanelState: Decodable {
+        let path, text: String
+        let accounts: [String: String]
+        let issue: String?
       }
+      let output = try await call(["panel-state"])
+      let state = try JSONDecoder().decode(PanelState.self, from: Data(output.utf8))
+      profileURL = URL(fileURLWithPath: state.path)
+      if let issue = state.issue {
+        profile = state.text; rawLoaded = true; loaded = false
+        nodes = []; groups = []; ruleSections = []; storedCredentials = []
+        self.error = "配置读取失败：\(issue)"
+        return
+      }
+      let edits = keepingModeEdits ? changedSettings : [:]
+      try applyProfile(state.text, accounts: state.accounts)
+      if let value = edits["mode"] as? String, let pending = RoutingMode(rawValue: value) { mode = pending }
+      if let value = edits["selected"] as? String, tags.contains(value) { selected = value }
+      for (tag, value) in edits["group_selections"] as? [String: String] ?? [:] {
+        if groups.contains(where: { $0.tag == tag && $0.outbounds.contains(value) }) { choices[tag] = value }
+      }
+      refreshCredentials()
       if clearError { error = "" }
     } catch {
       self.error = error.localizedDescription
     }
   }
 
-  private func applyProfile(_ text: String) throws {
+  private func applyProfile(_ text: String, accounts: [String: String]) throws {
     profile = text
     rawLoaded = true
     let obj: [String: Any]
@@ -358,6 +379,9 @@ struct ConnectionRow: Identifiable, Equatable {
     }
     mixedPort = obj["mixed_port"] as? Int ?? 2080
     fallback = obj["final"] as? String ?? "direct"
+    subscription = try (obj["subscription"] as? [String: Any]).map {
+      try JSONDecoder().decode(SubscriptionInfo.self, from: JSONSerialization.data(withJSONObject: $0))
+    }
 
     nodes = (obj["nodes"] as? [[String: Any]] ?? []).compactMap { item in
       guard let tag = item["tag"] as? String, let server = item["server"] as? String,
@@ -365,7 +389,8 @@ struct ConnectionRow: Identifiable, Equatable {
       else { return nil }
       return NodeSummary(
         tag: tag, label: item["label"] as? String ?? "", server: server, port: port,
-        username: item["username"] as? String ?? "", hasPassword: item["password"] != nil)
+        username: item["username"] as? String ?? "", hasPassword: item["password"] != nil,
+        kind: item["protocol"] as? String ?? "socks5", credentialAccount: accounts[tag])
     }
     nodeLabels = Dictionary(
       nodes.filter { !$0.label.isEmpty }.map { ($0.tag, $0.label) },
@@ -376,18 +401,19 @@ struct ConnectionRow: Identifiable, Equatable {
         let outbounds = item["outbounds"] as? [String],
         let selected = item["selected"] as? String
       else { return nil }
-      return ProxyGroup(tag: tag, outbounds: outbounds, selected: selected)
+      if let label = item["label"] as? String, !label.isEmpty { nodeLabels[tag] = label }
+      return ProxyGroup(tag: tag, outbounds: outbounds, selected: selected, automatic: item["url_test"] is [String: Any])
     }
     choices = Dictionary(groups.map { ($0.tag, $0.selected) }, uniquingKeysWith: { _, new in new })
     tags = ["direct"] + nodes.map(\.tag) + groups.map(\.tag)
     saved = (
       obj["mode"] as? String ?? "rule",
-      obj["selected"] as? String ?? (groups.count == 1 ? groups[0].tag : "direct")
+      obj["selected"] as? String ?? (groups.count == 1 ? groups[0].tag : (groups.isEmpty && nodes.count == 1 ? nodes[0].tag : "direct"))
     )
     mode = RoutingMode(rawValue: saved.mode) ?? .rule
     selected = saved.selected
 
-    let rules = obj["rules"] as? [[String: Any]] ?? []
+    let rules = (obj["local_rules"] as? [[String: Any]] ?? []) + (obj["rules"] as? [[String: Any]] ?? [])
     rulesUseSelection =
       fallback == "selected" || rules.contains { $0["outbound"] as? String == "selected" }
     var sections: [RuleSection] = []
@@ -397,6 +423,7 @@ struct ConnectionRow: Identifiable, Equatable {
         id: index,
         domains: rule["domain"] as? [String] ?? [],
         suffixes: rule["domain_suffix"] as? [String] ?? [],
+        keywords: rule["domain_keyword"] as? [String] ?? [],
         cidrs: rule["ip_cidr"] as? [String] ?? [],
         ruleSets: rule["rule_set"] as? [String] ?? [],
         network: rule["network"] as? String,
@@ -486,36 +513,6 @@ struct ConnectionRow: Identifiable, Equatable {
     await readHelperStatus()
   }
 
-  func importProfile(file: URL? = nil, subscription: String = "") async {
-    guard !busy else { return }
-    busy = true
-    busyLabel = file == nil ? "正在下载并校验订阅…" : "正在导入配置…"
-    defer {
-      busy = false
-      busyLabel = ""
-    }
-    do {
-      if let file {
-        let handle = try FileHandle(forReadingFrom: file)
-        defer { try? handle.close() }
-        let data = try handle.read(upToCount: 1_048_577) ?? Data()
-        guard data.count <= 1_048_576, let text = String(data: data, encoding: .utf8) else {
-          throw NSError(
-            domain: "wayloom", code: 1,
-            userInfo: [NSLocalizedDescriptionKey: "配置需要 1 MiB 以内的 UTF-8 JSON"])
-        }
-        notice = try await call(["sing-box", "update"], text)
-      } else {
-        notice = try await call(["sing-box", "import-url"], subscription)
-      }
-      error = ""
-      await load()
-      await refresh()
-    } catch {
-      self.error = error.localizedDescription
-    }
-  }
-
   func validateProfileText(_ text: String) async -> String? {
     do {
       _ = try await call(["sing-box", "validate"], text)
@@ -599,10 +596,11 @@ struct ConnectionRow: Identifiable, Equatable {
       authenticatedNodes.filter { hasKeychainPassword($0.tag) }.map(\.tag))
   }
 
-  func hasKeychainPassword(_ account: String) -> Bool {
+  func hasKeychainPassword(_ tag: String) -> Bool {
+    guard let account = nodes.first(where: { $0.tag == tag })?.credentialAccount else { return false }
     let query: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: "local-proxy.socks",
+      kSecAttrService as String: "io.localproxy.node",
       kSecAttrAccount as String: account,
       kSecMatchLimit as String: kSecMatchLimitOne,
       kSecReturnData as String: false,
@@ -610,31 +608,10 @@ struct ConnectionRow: Identifiable, Equatable {
     return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
   }
 
-  func savePassword(account: String, password: String) -> String? {
-    let key: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: "local-proxy.socks",
-      kSecAttrAccount as String: account,
-    ]
-    let secret = [kSecValueData as String: Data(password.utf8)]
-    var result = SecItemUpdate(key as CFDictionary, secret as CFDictionary)
-    if result == errSecItemNotFound {
-      result = SecItemAdd(key.merging(secret) { _, new in new } as CFDictionary, nil)
-    }
+  func updatePassword(node: NodeSummary, value: String?) async throws {
+    guard let account = node.credentialAccount else { throw CocoaError(.validationMissingMandatoryProperty) }
+    _ = try await call([value == nil ? "credential-delete" : "credential-save", node.tag, account], value)
     refreshCredentials()
-    return result == errSecSuccess ? nil : "钥匙串返回 \(result)"
-  }
-
-  func deletePassword(account: String) -> String? {
-    let query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: "local-proxy.socks",
-      kSecAttrAccount as String: account,
-    ]
-    let result = SecItemDelete(query as CFDictionary)
-    refreshCredentials()
-    return result == errSecSuccess || result == errSecItemNotFound
-      ? nil : "钥匙串返回 \(result)"
   }
 }
 
@@ -707,8 +684,11 @@ struct ConnectionRow: Identifiable, Equatable {
     self.openWindow = openWindow
     // 窗口关闭后，菜单栏仍需反映后台代理的状态。
     refreshTask = Task {
+      var ticks = 0
       while !Task.isCancelled {
         if !model.busy { await model.refresh() }
+        if ticks % 12 == 0 { await model.refreshSubscriptionIfDue() }
+        ticks += 1
         try? await Task.sleep(for: .seconds(5))
       }
     }

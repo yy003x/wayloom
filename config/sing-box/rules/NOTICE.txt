@@ -1,0 +1,11 @@
+Wayloom 1.1 中国大陆直连规则快照（2026-12-07）
+
+geosite-cn.srs 由 SagerNet/sing-geosite 从 V2Fly domain-list-community 生成。
+来源 https://github.com/SagerNet/sing-geosite/tree/2e7430fc56a8e24d8311220dd891af95fe91dd9b
+V2Fly 域名数据使用 MIT 许可，全文见 v2fly-LICENSE.txt。
+
+geoip-cn.srs 来自 ipverse 汇总的区域互联网注册机构 CN 分配记录，包含 IPv4 和 IPv6。
+来源 https://github.com/ipverse/country-ip-blocks/tree/f226b6e815eed007f7ce1051ad54ebd8593e9c1d
+ipverse 使用 CC0 1.0，全文见 ipverse-LICENSE.txt。地区归属采用地址注册地。
+
+两个文件随应用更新。可通过 scripts/package/update-rules.sh 从固定来源重新生成。

@@ -1,6 +1,7 @@
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::io::{Read, Write, stdin};
 use std::process::{Command, Stdio};
+use wayloom_backend::imports::{ImportRequest, Template, template_draft, valid_url};
 use wayloom_backend::{Controller, NetworkSwitch};
 fn read_input(limit: u64) -> Result<String> {
     let mut s = String::new();
@@ -15,16 +16,8 @@ fn main() {
     }
 }
 
-fn subscription() -> Result<String> {
-    let input = read_input(16 * 1024)?;
-    let url = input.trim();
-    ensure!(
-        url.starts_with("https://")
-            && !url
-                .chars()
-                .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\\'),
-        "订阅需要有效的 HTTPS 地址"
-    );
+fn subscription(url: &str) -> Result<String> {
+    ensure!(valid_url(url), "订阅需要有效的 HTTPS 地址");
     // 通过标准输入传递私有订阅地址，下载成功后才交给与本地文件相同的校验和应用流程。
     let mut child = Command::new("/usr/bin/curl")
         .args([
@@ -40,7 +33,7 @@ fn subscription() -> Result<String> {
             "--max-time",
             "30",
             "--max-filesize",
-            "1048576",
+            "4194304",
             "--config",
             "-",
         ])
@@ -53,10 +46,10 @@ fn subscription() -> Result<String> {
         .stdout
         .take()
         .unwrap()
-        .take(1048577)
+        .take(4194305)
         .read_to_end(&mut data)?;
     let ok = child.wait()?.success();
-    ensure!(data.len() <= 1048576 && ok, "订阅下载失败或超过 1 MiB");
+    ensure!(data.len() <= 4194304 && ok, "订阅下载失败或超过 4 MiB");
     Ok(String::from_utf8(data)?)
 }
 fn run() -> Result<()> {
@@ -90,6 +83,9 @@ fn run() -> Result<()> {
         ["service-log", config] => return service::collect_with_selector_dns(config.as_ref()),
         ["service-api", config] => return service::serve_tun_api(config.as_ref()),
         ["service-ready", job, config] => return service::ready(job, config.as_ref()),
+        ["service-check-routes", family @ ("ipv4" | "dual")] => {
+            return service::check_route_coverage(*family == "dual");
+        }
         _ => {}
     }
     let c = Controller::open()?;
@@ -134,13 +130,88 @@ fn run() -> Result<()> {
         ["sing-box", "start", "--tun"] => println!("{}", c.start_with_tun()?),
         ["sing-box", op @ ("start" | "stop" | "apply")] => println!("{}", c.action(op, None)?),
         ["sing-box", "validate"] => {
-            c.validate(&read_input(1 << 20)?)?;
+            c.validate(&read_input(16 << 20)?)?;
             println!("配置校验通过");
         }
-        ["sing-box", "update"] => println!("{}", c.action("apply", Some(&read_input(1 << 20)?))?),
-        ["sing-box", "import-url"] => println!("{}", c.action("apply", Some(&subscription()?))?),
+        ["sing-box", "update"] => println!("{}", c.action("apply", Some(&read_input(16 << 20)?))?),
+        ["sing-box", "import-file"] => println!(
+            "{}",
+            c.apply_import(ImportRequest {
+                data: read_input(4 << 20)?,
+                url: None,
+                base: None,
+                refresh: false,
+                source_id: None,
+                credentials: Default::default(),
+                keep_local: None,
+                template: Template::Original
+            })?
+        ),
+        ["sing-box", "import-url"] => {
+            let url = read_input(16 * 1024)?.trim().to_owned();
+            let req = ImportRequest {
+                data: subscription(&url)?,
+                url: Some(url),
+                refresh: false,
+                source_id: None,
+                credentials: Default::default(),
+                keep_local: None,
+                base: None,
+                template: Template::Original,
+            };
+            println!("{}", c.apply_import(req)?);
+        }
+        ["subscription-fetch"] => {
+            let input = read_input(16 * 1024)?;
+            let url = if input.trim().is_empty() {
+                c.subscription_url(None)?
+            } else {
+                input.trim().to_owned()
+            };
+            print!("{}", subscription(&url)?);
+        }
+        ["subscription-fetch", "--refresh", id] => {
+            print!("{}", subscription(&c.subscription_url(Some(id))?)?);
+        }
+        [op @ ("import-preview" | "import-apply")] => {
+            let req = serde_json::from_str(&read_input(26 << 20)?)?;
+            if *op == "import-preview" {
+                println!("{}", c.preview_import(&req)?);
+            } else {
+                println!("{}", c.apply_import(req)?);
+            }
+        }
+        ["rules-template", policy] => {
+            let mut p = serde_json::from_str(&read_input(5 << 20)?)?;
+            template_draft(
+                &mut p,
+                match *policy {
+                    "basic" => Template::Basic,
+                    "china" => Template::China,
+                    _ => bail!("未知模板"),
+                },
+            )?;
+            println!("{}", serde_json::to_string(&p)?);
+        }
+        ["credential-account", tag] => println!(
+            "{}",
+            c.credential_accounts()?
+                .get(*tag)
+                .context("请先添加使用密码的节点")?
+        ),
         ["panel-profile"] => println!("{}", serde_json::to_string(&c.profile_text()?)?),
-        ["panel-update"] => println!("{}", c.panel_update(&read_input(5 << 20)?)?),
+        ["panel-state"] => println!("{}", c.panel_state()?),
+        ["credential-save", tag, account] => {
+            c.update_password(tag, account, Some(&read_input(4 << 20)?))?
+        }
+        ["credential-delete", tag, account] => c.update_password(tag, account, None)?,
+        ["credential-accounts"] => {
+            println!("{}", serde_json::to_string(&c.credential_accounts()?)?)
+        }
+        ["profile-path"] => println!("{}", c.profile_location()?.display()),
+        ["use-profile-file", path] => c.use_profile_file(path.as_ref())?,
+        ["secure-legacy-snapshot"] => c.secure_legacy_snapshot()?,
+        ["panel-update"] => println!("{}", c.panel_update(&read_input(40 << 20)?)?),
         ["sing-box", "check"] => {
             c.check()?;
             println!("配置校验通过");

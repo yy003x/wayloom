@@ -41,10 +41,10 @@ struct Panel: View {
   @State private var showRaw = false
   @State private var rawText = ""
   @State private var showSubscription = false
+  @State private var importURL: URL?
   @State private var editorError = ""
 
-  private let profileURL = FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent(".config/local-proxy/profile.json")
+  private var profileURL: URL { m.profileURL }
 
   var body: some View {
     NavigationSplitView {
@@ -60,11 +60,11 @@ struct Panel: View {
         case .config:
           ConfigPage(
             m: m, search: $configSearch, openVisual: openVisual, openRaw: openRaw,
-            importFile: importFile, showSubscription: { showSubscription = true })
+            importFile: importFile, showSubscription: { importURL = nil; showSubscription = true })
         case .credentials:
           CredentialsPage(m: m)
         case .corplink:
-          CorpLinkView(model: corplink)
+          CorpLinkView(model: corplink, m: m)
         case .speedTest:
           SpeedTestPage(m: m, tests: speedTests)
         case .connections:
@@ -84,9 +84,14 @@ struct Panel: View {
     .frame(minWidth: 940, minHeight: 600)
     .onChange(of: WebsiteHealthPlan(m.service)) { healthTests.reset() }
     .onChange(of: m.profile) { healthTests.reset() }
+    .onChange(of: visualDraft != nil || showRaw || showSubscription, initial: true) {
+      m.editingConfiguration = visualDraft != nil || showRaw || showSubscription
+    }
     .task {
       await m.readHelperStatus()
-      await m.load()
+      do { _ = try await call(["secure-legacy-snapshot"]) }
+      catch { m.error = "升级本机凭据快照失败。\(error.localizedDescription)" }
+      await m.load(clearError: false)
       var tick = 0
       while !Task.isCancelled {
         if !m.busy { await m.refresh() }
@@ -102,7 +107,7 @@ struct Panel: View {
       RawEditorSheet(m: m, base: rawText)
     }
     .sheet(isPresented: $showSubscription) {
-      SubscriptionSheet(m: m)
+      ImportSheet(m: m, file: importURL)
     }
     .alert("无法打开编辑器", isPresented: Binding(
       get: { !editorError.isEmpty },
@@ -228,10 +233,11 @@ struct Panel: View {
 
   private func importFile() {
     let dialog = NSOpenPanel()
-    dialog.allowedContentTypes = [.json]
+    dialog.allowedContentTypes = [.json, .yaml]
     dialog.allowsMultipleSelection = false
     if dialog.runModal() == .OK, let url = dialog.url {
-      Task { await m.importProfile(file: url) }
+      importURL = url
+      showSubscription = true
     }
   }
 }
@@ -245,18 +251,15 @@ struct LocalProxyPage: View {
   let go: (PanelPage) -> Void
   let openVisual: () -> Void
 
-  private var profileURL: URL {
-    FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent(".config/local-proxy/profile.json")
-  }
+  private var profileURL: URL { m.profileURL }
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
         PageHeader(title: PanelPage.localProxy.rawValue, subtitle: "管理本机代理、TUN 和 macOS 系统代理") {
           HStack(spacing: 8) {
-            if m.serviceState == .localOnly || (m.serviceState == .cleanup && m.canResumeTun) {
-              Button(m.serviceState == .localOnly ? "启动代理" : "恢复 TUN") {
+            if m.serviceState == .cleanup && m.canResumeTun {
+              Button("恢复 TUN") {
                 Task { await m.act("start") }
               }
               .buttonStyle(QuietActionStyle())
@@ -281,6 +284,15 @@ struct LocalProxyPage: View {
         }
 
         StatusHero(m: m)
+        if m.loaded && m.nodes.isEmpty {
+          VStack(alignment: .leading, spacing: 10) {
+            CardTitle(title: "连接第一个代理节点", subtitle: "当前流量使用本机直连。可以导入配置、添加 HTTPS 订阅或手动填写节点。", icon: "network", tint: Brand.sky)
+            HStack {
+              Button("导入节点或订阅") { go(.config) }.buttonStyle(ProminentActionStyle())
+              Button("手动添加节点", action: openVisual).buttonStyle(QuietActionStyle())
+            }.disabled(m.busy)
+          }.card()
+        }
 
         LazyVGrid(
           columns: [GridItem(.adaptive(minimum: 148), spacing: 12)], spacing: 12
@@ -320,7 +332,7 @@ struct LocalProxyPage: View {
   private var entryCard: some View {
     VStack(alignment: .leading, spacing: 14) {
       CardTitle(
-        title: "当前流量入口", subtitle: "运行中可分别切换，关闭最后一个入口会停止代理",
+        title: "当前流量入口", subtitle: "本地端口独立运行，可按需启用系统代理和 TUN",
         icon: "arrow.left.arrow.right", tint: Brand.sky)
       liveToggle(.tun, value: m.service.tun,
         title: "TUN 虚拟网卡",
@@ -588,8 +600,8 @@ struct StatusHero: View {
 
   private var heroTint: Color {
     switch m.serviceState {
-    case .running: Brand.mint
-    case .unhealthy, .localOnly: Brand.amber
+    case .running, .localOnly: Brand.mint
+    case .unhealthy: Brand.amber
     case .cleanup: Brand.rose
     default: .white.opacity(0.6)
     }
@@ -613,7 +625,7 @@ struct StatusHero: View {
     case .localOnly:
       return "可在「当前流量入口」开启 TUN 或系统代理"
     case .stopped:
-      return "启动时开启本地端口和 TUN，系统代理沿用上次选择"
+      return "启动本地端口，并沿用已保存的网络接管设置"
     case .unhealthy:
       return m.service.tunError.isEmpty ? "内核未返回控制接口，请查看运行日志" : m.service.tunError
     case .cleanup:
@@ -748,17 +760,18 @@ struct ModesPage: View {
               Image(systemName: "square.stack.3d.up.fill")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Brand.violet)
-              Text(group.tag).font(.callout).fontWeight(.medium)
+              Text(m.displayName(group.tag)).font(.callout).fontWeight(.medium)
             }
             HStack(spacing: 5) {
               ForEach(group.outbounds, id: \.self) { tag in
                 Chip(
                   text: m.displayName(tag),
-                  tint: tag == (m.choices[group.tag] ?? group.selected) ? Brand.mint : .secondary)
+                  tint: !group.automatic && tag == (m.choices[group.tag] ?? group.selected) ? Brand.mint : .secondary)
               }
             }
           }
           Spacer(minLength: 12)
+          if group.automatic { Text("自动测速选择").font(.callout).foregroundStyle(.secondary) } else {
           Picker(
             "",
             selection: Binding(
@@ -772,6 +785,7 @@ struct ModesPage: View {
           .labelsHidden()
           .pickerStyle(.menu)
           .frame(maxWidth: 220)
+          }
         }
       }
       if m.mode != .global && !m.rulesUseSelection && m.groups.isEmpty {
@@ -887,10 +901,7 @@ struct ConfigPage: View {
   let importFile: () -> Void
   let showSubscription: () -> Void
 
-  private var profileURL: URL {
-    FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent(".config/local-proxy/profile.json")
-  }
+  private var profileURL: URL { m.profileURL }
 
   private var filteredNodes: [NodeSummary] {
     guard !search.isEmpty else { return m.nodes }
@@ -921,7 +932,7 @@ struct ConfigPage: View {
             Button("导入文件…", action: importFile)
               .buttonStyle(QuietActionStyle())
               .disabled(!m.rawLoaded || m.settingsChanged)
-            Button("HTTPS 订阅", action: showSubscription)
+            Button(m.subscription == nil ? "添加订阅" : "订阅管理", action: showSubscription)
               .buttonStyle(QuietActionStyle())
               .disabled(!m.rawLoaded || m.settingsChanged)
             Button("可视化编辑", action: openVisual)
@@ -992,7 +1003,7 @@ struct ConfigPage: View {
     VStack(alignment: .leading, spacing: 12) {
       HStack {
         CardTitle(
-          title: "代理节点", subtitle: "SOCKS5 上游与本机飞连出口",
+          title: "代理节点", subtitle: "上游协议、地址与认证状态",
           icon: "server.rack", tint: Brand.sky)
         Spacer()
         Button("添加或编辑", action: openVisual)
@@ -1003,7 +1014,7 @@ struct ConfigPage: View {
         EmptyStateView(
           icon: "server.rack", title: search.isEmpty ? "尚未配置节点" : "没有匹配的节点",
           message: search.isEmpty
-            ? "导入配置文件或使用可视化编辑器添加 SOCKS5 节点。"
+            ? "可以导入配置文件、添加订阅或手动填写代理节点。"
             : "尝试更换搜索关键词。",
           actionTitle: search.isEmpty ? "可视化编辑" : nil,
           action: search.isEmpty ? openVisual : nil)
@@ -1034,17 +1045,17 @@ struct ConfigPage: View {
         ForEach(m.groups) { group in
           HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
-              Text(group.tag).font(.callout).fontWeight(.semibold)
+              Text(m.displayName(group.tag)).font(.callout).fontWeight(.semibold)
               HStack(spacing: 5) {
                 ForEach(group.outbounds, id: \.self) { tag in
                   Chip(
                     text: m.displayName(tag),
-                    tint: tag == group.selected ? Brand.mint : .secondary)
+                    tint: !group.automatic && tag == group.selected ? Brand.mint : .secondary)
                 }
               }
             }
             Spacer()
-            StatusPill(text: "当前 \(m.displayName(group.selected))", tint: Brand.sky)
+            StatusPill(text: group.automatic ? "自动测速选择" : "当前 \(m.displayName(group.selected))", tint: Brand.sky)
           }
           .card(padding: 14)
         }
@@ -1128,6 +1139,7 @@ struct NodeCard: View {
         .textSelection(.enabled)
         .lineLimit(1)
       HStack(spacing: 5) {
+        Chip(text: node.kind.uppercased(), tint: .secondary)
         if node.isCorplink { Chip(text: "飞连", tint: Brand.violet) }
         if node.needsAuthentication {
           Chip(
@@ -1194,13 +1206,10 @@ struct CredentialsPage: View {
   @State private var account = ""
   @State private var password = ""
   @State private var message = ""
-  @State private var hasCredential = false
+  @State private var updating = false
 
   private var authNodes: [NodeSummary] { m.authenticatedNodes }
-  private var validAccount: Bool {
-    account != "direct" && account != "selected"
-      && account.range(of: #"\A[A-Za-z0-9_-]{1,64}\z"#, options: .regularExpression) != nil
-  }
+  private var selectedNode: NodeSummary? { authNodes.first { $0.credentialAccount == account } }
 
   var body: some View {
     ScrollView {
@@ -1217,22 +1226,17 @@ struct CredentialsPage: View {
 
         VStack(alignment: .leading, spacing: 14) {
           CardTitle(
-            title: "SOCKS5 认证", subtitle: "服务名 local-proxy.socks",
+            title: "节点凭据", subtitle: "绑定节点协议、服务器和账号，保存在本机登录钥匙串",
             icon: "key.fill", tint: Brand.amber)
           HStack {
-            Text("节点 tag").font(.callout).foregroundStyle(.secondary)
-            TextField("输入已有或待添加节点的 tag", text: $account)
-              .textFieldStyle(.roundedBorder)
-            if !authNodes.isEmpty {
-              Menu("选择已有节点") {
-                ForEach(authNodes) { node in
-                  Button("\(node.name)  (\(node.tag))") { account = node.tag }
-                }
+            Picker("节点", selection: $account) {
+              Text("选择节点").tag("")
+              ForEach(authNodes) { node in
+                Text("\(node.name) · \(node.endpoint)").tag(node.credentialAccount ?? "")
               }
-              .fixedSize()
             }
           }
-          if let node = authNodes.first(where: { $0.tag == account }) {
+          if let node = selectedNode {
             KeyValueRow(
               title: "用户名", value: node.username, icon: "person",
               tint: Brand.sky, mono: true)
@@ -1243,29 +1247,18 @@ struct CredentialsPage: View {
             }
           }
           HStack(spacing: 8) {
-            SecureField("新的 SOCKS5 密码", text: $password)
+            SecureField("节点密码或 VLESS UUID", text: $password)
               .textFieldStyle(.roundedBorder)
             Button("保存到钥匙串") {
-              if let error = m.savePassword(account: account, password: password) {
-                message = error
-              } else {
-                password = ""
-                hasCredential = true
-                message = "密码已保存"
-              }
+              update(value: password)
             }
             .buttonStyle(ProminentActionStyle())
-            .disabled(!validAccount || password.isEmpty)
+            .disabled(selectedNode == nil || password.isEmpty || updating)
             Button("删除") {
-              if let error = m.deletePassword(account: account) {
-                message = error
-              } else {
-                hasCredential = false
-                message = "已删除已保存的密码"
-              }
+              update(value: nil)
             }
             .buttonStyle(QuietActionStyle())
-            .disabled(!hasCredential)
+            .disabled(updating || !m.storedCredentials.contains(selectedNode?.tag ?? ""))
           }
           if !message.isEmpty {
             Text(message).font(.caption).foregroundStyle(.secondary)
@@ -1302,7 +1295,7 @@ struct CredentialsPage: View {
         .card()
 
         Label(
-          "打开「钥匙串访问」，搜索 local-proxy.socks，可查看或移除本机保存的凭据。配置文件中显式写入的 password 不会出现在这里。",
+          "在「钥匙串访问」中搜索 io.localproxy.node 可管理已保存的凭据。",
           systemImage: "lock.shield"
         )
         .font(.caption)
@@ -1312,15 +1305,29 @@ struct CredentialsPage: View {
       .padding(24)
     }
     .onAppear {
-      if account.isEmpty { account = authNodes.first?.tag ?? "" }
+      if account.isEmpty { account = authNodes.first?.credentialAccount ?? "" }
     }
     .onChange(of: m.nodes) { _, _ in
-      if account.isEmpty { account = authNodes.first?.tag ?? "" }
+      if selectedNode == nil { account = ""; password = "" }
     }
-    .onChange(of: account) { _, tag in
+    .onChange(of: account) { _, _ in
       password = ""
       message = ""
-      hasCredential = validAccount && m.hasKeychainPassword(tag)
+    }
+  }
+
+  private func update(value: String?) {
+    guard let node = selectedNode else { return }
+    updating = true
+    Task {
+      defer { updating = false }
+      do {
+        try await m.updatePassword(node: node, value: value)
+        if selectedNode == node {
+          password = ""
+          message = value == nil ? "已删除已保存的密码" : "已保存密码，应用配置后生效"
+        }
+      } catch { message = error.localizedDescription }
     }
   }
 }
@@ -1535,7 +1542,7 @@ struct SettingsPage: View {
   @State private var confirmUninstall = false
 
   private let home = FileManager.default.homeDirectoryForCurrentUser
-  private var profileURL: URL { home.appendingPathComponent(".config/local-proxy/profile.json") }
+  private var profileURL: URL { m.profileURL }
   private var supportURL: URL {
     home.appendingPathComponent("Library/Application Support/local-proxy")
   }
@@ -1660,56 +1667,6 @@ struct SettingsPage: View {
   }
 }
 
-// MARK: - 订阅
-
-struct SubscriptionSheet: View {
-  @ObservedObject var m: Model
-  @Environment(\.dismiss) private var dismiss
-  @State private var url = ""
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      HStack(spacing: 10) {
-        Image(systemName: "link.badge.plus")
-          .font(.system(size: 18, weight: .semibold))
-          .foregroundStyle(Brand.sky)
-        VStack(alignment: .leading, spacing: 2) {
-          Text("导入 HTTPS 订阅").font(.title3.bold())
-          Text("下载 JSON 配置，校验通过后保存并应用").font(.caption).foregroundStyle(.secondary)
-        }
-      }
-      TextField("https://example.com/profile.json", text: $url)
-        .textFieldStyle(.roundedBorder)
-        .onSubmit { importSubscription() }
-      Text("订阅地址只通过标准输入传给本机控制程序，不写入日志。下载限制为 1 MiB、仅 HTTPS。")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-      if !m.error.isEmpty {
-        Text(m.error).font(.callout).foregroundStyle(Brand.rose).textSelection(.enabled)
-      }
-      HStack {
-        Spacer()
-        Button("取消") { dismiss() }
-          .keyboardShortcut(.cancelAction)
-        Button(m.busy ? "正在导入…" : "导入并应用") { importSubscription() }
-          .buttonStyle(ProminentActionStyle())
-          .disabled(url.isEmpty || m.busy)
-          .keyboardShortcut(.defaultAction)
-      }
-    }
-    .padding(24)
-    .frame(width: 520)
-    .disabled(m.busy)
-  }
-
-  private func importSubscription() {
-    guard !url.isEmpty else { return }
-    Task {
-      await m.importProfile(subscription: url)
-      if m.error.isEmpty { dismiss() }
-    }
-  }
-}
 
 func abbreviate(_ path: String) -> String {
   path.replacingOccurrences(of: NSHomeDirectory(), with: "~")

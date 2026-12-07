@@ -1,5 +1,9 @@
 #!/bin/bash
 # App 和 Make 必须使用同一个控制程序及其随包内核，才能共用已授权的后台和钥匙串身份。
+supports_saved_start() {
+    [[ $1 =~ ^wayloom[[:space:]]+([0-9]+)\.([0-9]+)\.[0-9]+$ ]] &&
+        (( BASH_REMATCH[1] > 1 || (BASH_REMATCH[1] == 1 && BASH_REMATCH[2] >= 1) ))
+}
 select_proxy_cli() {
     local purpose=$1 app bundled bin new_cli
     cli=

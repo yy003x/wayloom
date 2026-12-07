@@ -1,8 +1,8 @@
 # Wayloom · 织路
 
-面向 macOS 的个人网络统一入口：把**公司飞连、个人代理、直连和系统全局流量**收拢到一套规则里，用一个本地端口和一块虚拟网卡完成分流。
+Wayloom 是 macOS 菜单栏代理客户端。使用自己的节点或订阅，可以让指定应用连接本地端口，也可以开启系统代理或 TUN。需要访问公司网络时，可以额外启用飞连内网。
 
-工作环境里常见的网络组合是：公司内网只能走飞连，公网服务需要个人 SOCKS5，国内站点应该直连，部分应用还要全局接管。Wayloom 参考 Clash Verge 一类的菜单栏代理工具，把这些入口统一到本机 `sing-box` 内核和规则配置中，同时提供飞连容器、TUN 后台、状态诊断和可视化配置界面。
+App 内置 sing-box、Colima、Lima、Docker CLI、Compose 和飞连镜像。首次使用本地代理无需额外安装软件或授权管理员权限。
 
 > **v1.0.0 系统要求：Apple Silicon（M 系列芯片），macOS 27.0 或更高版本。** [下载 Wayloom v1.0.0](https://github.com/yy003x/wayloom/releases/tag/v1.0.0)
 
@@ -14,7 +14,7 @@
 | 飞连只能整机开启，影响个人网络 | 飞连作为独立 SOCKS5 出口 `127.0.0.1:1080`，只接管命中的公司流量 |
 | 切换 TUN / 系统代理后残留路由或 DNS | 停止时记录并释放本次接管，失败可重试清理 |
 | 配置分散在脚本、App 和终端里 | App、Make 和 CLI 共用 `~/.config/local-proxy/profile.json` |
-| 代理配置改错后整机断网 | 应用前校验配置，开启 TUN 时探测公司、国外、国内和公网目标 |
+| 代理配置有误 | 导入前预览，应用前由内核校验，替换 TUN 失败时恢复原配置 |
 
 ## 功能
 
@@ -24,8 +24,8 @@
 - **三种模式**：`rule` 按规则分流，`global` 使用全局出口，`direct` 直接连接目标。
 - **飞连出口**：在 Colima 中运行飞连客户端，提供本机 SOCKS5 1080；首次在浏览器完成飞书授权。
 - **智能 DNS** 让本机直连使用当前网络的 DNS，代理节点域名使用配置的 UDP 或 HTTPS 上游。TUN 会接管 53 端口。
-- **启动探测**：开启 TUN 或替换运行配置前，按顺序检查公司内网、国外、国内和公网目标。
-- **流量入口**：启动代理时一起开启本地端口和 TUN。运行中可切换 TUN 和系统代理，关闭最后一个入口会停止服务。
+- **启动验收**检查内核和 TUN 路由。可以另外指定必须可达的网站。
+- **流量入口**首次启动只开启本地端口，之后沿用已保存的 TUN 和系统代理选择。关闭这两个开关后，本地端口仍可使用。
 - **菜单栏 App** 提供本地代理、飞连内网、代理配置和网络诊断，点击菜单栏图标可直接打开控制面板。
 - **凭据保护**：节点密码可存入登录钥匙串；配置和控制令牌只允许当前账户读取。
 - **自动更新**：App 每 24 小时检查 GitHub 正式 Release，也可手动检查。
@@ -71,7 +71,7 @@ flowchart LR
 ```sh
 make deps                         # 检查并安装依赖
 make sing-box check               # 校验当前配置
-make sing-box start               # 从停止状态启动，默认开启 TUN
+make sing-box start               # 开启本地端口，沿用已保存的流量入口
 make status                       # 查看服务、飞连、守护和端口状态
 ```
 
@@ -96,7 +96,11 @@ make corplink stop-all            # 停止飞连，并在无其他容器时关�
 
 从 [GitHub 正式发布页](https://github.com/yy003x/wayloom/releases/latest) 下载 `wayloom-arm64.dmg`，打开后将 `Wayloom.app` 拖到「应用程序」。安装包已包含 sing-box；飞连首次使用时需填写自己的企业识别码并完成登录。v1.0.0 使用固定本地证书签名，未经 Apple 公证，其他 Mac 首次打开可能需要在「隐私与安全性」中批准。
 
-旧版 Local Proxy 用户可先退出旧 App，再打开 Wayloom。两者沿用同一 Bundle ID、钥匙串服务、配置目录和 TUN 后台；Wayloom 设置提示后台需更新时，批准安装一次即可。
+1. 打开「节点规则」，选择「导入文件」「添加订阅」或「可视化编辑」。公网节点和凭据由你的代理服务提供方提供。
+2. 预览节点、组和规则，选择订阅自带分流、局域网直连或大陆直连模板，再确认应用。
+3. 在「本地代理」点击启动。应用可直接使用 `127.0.0.1:2080`。需要其他应用跟随时，再选择系统代理或授权安装 TUN 后台。飞连只在需要公司内网时配置。
+
+升级沿用已有节点、规则、端口和流量入口，并将旧节点凭据迁入按端点区分的钥匙串项目。使用 TUN 时，可在「本地代理」按提示更新专用后台。
 
 从源码构建：
 
@@ -131,7 +135,7 @@ make build app                    # 只生成 App
 
 | 入口 | 开启方式 | 说明 |
 | --- | --- | --- |
-| TUN | 启动代理时开启，运行中在「本地代理」切换 | 由 TUN 后台接管 TCP / UDP |
+| TUN | 首次默认关闭，之后沿用已保存的选择 | 由 TUN 后台接管 TCP / UDP |
 | macOS 系统代理 | 运行中在「本地代理」切换，下次启动沿用上次选择 | 让遵循系统代理设置的应用使用本地端口 |
 | mixed 端口 | 随服务启停 | 默认 `127.0.0.1:2080`，供应用显式连接 |
 
@@ -141,13 +145,13 @@ TUN 运行时，已授权后台会把 Wayloom 开启的系统代理迁移到当�
 
 ## 配置
 
-App、Make 和 CLI 共用 `~/.config/local-proxy/profile.json`。首次使用时自动创建默认直连配置。
+App、Make 和 CLI 共用一份私有配置，默认是 `~/.config/local-proxy/profile.json`。「节点规则」显示实际文件位置。源码用户也可把当前配置复制到项目忽略的 `config/sing-box/profile.json`，设为 `0600`，再调用随包的控制程序 `use-profile-file /绝对路径/profile.json`。之后各入口都直接读写该文件。
 
 最小示例：
 
 ```json
 {
-  "tun": true,
+  "tun": false,
   "system_proxy": false,
   "mixed_port": 2080,
   "api_port": 2081,
@@ -165,14 +169,15 @@ App、Make 和 CLI 共用 `~/.config/local-proxy/profile.json`。首次使用时
 | 字段 | 说明 |
 | --- | --- |
 | `mode` | `rule`、`global` 或 `direct`；省略时默认 `rule` |
-| `tun` | 应用配置时的 TUN 开关。控制面板和命令行从停止状态启动时都会开启 TUN |
+| `tun` | TUN 开关，启动时沿用已保存的选择 |
 | `system_proxy` | 是否设置 macOS 系统代理 |
 | `mixed_port` | HTTP / SOCKS5 混合入口，默认 `2080` |
 | `api_port` | Clash API 控制端口，默认 `2081`，不能与 mixed 相同 |
 | `dns` | 代理上游 DNS，可选，`{"type":"udp"\|"https","server":"1.1.1.1"}` |
 | `dns_server` | 旧写法，等价于 UDP 上游 |
-| `tun_checks` | 启动探测目标：`company_url`、`overseas_url`、`domestic_url`、`public_url` |
-| `nodes` | SOCKS5 节点列表 |
+| `tun_checks` | 手动诊断目标和必测项目 `required`，默认只验证内核和路由 |
+| `nodes` | SOCKS5、HTTP(S)、Shadowsocks、Trojan 或 VLESS 上游节点 |
+| `local_rules` | 优先匹配的个人规则，刷新订阅时保留 |
 | `groups` | 命名出口组，可在组内切换节点 |
 | `rules` | 分流规则，按顺序匹配 |
 | `selected` | 全局模式或 `selected` 规则的出口 |
@@ -209,7 +214,7 @@ App、Make 和 CLI 共用 `~/.config/local-proxy/profile.json`。首次使用时
 }
 ```
 
-组成员只能引用 `direct` 或节点；组内当前出口由 `selected` 指定。规则可以引用组名，在 App「代理模式」中切换。
+组成员可引用直连、节点和其他组。手动选择组使用 `selected` 指定出口，自动测速组由内核按照 URL 响应时间选择。组间引用会检查循环。
 
 ### 分流规则
 
@@ -229,7 +234,7 @@ App、Make 和 CLI 共用 `~/.config/local-proxy/profile.json`。首次使用时
 - 匹配条件：`domain`、`domain_suffix`、`ip_cidr`、`rule_set`，可叠加 `network`（`tcp` / `udp`）。
 - 转发使用 `outbound`，可填节点、`selected` 或 `direct`。
 - 拒绝使用 `"action": "reject"`。
-- `rule_set` 引用 SagerNet 的 `geosite-*` / `geoip-*`，首次启动按需下载并缓存。
+- 大陆直连模板附带 V2Fly 域名和 ipverse 的 CN 注册网段，首次启动可离线使用，数据随应用更新。其他 `geosite-*` / `geoip-*` 引用按需从 SagerNet 下载并缓存。[数据来源与许可](config/sing-box/rules/NOTICE.txt)
 - 完整示例见 [`config/sing-box/profile.routing.example.json`](config/sing-box/profile.routing.example.json)。
 
 ### DNS 与探测
@@ -244,7 +249,7 @@ TUN 后台按实际出口选择地址族。「本地代理」显示「仅 IPv4�
 
 在规则模式中，如果默认出口最终选中 SOCKS5，mixed 收到的域名会保留给出口解析，包括仅在公司内网可解析的名称。此时 CIDR 和 GeoIP 规则匹配已有目标 IP；需要按名称分流的连接可以使用域名规则。
 
-开启 TUN 或替换运行配置时，规则模式会依次访问 `tun_checks` 中的公司、国外、国内和公网目标。前三项可省略，全局和直连模式只检查 `public_url`。每个目标必须在 15 秒内返回 HTTP 2xx / 3xx，且连接经过本项目 TUN，全部通过才接受新配置。
+开启或替换 TUN 时，后台检查内核、控制端口和公网路由是否指向本次创建的接口。网站默认用于手动诊断。可视化编辑器中勾选的项目写入 `tun_checks.required`，在当前模式适用时，需要在 15 秒内经本次 TUN 返回 HTTP 2xx 或 3xx。
 
 开机时先加载上次验收通过的配置。换网后如果新地址族探测失败，后台恢复原配置。只要物理网络和候选配置相同，后续轮询会继续使用已恢复的 TUN。需要手动重试时可运行 `make sing-box tun-on`。
 
@@ -260,7 +265,7 @@ TUN 后台按实际出口选择地址族。「本地代理」显示「仅 IPv4�
 | 代理服务 | 飞连内网 | Colima / 容器 / 授权三步状态、启动与停止、飞书授权入口 |
 | 代理配置 | 代理模式 | 规则分流、全局代理、直连和对应出口选择，支持应用与撤销 |
 | 代理配置 | 节点规则 | 查看、搜索或编辑节点、出口组和分流规则，支持可视化和完整 JSON 编辑 |
-| 代理配置 | 节点密码 | 为带用户名的节点保存或删除钥匙串密码，查看密码状态 |
+| 代理配置 | 节点密码 | 管理密码或 VLESS UUID 的钥匙串凭据 |
 | 网络诊断 | 活动连接 | 实时连接表，支持搜索和自动刷新 |
 | 网络诊断 | 出口测速 | 单独或批量测试各出口的统一延迟、下载和上传速率，最多 4 项并发 |
 | 网络诊断 | 运行日志 | 最近 32 KB 内核输出，支持自动刷新、复制 |
@@ -268,7 +273,11 @@ TUN 后台按实际出口选择地址族。「本地代理」显示「仅 IPv4�
 
 「停止代理」和 `make sing-box stop` 会等待本项目的 TUN 路由和系统代理释放。若显示「停止未完成」，可点击「重试清理」或再次运行停止命令。
 
-「节点规则」支持导入本地 JSON 文件和 HTTPS 订阅。导入使用同一套校验和切换流程；服务停止时只保存配置。可视化编辑器覆盖基础设置、DNS、探测目标、节点、出口组和规则，保存后仍由内核执行完整校验。
+「节点规则」支持本地文件和 HTTPS 订阅，可以读取 Wayloom JSON 或 Clash/Mihomo YAML。支持显式节点、`select` 和 `url-test` 组、域名与关键词、CIDR、GeoSite/GeoIP、常用网络组合条件和 MATCH。预览会列出不兼容的节点、组和规则。暂不支持 provider 引用、脚本、fallback / load-balance 策略组。
+
+导入保留本机端口、DNS、探测和流量入口。刷新订阅还会保留个人规则、本地额外添加的节点、组和仍可用的出口选择。订阅管理支持手动刷新，以及应用运行期间每日更新。服务停止时只保存配置。
+
+订阅中的规则随来源更新。早期版本混存了订阅和个人规则，首次更新这类配置时，预览会让你勾选要保留的个人规则。只有更新时间变化时，现有代理连接会继续使用同一内核。从另一台 Mac 导入配置时，可以在预览中按服务器、端口和用户名补录密码或 UUID。
 
 「本地代理 → 服务健康 → Ping 测试」会并发访问已配置的公司、国外、国内和公网 HTTP(S) 网址。TUN 开启时通过 TUN 测试，关闭时使用运行中的本地代理。每个网址的登录跳转使用独立的临时 Cookie，耗时计到收到最终响应头。每项显示最终 HTTP 状态、耗时和从内核连接表核实的实际出口。最终响应为 2xx 且出口已核实才计为通过，规则模式下配置了飞连时还会检查公司网址是否经过飞连。
 
@@ -330,9 +339,9 @@ App 侧栏「飞连内网」提供相同的启动、停止和授权入口。没�
 
 | 命令 | 说明 |
 | --- | --- |
-| `make sing-box start` | 开启本地端口和 TUN，沿用系统代理偏好。已有流量入口运行时保留当前模式 |
+| `make sing-box start` | 启动本地端口，沿用 TUN 和系统代理设置 |
 | `make sing-box stop` | 停止宿主机分流，释放 TUN 路由和系统代理 |
-| `make sing-box apply [FILE=路径\|URL=HTTPS地址]` | 应用当前配置，或导入文件 / 订阅 JSON |
+| `make sing-box apply [FILE=路径\|URL=HTTPS地址]` | 应用原生配置或导入节点规则 |
 | `make sing-box check` | 校验当前配置 |
 | `make sing-box tun-check` | 检查 TUN 配置及公网路由冲突，不更改网络 |
 | `make sing-box tun-on` / `tun-off` | 开启 / 关闭 TUN；服务停止时只保存设置 |
@@ -342,7 +351,7 @@ App 侧栏「飞连内网」提供相同的启动、停止和授权入口。没�
 | `make sing-box latency-test NODE=direct` | 通过指定出口测量统一延迟，可用 `URL=HTTP(S)地址` 指定目标 |
 | `make sing-box speed-test NODE=direct` | 指定节点标签测速并输出 JSON，可用 `URL=HTTPS配置地址` 指定测速服务 |
 | `make sing-box logs` | 查看服务日志 |
-| `make sing-box password NODE=名称` | 将 SOCKS5 密码保存到钥匙串 |
+| `make sing-box password NODE=名称` | 将节点密码或 VLESS UUID 保存到钥匙串 |
 | `make sing-box trace URL=https://目标/` | 查询本次连接的实际出口 |
 | `make sing-box install-helper` | 安装或升级 TUN 后台 |
 | `make sing-box uninstall-helper` | 关闭 TUN 后卸载后台 |
@@ -371,7 +380,7 @@ App 侧栏「飞连内网」提供相同的启动、停止和授权入口。没�
 | 状态 | 含义 | 处理 |
 | --- | --- | --- |
 | `running` | 服务已就绪 | 正常使用 |
-| `local_only` | 本地端口仍在监听，两个自动接管入口均已关闭 | 在「本地代理」开启一个入口，或点击「停止」 |
+| `local_only` | 本地 HTTP / SOCKS5 正常监听，系统代理和 TUN 均关闭 | 应用可以直接连接本地端口 |
 | `stopped` | 服务未运行 | 启动代理 |
 | `unhealthy` | 进程存在但控制接口未就绪 | 查看日志，停止后重试 |
 | `cleanup_required` | 本次停止仍有路由 / 系统代理未释放 | 点击「重试清理」或再次停止 |
@@ -399,8 +408,8 @@ make corplink logs
 
 - 配置目录权限为 `0700`；运行配置包含认证信息，仅当前账户可读。
 - 控制令牌保存在本机，Clash API 只绑定回环地址，并通过受管进程身份核对控制连接。
-- 节点密码优先保存在登录钥匙串，服务名为 `local-proxy.socks`。
-- HTTPS 订阅只允许 `https://`，通过标准输入传给本机控制程序，限制 1 MiB，不写入日志。
+- 节点密码和 VLESS UUID 保存在登录钥匙串 `io.localproxy.node`。节点协议、服务器、端口和账号共同确定凭据的适用范围。应用快照只记录凭据引用。
+- 订阅地址经标准输入传递并保存在本机钥匙串。下载和重定向都要求 HTTPS，文件大小上限为 4 MiB。
 - 飞连容器使用 TUN 和 `NET_ADMIN`，SOCKS5 与授权端口只接受容器发布端口所在网卡进入的连接。
 - App 更新只读取 GitHub 正式 Release；下载由浏览器完成。
 

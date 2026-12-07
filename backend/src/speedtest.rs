@@ -25,6 +25,7 @@ impl Controller {
         p.mode = RoutingMode::Rule;
         p.groups.clear();
         p.rules.clear();
+        p.local_rules.clear();
         p.selected = None;
         p.fallback = tag.to_owned();
         let mut cfg = self.snapshot(p)?.render()?;
@@ -172,6 +173,7 @@ mod tests {
         p["groups"] =
             json!([{"tag":"group","outbounds":["elsewhere","office"],"selected":"elsewhere"}]);
         p["selected"] = json!("group");
+        p["local_rules"] = json!([{"domain":["office.example"],"outbound":"group"}]);
         p["final"] = json!("group");
         fs::write(&controller.profile_path, serde_json::to_vec(&p)?)?;
         fs::write(controller.path("token"), "a".repeat(32))?;

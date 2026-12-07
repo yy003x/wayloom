@@ -3,6 +3,9 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 source "$root/scripts/dev-env.sh"
+source "$root/scripts/sing-box-cli.sh"
+if supports_saved_start 'wayloom 1.0.0'; then exit 1; fi
+supports_saved_start 'wayloom 1.1.0'
 # shellcheck source=scripts/sing-box-job.sh
 source "$root/scripts/sing-box-job.sh"
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"

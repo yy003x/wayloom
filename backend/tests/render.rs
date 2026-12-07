@@ -110,6 +110,28 @@ fn remote_default_receives_unresolved_names_and_keeps_ip_rules() {
 }
 
 #[test]
+fn group_depth_is_independent_of_definition_order() {
+    for depth in [32, 33] {
+        let mut groups: Vec<_> = (0..depth)
+            .map(|i| {
+                let target = if i + 1 == depth {
+                    "direct".to_owned()
+                } else {
+                    format!("g{}", i + 1)
+                };
+                json!({"tag":format!("g{i}"),"outbounds":[target],"selected":target})
+            })
+            .collect();
+        for _ in 0..2 {
+            let mut p = example().profile;
+            p.groups = serde_json::from_value(json!(groups)).unwrap();
+            assert_eq!(p.validate().is_ok(), depth == 32);
+            groups.reverse();
+        }
+    }
+}
+
+#[test]
 fn tun_dns_follows_the_selected_exit_and_preserves_fake_ip_precedence() {
     let mut s = example();
     let mut doc = serde_json::to_value(&s.profile).unwrap();

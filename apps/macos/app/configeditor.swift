@@ -13,6 +13,8 @@ struct ProfileDraft: Identifiable, Codable {
   var nodes: [NodeDraft] = []
   var groups: [GroupDraft] = []
   var rules: [RuleDraft] = []
+  var localRules: [RuleDraft] = []
+  var subscription: SubscriptionInfo?
   var selected: String? = nil
   var finalOutbound = "direct"
 
@@ -24,6 +26,8 @@ struct ProfileDraft: Identifiable, Codable {
     case dns
     case tunChecks = "tun_checks"
     case nodes, groups, rules, selected
+    case localRules = "local_rules"
+    case subscription
     case finalOutbound = "final"
   }
 
@@ -63,6 +67,8 @@ struct ProfileDraft: Identifiable, Codable {
     nodes = try container.decodeIfPresent([NodeDraft].self, forKey: .nodes) ?? []
     groups = try container.decodeIfPresent([GroupDraft].self, forKey: .groups) ?? []
     rules = try container.decodeIfPresent([RuleDraft].self, forKey: .rules) ?? []
+    localRules = try container.decodeIfPresent([RuleDraft].self, forKey: .localRules) ?? []
+    subscription = try container.decodeIfPresent(SubscriptionInfo.self, forKey: .subscription)
     selected = try container.decodeIfPresent(String.self, forKey: .selected)
     finalOutbound = try container.decodeIfPresent(String.self, forKey: .finalOutbound) ?? "direct"
   }
@@ -97,12 +103,14 @@ struct DNSDraft: Codable {
 }
 
 struct TunChecksDraft: Codable {
+  var required: [String] = []
   var companyURL: String? = nil
   var overseasURL: String? = nil
   var domesticURL: String? = nil
   var publicURL = "https://www.apple.com/library/test/success.html"
 
   enum CodingKeys: String, CodingKey {
+    case required
     case companyURL = "company_url"
     case overseasURL = "overseas_url"
     case domesticURL = "domestic_url"
@@ -113,6 +121,7 @@ struct TunChecksDraft: Codable {
 
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
+    required = try container.decodeIfPresent([String].self, forKey: .required) ?? []
     companyURL = try container.decodeIfPresent(String.self, forKey: .companyURL)
     overseasURL = try container.decodeIfPresent(String.self, forKey: .overseasURL)
     domesticURL = try container.decodeIfPresent(String.self, forKey: .domesticURL)
@@ -129,10 +138,15 @@ struct NodeDraft: Identifiable, Codable {
   var server = ""
   var port = 1080
   var username = ""
+  var kind = "socks5"
+  var options: NodeOptions?
+  var credential: String?
   var password: String? = nil
 
   enum CodingKeys: String, CodingKey {
     case tag, label, server, port, username, password
+    case kind = "protocol"
+    case options, credential
   }
 
   init() {}
@@ -144,6 +158,9 @@ struct NodeDraft: Identifiable, Codable {
     server = try container.decodeIfPresent(String.self, forKey: .server) ?? ""
     port = try container.decodeIfPresent(Int.self, forKey: .port) ?? 1080
     username = try container.decodeIfPresent(String.self, forKey: .username) ?? ""
+    kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "socks5"
+    options = try container.decodeIfPresent(NodeOptions.self, forKey: .options)
+    credential = try container.decodeIfPresent(String.self, forKey: .credential)
     password = try container.decodeIfPresent(String.self, forKey: .password)
   }
 }
@@ -151,11 +168,14 @@ struct NodeDraft: Identifiable, Codable {
 struct GroupDraft: Identifiable, Codable {
   var id = UUID()
   var tag = ""
+  var label = ""
   var outbounds: [String] = ["direct"]
   var selected = "direct"
+  var urlTest: URLTestOptions?
 
   enum CodingKeys: String, CodingKey {
-    case tag, outbounds, selected
+    case tag, label, outbounds, selected
+    case urlTest = "url_test"
   }
 
   init() {}
@@ -163,8 +183,10 @@ struct GroupDraft: Identifiable, Codable {
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     tag = try container.decodeIfPresent(String.self, forKey: .tag) ?? ""
+    label = try container.decodeIfPresent(String.self, forKey: .label) ?? ""
     outbounds = try container.decodeIfPresent([String].self, forKey: .outbounds) ?? ["direct"]
     selected = try container.decodeIfPresent(String.self, forKey: .selected) ?? outbounds.first ?? "direct"
+    urlTest = try container.decodeIfPresent(URLTestOptions.self, forKey: .urlTest)
   }
 }
 
@@ -173,9 +195,11 @@ struct RuleDraft: Identifiable, Codable {
   var label = ""
   var domains: [String] = []
   var suffixes: [String] = []
+  var keywords: [String] = []
   var cidrs: [String] = []
   var ruleSets: [String] = []
   var network: String? = nil
+  var noResolve: Bool?
   var action = "route" {
     didSet {
       if action == "reject" { outbound = "" }
@@ -188,9 +212,11 @@ struct RuleDraft: Identifiable, Codable {
     case label
     case domains = "domain"
     case suffixes = "domain_suffix"
+    case keywords = "domain_keyword"
     case cidrs = "ip_cidr"
     case ruleSets = "rule_set"
     case network, action, outbound
+    case noResolve = "no_resolve"
   }
 
   init() {}
@@ -200,9 +226,11 @@ struct RuleDraft: Identifiable, Codable {
     label = try container.decodeIfPresent(String.self, forKey: .label) ?? ""
     domains = try container.decodeIfPresent([String].self, forKey: .domains) ?? []
     suffixes = try container.decodeIfPresent([String].self, forKey: .suffixes) ?? []
+    keywords = try container.decodeIfPresent([String].self, forKey: .keywords) ?? []
     cidrs = try container.decodeIfPresent([String].self, forKey: .cidrs) ?? []
     ruleSets = try container.decodeIfPresent([String].self, forKey: .ruleSets) ?? []
     network = try container.decodeIfPresent(String.self, forKey: .network)
+    noResolve = try container.decodeIfPresent(Bool.self, forKey: .noResolve)
     action = try container.decodeIfPresent(String.self, forKey: .action) ?? "route"
     outbound = try container.decodeIfPresent(String.self, forKey: .outbound) ?? ""
   }
@@ -233,10 +261,14 @@ struct ConfigEditorSheet: View {
   @State private var tab: EditorTab = .basic
   @State private var saving = false
   @State private var localError = ""
+  @State private var policy: String
+  @State private var personalRules: Bool
 
   init(m: Model, draft: ProfileDraft) {
     self.m = m
     _draft = State(initialValue: draft)
+    _policy = State(initialValue: "original")
+    _personalRules = State(initialValue: draft.subscription != nil || !draft.localRules.isEmpty)
   }
 
   var body: some View {
@@ -315,11 +347,27 @@ struct ConfigEditorSheet: View {
       .background(.regularMaterial)
     }
     .frame(minWidth: 780, idealWidth: 840, minHeight: 580, idealHeight: 680)
+    .disabled(saving)
+    .task {
+      if draft.subscription == nil && draft.nodes.isEmpty && draft.rules.isEmpty && draft.base != "" {
+        await applyTemplate("basic")
+      }
+    }
+    .onChange(of: draft.nodeTags) { old, new in
+      guard policy != "original", draft.finalOutbound == "selected",
+            draft.selected == nil || draft.selected == old.first else { return }
+      draft.selected = new.first(where: { !$0.isEmpty })
+    }
   }
 
   private var basicTab: some View {
     VStack(alignment: .leading, spacing: 16) {
       editorCard("路由与端口", icon: "arrow.triangle.branch", tint: Brand.violet) {
+        if draft.subscription == nil {
+          RuleTemplatePicker(value: Binding(get: { policy }, set: { value in
+            Task { await applyTemplate(value) }
+          }), original: "使用草稿规则")
+        }
         editorField("代理模式", hint: "rule 按规则分流，global 使用全局出口") {
           Picker("", selection: $draft.mode) {
             ForEach(RoutingMode.allCases) { option in
@@ -394,7 +442,7 @@ struct ConfigEditorSheet: View {
       }
 
       editorCard("TUN 探测目标", icon: "checkmark.seal", tint: Brand.mint) {
-        Text("开启 TUN 或替换运行配置时，按顺序访问下列目标；全部通过才接受新配置。")
+        Text("这些网址用于网站诊断。勾选必测后，启动或更新 TUN 时也会校验该网站。")
           .font(.caption)
           .foregroundStyle(.secondary)
         editorField("公司内网", hint: "可留空") {
@@ -409,9 +457,20 @@ struct ConfigEditorSheet: View {
           TextField("https://www.baidu.com/", text: checkBinding(\.domesticURL))
             .textFieldStyle(.roundedBorder)
         }
-        editorField("其他（必填）", hint: "所有模式都会检查") {
+        editorField("公网探测", hint: "各模式通用") {
           TextField("https://www.apple.com/library/test/success.html", text: $draft.tunChecks.publicURL)
             .textFieldStyle(.roundedBorder)
+        }
+        HStack {
+          Text("启动必测").font(.caption)
+          ForEach(["company", "overseas", "domestic", "public"], id: \.self) { key in
+            Toggle(["company":"公司", "overseas":"国外", "domestic":"国内", "public":"公网"][key]!, isOn: Binding(
+              get: { draft.tunChecks.required.contains(key) },
+              set: { enabled in
+                draft.tunChecks.required.removeAll { $0 == key }
+                if enabled { draft.tunChecks.required.append(key) }
+              })).toggleStyle(.checkbox)
+          }
         }
       }
     }
@@ -420,7 +479,7 @@ struct ConfigEditorSheet: View {
   private var nodesTab: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack {
-        Text("SOCKS5 上游节点。带 username 的节点使用钥匙串密码。")
+        Text("根据服务提供方的信息填写协议和端点。密码和 UUID 保存在本机钥匙串。")
           .font(.callout)
           .foregroundStyle(.secondary)
         Spacer()
@@ -434,7 +493,7 @@ struct ConfigEditorSheet: View {
       if draft.nodes.isEmpty {
         EmptyStateView(
           icon: "server.rack", title: "没有节点",
-          message: "添加本机飞连节点或公网 SOCKS5 节点后，规则才能把流量转发到上游。")
+          message: "添加服务提供方的节点，或在「节点规则」导入订阅。")
           .card()
       } else {
         ForEach($draft.nodes) { $node in
@@ -467,7 +526,7 @@ struct ConfigEditorSheet: View {
           .card()
       } else {
         ForEach($draft.groups) { $group in
-          GroupEditor(group: $group, choices: draft.groupChoices) {
+          GroupEditor(group: $group, choices: draft.groupChoices + draft.groups.map(\.tag).filter { $0 != group.tag }) {
             draft.groups.removeAll { $0.id == group.id }
           }
         }
@@ -476,35 +535,43 @@ struct ConfigEditorSheet: View {
   }
 
   private var rulesTab: some View {
-    VStack(alignment: .leading, spacing: 14) {
+    let rules = personalRules ? $draft.localRules : $draft.rules
+    let editable = personalRules || draft.subscription == nil
+    return VStack(alignment: .leading, spacing: 14) {
+      Picker("规则来源", selection: $personalRules) {
+        Text("个人规则（优先匹配）").tag(true)
+        Text(draft.subscription == nil ? "基础规则" : "订阅规则（随订阅更新）").tag(false)
+      }.pickerStyle(.segmented)
       HStack {
         Text("规则按从上到下的顺序匹配；命中后按动作转发或拒绝。")
           .font(.callout)
           .foregroundStyle(.secondary)
         Spacer()
         Button {
-          draft.rules.append(RuleDraft())
+          rules.wrappedValue.append(RuleDraft())
         } label: {
           Label("添加规则", systemImage: "plus")
         }
         .buttonStyle(QuietActionStyle())
+        .disabled(!editable)
       }
-      if draft.rules.isEmpty {
+      if rules.wrappedValue.isEmpty {
         EmptyStateView(
           icon: "list.bullet.rectangle", title: "没有分流规则",
           message: "规则模式下，未命中的流量会使用默认出口。")
           .card()
       } else {
-        ForEach(Array(draft.rules.indices), id: \.self) { index in
+        ForEach(Array(rules.wrappedValue.indices), id: \.self) { index in
           RuleEditor(
-            rule: $draft.rules[index],
+            rule: rules[index],
             targets: draft.allOutboundTags,
             index: index,
-            total: draft.rules.count,
-            onMoveUp: index > 0 ? { draft.rules.swapAt(index, index - 1) } : nil,
-            onMoveDown: index < draft.rules.count - 1
-              ? { draft.rules.swapAt(index, index + 1) } : nil,
-            onDelete: { draft.rules.remove(at: index) })
+            total: rules.wrappedValue.count,
+            onMoveUp: index > 0 ? { rules.wrappedValue.swapAt(index, index - 1) } : nil,
+            onMoveDown: index < rules.wrappedValue.count - 1
+              ? { rules.wrappedValue.swapAt(index, index + 1) } : nil,
+            onDelete: { rules.wrappedValue.remove(at: index) })
+            .disabled(!editable)
         }
       }
     }
@@ -513,7 +580,7 @@ struct ConfigEditorSheet: View {
   private var selectedBinding: Binding<String> {
     Binding(
       get: { draft.selected ?? "" },
-      set: { draft.selected = $0.isEmpty ? nil : $0 })
+      set: { draft.selected = $0.isEmpty ? nil : $0; policy = "original" })
   }
 
   private var dnsTypeBinding: Binding<String> {
@@ -538,6 +605,21 @@ struct ConfigEditorSheet: View {
     Binding(
       get: { draft.tunChecks[keyPath: key] ?? "" },
       set: { draft.tunChecks[keyPath: key] = $0.isEmpty ? nil : $0 })
+  }
+
+  private func applyTemplate(_ value: String) async {
+    guard value != "original" else { policy = value; return }
+    saving = true
+    defer { saving = false }
+    do {
+      let text = try await call(["rules-template", value], draft.jsonText())
+      let template = try ProfileDraft(text: text)
+      draft.rules = template.rules
+      draft.selected = template.selected
+      draft.finalOutbound = template.finalOutbound
+      policy = value
+      localError = ""
+    } catch { localError = error.localizedDescription }
   }
 
   private func save() {
@@ -623,6 +705,14 @@ struct NodeEditor: View {
         labeled("显示名称", text: $node.label, prompt: "可选")
       }
       HStack(alignment: .bottom, spacing: 10) {
+        Picker("协议", selection: $node.kind) {
+          ForEach(["socks5", "http", "shadowsocks", "trojan", "vless"], id: \.self) {
+            Text($0.uppercased()).tag($0)
+          }
+        }.fixedSize()
+          .onChange(of: node.kind) { _, kind in
+            if ["socks5", "shadowsocks"].contains(kind) { node.options?.tls = false }
+          }
         labeled("服务器", text: $node.server, prompt: "127.0.0.1")
         VStack(alignment: .leading, spacing: 4) {
           Text("端口").font(.caption).foregroundStyle(.secondary)
@@ -632,11 +722,29 @@ struct NodeEditor: View {
         }
       }
       HStack(spacing: 10) {
-        labeled("用户名", text: $node.username, prompt: "可选")
+        if ["http", "socks5"].contains(node.kind) {
+          labeled("用户名", text: $node.username, prompt: "可选")
+        } else if node.kind == "shadowsocks" {
+          labeled("加密方式", text: option(\.method), prompt: "aes-256-gcm")
+        }
         VStack(alignment: .leading, spacing: 4) {
-          Text("密码").font(.caption).foregroundStyle(.secondary)
+          Text(node.kind == "vless" ? "UUID" : "密码").font(.caption).foregroundStyle(.secondary)
           SecureField("留空则从钥匙串读取", text: passwordBinding)
             .textFieldStyle(.roundedBorder)
+        }
+      }
+      if ["http", "trojan", "vless"].contains(node.kind) {
+        HStack {
+          if node.kind != "trojan" {
+            Toggle("TLS", isOn: Binding(get: { node.options?.tls ?? false }, set: { enabled in
+              var options = node.options ?? NodeOptions()
+              options.tls = enabled
+              node.options = options
+            })).fixedSize()
+          }
+          if node.options?.tls == true || node.kind == "trojan" {
+            labeled("TLS 服务器名称", text: option(\.server_name), prompt: "与证书匹配的域名")
+          }
         }
       }
       if node.tag == "corplink" && node.port == 1080 {
@@ -652,6 +760,14 @@ struct NodeEditor: View {
     Binding(
       get: { node.password ?? "" },
       set: { node.password = $0.isEmpty ? nil : $0 })
+  }
+
+  private func option(_ key: WritableKeyPath<NodeOptions, String?>) -> Binding<String> {
+    Binding(get: { node.options?[keyPath: key] ?? "" }, set: { value in
+      var options = node.options ?? NodeOptions()
+      options[keyPath: key] = value.isEmpty ? nil : value
+      node.options = options
+    })
   }
 
   private func labeled(_ title: String, text: Binding<String>, prompt: String) -> some View {
@@ -791,6 +907,7 @@ struct RuleEditor: View {
           title: "精确域名", placeholder: "example.com", values: $rule.domains)
         StringListField(
           title: "域名后缀", placeholder: "corp.example.com", values: $rule.suffixes)
+        StringListField(title: "域名关键词", placeholder: "example", values: $rule.keywords)
         StringListField(
           title: "IP 网段", placeholder: "10.0.0.0/8", values: $rule.cidrs)
         StringListField(

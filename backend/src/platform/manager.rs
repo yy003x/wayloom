@@ -34,7 +34,7 @@ const JOB_SCRIPT: &str = concat!(
     include_str!("../../../scripts/sing-box-tun.sh")
 );
 const LIMIT: u64 = 8 << 20;
-const PROTOCOL_VERSION: &str = "15";
+const PROTOCOL_VERSION: &str = "17";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -43,6 +43,8 @@ pub(super) enum Request<T> {
     ProtocolVersion,
     Start(T),
     Replace(T),
+    MatchRuntime(T),
+    ReplaceWithProxy { candidate: T, legacy: Option<T> },
     RefreshNetwork,
     CheckNetwork,
     NetworkState,
@@ -174,7 +176,7 @@ pub(crate) fn prepare_tun() -> Result<()> {
     // 只有显式安装或升级才请求授权，普通启停只通过已批准的套接字执行。
     ensure!(
         supports_current_tun().context("请在「本地代理」检查 TUN 后台")?,
-        "请在「本地代理」更新 TUN 后台，以使用当前版本的 DNS 分流"
+        "请在「本地代理」更新 TUN 后台后应用配置"
     );
     Ok(())
 }
@@ -193,7 +195,7 @@ pub(crate) enum DnsCleanup {
 impl DnsCleanup {
     fn for_version(version: &str) -> Self {
         match version {
-            PROTOCOL_VERSION => Self::RefreshOrResume,
+            "15" | "16" | PROTOCOL_VERSION => Self::RefreshOrResume,
             "10" | "11" | "12" | "13" | "14" => Self::Refresh,
             _ => Self::UpdateHelper,
         }
@@ -212,7 +214,7 @@ pub(crate) fn supports_network_control() -> Result<bool> {
     Ok(is_installed()?
         && matches!(
             Request::ProtocolVersion.call()?.as_str(),
-            "13" | "14" | PROTOCOL_VERSION
+            "13" | "14" | "15" | "16" | PROTOCOL_VERSION
         ))
 }
 
@@ -242,7 +244,7 @@ pub(super) fn repair_routes(suspended: bool) -> Result<()> {
     ensure!(
         matches!(
             version.as_str(),
-            "11" | "12" | "13" | "14" | PROTOCOL_VERSION
+            "11" | "12" | "13" | "14" | "15" | "16" | PROTOCOL_VERSION
         ) || (version == "10" && !suspended),
         "请在「本地代理」更新 TUN 后台后重试清理"
     );
@@ -266,9 +268,9 @@ pub fn setup_status() -> Result<&'static str> {
         "已就绪"
     } else if matches!(
         version.as_str(),
-        "8" | "9" | "10" | "11" | "12" | "13" | "14"
+        "8" | "9" | "10" | "11" | "12" | "13" | "14" | "15" | "16"
     ) {
-        "可更新（支持按出口选择 DNS）"
+        "可更新（支持新版规则与代理协议）"
     } else {
         "版本不匹配"
     })
@@ -282,10 +284,19 @@ struct ActiveTun {
 }
 
 impl ActiveTun {
+    fn source(&self) -> PathBuf {
+        self.config.with_file_name("snapshot.json")
+    }
+
+    fn matches(&self, candidate: &Snapshot) -> Result<bool> {
+        let actual: serde_json::Value = serde_json::from_reader(File::open(&self.config)?)?;
+        Ok(actual == candidate.tun_kernel().render_with_tun_ipv6(self.ipv6)?)
+    }
     fn load() -> Result<Option<Self>> {
-        let Some(config) = tun::running_config()? else {
-            return Ok(None);
-        };
+        tun::running_config()?.map(Self::from_config).transpose()
+    }
+
+    fn from_config(config: PathBuf) -> Result<Self> {
         let runtime: serde_json::Value = serde_json::from_reader(File::open(&config)?)?;
         let inputs = runtime["inbounds"].as_array().context("活动配置缺少入口")?;
         let mixed = inputs
@@ -304,12 +315,12 @@ impl ActiveTun {
         let ipv6 = addresses
             .iter()
             .any(|a| a.as_str().is_some_and(|s| s.contains(':')));
-        Ok(Some(Self {
+        Ok(Self {
             config,
             ipv6,
             port,
             native_proxy: mixed["set_system_proxy"] == true,
-        }))
+        })
     }
 }
 
@@ -321,6 +332,19 @@ pub(crate) struct NetworkState {
 
 pub(crate) fn network_state() -> Result<Option<NetworkState>> {
     Ok(serde_json::from_str(&Request::NetworkState.call()?)?)
+}
+
+pub(crate) fn match_runtime(next: &Snapshot) -> Result<(bool, bool)> {
+    Ok(serde_json::from_str(&Request::MatchRuntime(next).call()?)?)
+}
+
+pub(crate) fn replace_with_proxy(next: &Snapshot, legacy: Option<&Snapshot>) -> Result<()> {
+    Request::ReplaceWithProxy {
+        candidate: next,
+        legacy,
+    }
+    .call()?;
+    Ok(())
 }
 
 pub(crate) fn set_system_proxy(enabled: bool) -> Result<()> {
@@ -338,6 +362,16 @@ fn detach_proxy(path: &Path, active: Option<&ActiveTun>) -> Result<()> {
         release::ensure_proxy_detached(a.port)?;
     }
     Ok(())
+}
+
+fn set_active_proxy(path: &Path, enabled: bool) -> Result<()> {
+    let active = ActiveTun::load()?;
+    if enabled {
+        let port = active.context("TUN 尚未启动")?.port;
+        release::TunProxy::load(path)?.enable(path, port)
+    } else {
+        detach_proxy(path, active.as_ref())
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -415,6 +449,59 @@ fn execute(
                 .replace('\n', " "));
         }
         Request::ProtocolVersion => return Ok(PROTOCOL_VERSION.into()),
+        Request::MatchRuntime(candidate) => {
+            let Some(active) = ActiveTun::load()? else {
+                return Ok("[false,false]".into());
+            };
+            return Ok(serde_json::to_string(&(
+                active.matches(candidate)?,
+                active.source().try_exists()?,
+            ))?);
+        }
+        Request::ReplaceWithProxy { candidate, legacy } => {
+            let running = tun::loaded()?;
+            let active = tun::installed_config()?
+                .map(ActiveTun::from_config)
+                .transpose()?;
+            let previous = if let Some(a) = &active {
+                let s = if a.source().try_exists()? {
+                    serde_json::from_reader(File::open(a.source())?)?
+                } else {
+                    let mut s = legacy.clone().context("缺少旧版 TUN 配置")?;
+                    let runtime: serde_json::Value =
+                        serde_json::from_reader(File::open(&a.config)?)?;
+                    s.recover_runtime_passwords(&runtime)?;
+                    ensure!(
+                        s.tun_kernel().render_with_tun_ipv6(a.ipv6)? == runtime,
+                        "旧 TUN 的运行配置与回滚来源不一致，请停止旧 TUN 后再启动"
+                    );
+                    s
+                };
+                Some((s, a.ipv6))
+            } else {
+                None
+            };
+            let result = install_snapshot(owner, "replace", candidate, ipv6::available()?)?;
+            *failed = None;
+            let proxy = set_active_proxy(&proxy_path, candidate.profile.system_proxy);
+            if let Err(err) = proxy {
+                if let Some((s, ipv6)) = previous {
+                    if s.profile.mixed_port != candidate.profile.mixed_port {
+                        detach_proxy(&proxy_path, ActiveTun::load()?.as_ref()).with_context(
+                            || format!("设置系统代理失败（{err:#}），释放候选端口也失败"),
+                        )?;
+                    }
+                    install_snapshot(owner, "replace", &s, ipv6).with_context(|| {
+                        format!("设置系统代理失败（{err:#}），恢复原 TUN 也失败")
+                    })?;
+                    if !running {
+                        output(&mut job_command(owner, "suspend"))?;
+                    }
+                }
+                return Err(err);
+            }
+            return Ok(result);
+        }
         Request::RefreshNetwork | Request::CheckNetwork => {
             refresh_network(
                 owner,
@@ -444,13 +531,7 @@ fn execute(
             return Ok(String::new());
         }
         Request::SetSystemProxy(enabled) => {
-            let active = ActiveTun::load()?;
-            if *enabled {
-                let a = active.context("TUN 尚未启动")?;
-                release::TunProxy::load(&proxy_path)?.enable(&proxy_path, a.port)?;
-            } else {
-                detach_proxy(&proxy_path, active.as_ref())?;
-            }
+            set_active_proxy(&proxy_path, *enabled)?;
             return Ok(String::new());
         }
         Request::Start(s) | Request::Replace(s) => {
@@ -569,7 +650,11 @@ fn install_snapshot(owner: u32, action: &str, snapshot: &Snapshot, ipv6: bool) -
         .arg(app_hash)
         .arg("--snapshot")
         .arg(source.path());
-    for (label, url) in snapshot.profile.tun_checks.targets(snapshot.profile.mode) {
+    for (label, url) in snapshot
+        .profile
+        .tun_checks
+        .required_targets(snapshot.profile.mode)
+    {
         cmd.arg(label).arg(url);
     }
     output(&mut cmd)
@@ -654,6 +739,44 @@ pub fn serve() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepted_tun_runtime_distinguishes_password_rotation_from_subscription_time() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let active = ActiveTun {
+            config: dir.path().join("runtime.json"),
+            port: 2080,
+            ipv6: false,
+            native_proxy: false,
+        };
+        let mut p = crate::imports::empty_profile()?;
+        p.tun = true;
+        p.nodes = serde_json::from_value(
+            serde_json::json!([{"tag":"work","protocol":"http","username":"u",
+            "server":"proxy.test","port":443,"options":{"tls":true}}]),
+        )?;
+        p.subscription = Some(serde_json::from_value(
+            serde_json::json!({"id":"feed","updated":1,"nodes":["work"],"groups":[]}),
+        )?);
+        let mut next = Snapshot {
+            profile: p,
+            secret: "0123456789abcdef0123456789abcdef".into(),
+            passwords: std::collections::BTreeMap::from([("work".into(), "first".into())]),
+        };
+        let accepted = next.tun_kernel().render_with_tun_ipv6(false)?;
+        crate::private_write(&active.config, &serde_json::to_vec(&accepted)?)?;
+        next.profile.subscription.as_mut().unwrap().updated += 1;
+        assert!(active.matches(&next)?);
+        next.passwords.insert("work".into(), "second".into());
+        assert!(!active.matches(&next)?);
+        let mut rollback = next.clone();
+        rollback.recover_runtime_passwords(&accepted)?;
+        assert!(active.matches(&rollback)?);
+        next.profile.nodes.clear();
+        next.passwords.clear();
+        assert!(!active.matches(&next)?);
+        Ok(())
+    }
 
     #[test]
     fn cleanup_checks_the_operation_supported_by_the_installed_helper() {

@@ -176,6 +176,12 @@ fn config_api(job: &str, config: &Path, endpoint: &str) -> Result<Value> {
     )
 }
 
+pub fn check_route_coverage(ipv6: bool) -> Result<()> {
+    let (v4, v6) = super::release::route_families(&super::release::owned_routes()?);
+    ensure!(v4 && (!ipv6 || v6), "TUN 公网路由覆盖不完整");
+    Ok(())
+}
+
 pub fn ready(job: &str, config: &Path) -> Result<()> {
     let response = if job == tun::JOB {
         let response = tun_api("version")?;

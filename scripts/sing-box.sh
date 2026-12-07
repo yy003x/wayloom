@@ -7,11 +7,22 @@ if [[ ${LOCAL_PROXY_PROFILE_FILE+x} && ${2:-} != apply ]]; then
     echo 'FILE 仅用于 make sing-box apply FILE=配置文件。' >&2
     exit 2
 fi
+select_proxy_cli run
+if [[ ${1:-} == sing-box && ${2:-} == start ]]; then
+    version=$("$cli" --version) || { echo '无法确认启动行为，请更新 Wayloom App。' >&2; exit 1; }
+    if ! supports_saved_start "$version"; then
+        echo '请先更新到 Wayloom 1.1.0 或以上，再按已保存的 TUN 和系统代理设置启动。' >&2
+        exit 1
+    fi
+fi
 if [[ ${1:-} == sing-box && ${2:-} == password ]]; then
     [[ -n ${NODE:-} ]] || { echo '用法：make sing-box password NODE=节点名' >&2; exit 1; }
-    exec /usr/bin/security add-generic-password -U -s local-proxy.socks -a "$NODE" -w
+    account=$("$cli" credential-account "$NODE")
+    IFS= read -rs -p '输入节点密码或 UUID：' credential
+    printf '\n' >&2
+    printf '%s' "$credential" | "$cli" credential-save "$NODE" "$account"
+    exit
 fi
-select_proxy_cli run
 if [[ $1 == sing-box && ( ${2:-} == latency-test || ${2:-} == speed-test ) ]]; then
     args=("$2" "${NODE:-direct}")
     if [[ -n ${CORPLINK_CHECK_URL:-} ]]; then
@@ -31,10 +42,9 @@ if [[ $1 == sing-box && ${2:-} == apply && ${LOCAL_PROXY_PROFILE_FILE+x} ]]; the
     [[ -f "$LOCAL_PROXY_PROFILE_FILE" && -r "$LOCAL_PROXY_PROFILE_FILE" ]] || {
         echo "无法读取配置文件：$LOCAL_PROXY_PROFILE_FILE" >&2; exit 1;
     }
-    exec "$cli" sing-box update < "$LOCAL_PROXY_PROFILE_FILE"
-fi
-if [[ $# == 2 && $1 == sing-box && $2 == start ]]; then
-    # 已安装的旧 CLI 通过 --tun 才会同时开启本地监听和 TUN。
-    exec "$cli" sing-box start --tun
+    case "$LOCAL_PROXY_PROFILE_FILE" in
+        *.yaml|*.yml|*.YAML|*.YML) exec "$cli" sing-box import-file < "$LOCAL_PROXY_PROFILE_FILE" ;;
+        *) exec "$cli" sing-box update < "$LOCAL_PROXY_PROFILE_FILE" ;;
+    esac
 fi
 exec "$cli" "$@"

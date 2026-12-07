@@ -71,7 +71,11 @@ private struct CorpLinkStatus: Decodable {
 
 struct CorpLinkView: View {
   @ObservedObject var model: CorpLinkModel
+  @ObservedObject var m: Model
   @State private var company = ""
+  @State private var domains = ""
+  @State private var cidrs = ""
+  @State private var routingError = ""
 
   private var phase: Phase {
     guard let status = model.status else { return .unknown }
@@ -153,7 +157,7 @@ struct CorpLinkView: View {
         if let status = model.status {
           steps(status)
           actionCard(status)
-          if status.auth == "ready" { usageCard }
+          usageCard
         } else if model.statusError.isEmpty {
           ProgressView("正在读取飞连状态…")
             .frame(maxWidth: .infinity)
@@ -343,7 +347,7 @@ struct CorpLinkView: View {
       CardTitle(
         title: "接入分流", subtitle: "把公司内网流量交给飞连出口",
         icon: "arrow.triangle.branch", tint: Brand.violet)
-      Text("在「节点规则」中确认存在 tag 为 corplink、地址为 127.0.0.1:1080 的节点，并让公司网段规则指向该节点。")
+      Text("填写公司提供的域名后缀或网段，以逗号分隔。匹配的 TCP 流量转到本机飞连，UDP 流量会被拒绝。个人规则优先于订阅和大陆直连规则。")
         .font(.callout)
         .foregroundStyle(.secondary)
       HStack(spacing: 8) {
@@ -357,11 +361,49 @@ struct CorpLinkView: View {
           .foregroundStyle(.tertiary)
         Chip(text: "公司内网", tint: Brand.mint)
       }
-      Text("完整示例见 config/sing-box/profile.routing.example.json。开启 TUN 时，Colima 与飞连控制域名会自动直连，避免外层连接被 TUN 捕获。")
-        .font(.caption)
-        .foregroundStyle(.secondary)
+      TextField("公司域名后缀，例如 corp.example", text: $domains).textFieldStyle(.roundedBorder)
+      TextField("公司网段，例如 10.20.0.0/16", text: $cidrs).textFieldStyle(.roundedBorder)
+      Button("添加飞连节点和个人规则") { addRoutes() }
+        .buttonStyle(QuietActionStyle()).disabled(m.busy || !m.loaded || m.settingsChanged || (domains.isEmpty && cidrs.isEmpty))
+      if !routingError.isEmpty { Text(routingError).font(.caption).foregroundStyle(Brand.rose) }
     }
     .card()
+  }
+
+  private func addRoutes() {
+    func values(_ text: String) -> [String] {
+      let parts = text.components(separatedBy: CharacterSet(charactersIn: ",，").union(.whitespacesAndNewlines))
+      return Array(Set(parts.filter { !$0.isEmpty }.map { $0.lowercased() })).sorted()
+    }
+    routingError = ""
+    do {
+      var draft = try ProfileDraft(text: m.profile)
+      if let existing = draft.nodes.first(where: { $0.tag == "corplink" }) {
+        guard existing.kind == "socks5", existing.port == 1080, ["127.0.0.1","localhost","::1"].contains(existing.server)
+        else { routingError = "已有同名节点指向其他端点，请先在节点规则中核对。"; return }
+      } else {
+        var node = NodeDraft()
+        node.tag = "corplink"; node.label = "飞连内网"; node.server = "127.0.0.1"; node.port = 1080
+        draft.nodes.append(node)
+      }
+      var tcp = RuleDraft()
+      tcp.label = "飞连内网"; tcp.network = "tcp"; tcp.outbound = "corplink"
+      tcp.suffixes = values(domains); tcp.cidrs = values(cidrs)
+      guard !tcp.suffixes.isEmpty || !tcp.cidrs.isEmpty else { routingError = "请填写域名或网段"; return }
+      var udp = tcp
+      udp.network = "udp"; udp.action = "reject"
+      for rule in [tcp, udp] {
+        if !draft.localRules.contains(where: {
+          $0.network == rule.network && $0.action == rule.action && $0.outbound == rule.outbound
+            && $0.suffixes == rule.suffixes && $0.cidrs == rule.cidrs && $0.domains.isEmpty && $0.ruleSets.isEmpty
+        }) { draft.localRules.insert(rule, at: 0) }
+      }
+      let text = try draft.jsonText()
+      Task {
+        if await m.applyProfileText(text, base: draft.base) { domains = ""; cidrs = "" }
+        else { routingError = m.error }
+      }
+    } catch { routingError = error.localizedDescription }
   }
 
   private func editorField<Content: View>(

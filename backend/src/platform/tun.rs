@@ -26,6 +26,13 @@ pub(super) fn running_config() -> Result<Option<PathBuf>> {
     if !Path::new(INSTALLED).try_exists()? || !job_loaded(JOB)? {
         return Ok(None);
     }
+    installed_config()
+}
+
+pub(super) fn installed_config() -> Result<Option<PathBuf>> {
+    if !Path::new(INSTALLED).try_exists()? {
+        return Ok(None);
+    }
     let path = PathBuf::from(output(Command::new("/usr/bin/plutil").args([
         "-extract",
         "ProgramArguments.3",

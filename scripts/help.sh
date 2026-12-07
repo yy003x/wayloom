@@ -20,23 +20,23 @@ rollback               切回上一版镜像，复用登录态
 EOF
             ;;
         sing-box) cat <<'EOF'
-start                  开启本地端口和 TUN，沿用系统代理偏好
+start                  启动本地端口，沿用 TUN 和系统代理设置
 stop                   停止宿主机分流服务
-apply [FILE=路径|URL=HTTPS地址]    应用当前配置，或导入文件或订阅 JSON
+apply [FILE=路径|URL=HTTPS地址]    应用当前配置、指定原生 JSON，或导入 JSON/YAML 订阅
 check                  校验当前配置
 logs                   查看分流服务日志
 tun-check              检查 TUN 配置及公网路由冲突
 tun-on                 开启 TUN，服务停止时只保存设置
 install-helper         首次批准安装专用后台服务，或升级已安装版本
 uninstall-helper       TUN 关闭后卸载专用后台服务
-tun-off                关闭 TUN；系统代理也关闭时停止服务
+tun-off                关闭 TUN，已启动的本地端口继续服务
 proxy-on               开启 macOS 系统代理
-proxy-off              关闭 macOS 系统代理；TUN 也关闭时停止服务
+proxy-off              关闭 macOS 系统代理
 profile                查看当前配置
 connections            查看活动连接
 latency-test NODE=出口  测量 Clash 统一延迟，可用 URL 指定测试地址
 speed-test NODE=出口   测量下载、上传和 HTTPS 请求耗时，默认测本机直连
-password NODE=名称     将 SOCKS5 节点密码存入钥匙串
+password NODE=名称     将节点端点对应的密码或 UUID 存入钥匙串
 trace URL=https://目标/   查询本次连接的实际出口
 EOF
             ;;
@@ -81,7 +81,7 @@ group_line() {
 
 group_line colima 'start|stop' '启停 Colima 虚拟机'
 group_line corplink 'start|stop|auth' '管理飞连代理 1080 和登录授权'
-group_line sing-box 'start|stop|apply' '管理分流服务，默认启动 TUN'
+group_line sing-box 'start|stop|apply' '管理本地代理和分流服务'
 cat <<'EOF'
 make status                          查看服务、守护和 TUN 状态
 make doctor [URL=https://目标/]      实测代理连通性和实际出口

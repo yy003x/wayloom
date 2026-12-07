@@ -52,6 +52,8 @@ if [ "$op" = uninstall ]; then
     if "$loaded"; then unload; fi
     rm -f "$plist" "$socket" current owner
     if [ -n "$old" ]; then rm -rf "$old"; fi
+    # 内置规则是程序创建的版本化缓存，跟随专用后台一起移除。
+    if [ -d rules ]; then rm -rf "$dir/rules"; fi
     rmdir "$dir"
     exit 0
 fi

@@ -46,47 +46,6 @@ pub(crate) fn check_ports(ports: &[u16], switching: bool) -> Result<()> {
 }
 
 // 直接读取钥匙串数据，保留密码的空白、换行与 Unicode 字节。
-pub(crate) fn keychain_password(account: &str) -> Result<String> {
-    use std::{ffi::c_void, ptr};
-    #[link(name = "Security", kind = "framework")]
-    unsafe extern "C" {
-        fn SecKeychainFindGenericPassword(
-            keychain: *const c_void,
-            service_len: u32,
-            service: *const u8,
-            account_len: u32,
-            account: *const u8,
-            len: *mut u32,
-            data: *mut *mut u8,
-            item: *mut *mut c_void,
-        ) -> i32;
-        fn SecKeychainItemFreeContent(attrs: *mut c_void, data: *mut u8) -> i32;
-    }
-    let service = b"local-proxy.socks";
-    let mut data = ptr::null_mut();
-    let mut len = 0;
-    let status = unsafe {
-        SecKeychainFindGenericPassword(
-            ptr::null(),
-            service.len() as u32,
-            service.as_ptr(),
-            account.len().try_into()?,
-            account.as_ptr(),
-            &mut len,
-            &mut data,
-            ptr::null_mut(),
-        )
-    };
-    ensure!(status == 0, "钥匙串返回 {status}");
-    if data.is_null() {
-        ensure!(len == 0, "钥匙串返回了无效的数据");
-        return Ok(String::new());
-    }
-    let value = unsafe { std::slice::from_raw_parts(data, len as usize) }.to_vec();
-    unsafe { SecKeychainItemFreeContent(ptr::null_mut(), data) };
-    Ok(String::from_utf8(value)?)
-}
-
 pub(crate) fn output(c: &mut Command) -> Result<String> {
     let o = c.output().context("无法启动系统命令")?;
     if !o.status.success() {

@@ -1,12 +1,12 @@
 use super::{
     macos::{SystemProxy, guard_network, output, system_proxy},
-    tun,
+    selector_dns, tun,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Seek, Write},
     net::TcpStream,
     os::{
         fd::OwnedFd,
@@ -23,15 +23,18 @@ use std::{
 
 // launchd 直接跟踪 exec 后的内核 PID。每次自动恢复也先检查当前的网络归属。
 pub fn run(kernel: &Path, config: &Path) -> Result<()> {
+    let mut cfg: Value = serde_json::from_reader(File::open(config)?)?;
+    let dynamic = selector_dns::needed(&cfg);
     let (reader, writer) = std::io::pipe()?;
-    Command::new(std::env::current_exe()?)
-        .arg("service-log")
-        .stdin(reader)
-        .spawn()?;
+    let mut logger = Command::new(std::env::current_exe()?);
+    logger.arg("service-log").stdin(reader);
+    if dynamic {
+        logger.arg(config).stdout(Stdio::piped());
+    }
+    let mut logger = logger.spawn()?;
     let mut log = File::from(OwnedFd::from(writer));
-    let launch = || -> Result<()> {
+    let mut launch = || -> Result<()> {
         // 开机和进程恢复都读取已验收的配置。地址族变化由后台另建候选并验收。
-        let cfg: Value = serde_json::from_reader(File::open(config)?)?;
         let inbounds = cfg["inbounds"]
             .as_array()
             .context("运行配置缺少 inbounds")?;
@@ -47,9 +50,23 @@ pub fn run(kernel: &Path, config: &Path) -> Result<()> {
                 .stderr(Stdio::from(log.try_clone()?))
                 .spawn()?;
         }
-        Err(Command::new(kernel)
-            .args(["run", "--disable-color", "-c"])
-            .arg(config)
+        let mut command = Command::new(kernel);
+        command.args(["run", "--disable-color", "-c"]);
+        if dynamic {
+            let mut line = String::new();
+            BufReader::new(logger.stdout.take().context("缺少 DNS 监听地址")?)
+                .read_line(&mut line)?;
+            let ports: selector_dns::Ports =
+                serde_json::from_str(&line).context("无法启动出口组 DNS")?;
+            ports.configure(&mut cfg)?;
+            let mut input = tempfile::tempfile()?;
+            serde_json::to_writer(&input, &cfg)?;
+            input.rewind()?;
+            command.arg("/dev/stdin").stdin(input);
+        } else {
+            command.arg(config);
+        }
+        Err(command
             .stdout(Stdio::from(log.try_clone()?))
             .stderr(Stdio::from(log.try_clone()?))
             .exec()
@@ -60,6 +77,12 @@ pub fn run(kernel: &Path, config: &Path) -> Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+pub fn collect_with_selector_dns(config: &Path) -> Result<()> {
+    selector_dns::start(config)?;
+    // 内核关闭日志管道时结束同一进程内的 DNS 监听，自动恢复时重新分配端口。
+    collect_log(&mut std::io::stdin().lock(), Path::new("."))
 }
 
 pub fn collect_log(input: &mut impl Read, dir: &Path) -> Result<()> {
@@ -90,6 +113,10 @@ pub(crate) fn api(job: &str, port: u16, secret: &str, endpoint: &str) -> Result<
         .find_map(|line| line.trim().strip_prefix("pid = "))
         .context("受管服务没有运行中的 PID")?
         .parse()?;
+    api_for_pid(pid, port, secret, endpoint)
+}
+
+pub(super) fn api_for_pid(pid: u32, port: u16, secret: &str, endpoint: &str) -> Result<Value> {
     let socket = TcpStream::connect(("127.0.0.1", port))?;
     socket.set_read_timeout(Some(Duration::from_secs(2)))?;
     socket.set_write_timeout(Some(Duration::from_secs(1)))?;
@@ -97,20 +124,7 @@ pub(crate) fn api(job: &str, port: u16, secret: &str, endpoint: &str) -> Result<
     // 只查询受管 PID 打开的连接。先发无凭据的请求行，让内核完成 accept。
     let mut socket = socket;
     write!(socket, "GET /{endpoint} HTTP/1.0\r\n")?;
-    let sockets = output(Command::new("/usr/sbin/lsof").args([
-        "-nP",
-        "-a",
-        "-p",
-        &pid.to_string(),
-        "-iTCP",
-        "-sTCP:ESTABLISHED",
-        "-Fn",
-    ]))
-    .context("无法确认受管服务已接受控制连接")?;
-    ensure!(
-        sockets.lines().any(|line| line == peer),
-        "控制连接不属于受管服务"
-    );
+    ensure_peer(pid, &peer)?;
     write!(
         socket,
         "Host: 127.0.0.1:{port}\r\nAuthorization: Bearer {secret}\r\nConnection: close\r\n\r\n"
@@ -126,6 +140,24 @@ pub(crate) fn api(job: &str, port: u16, secret: &str, endpoint: &str) -> Result<
         "控制请求失败"
     );
     Ok(serde_json::from_slice(&data[split + 4..])?)
+}
+
+pub(super) fn ensure_peer(pid: u32, peer: &str) -> Result<()> {
+    let sockets = output(Command::new("/usr/sbin/lsof").args([
+        "-nP",
+        "-a",
+        "-p",
+        &pid.to_string(),
+        "-iTCP",
+        "-sTCP:ESTABLISHED",
+        "-Fn",
+    ]))
+    .context("无法确认受管服务已接受控制连接")?;
+    ensure!(
+        sockets.lines().any(|line| line == peer),
+        "控制连接不属于受管服务"
+    );
+    Ok(())
 }
 
 fn config_api(job: &str, config: &Path, endpoint: &str) -> Result<Value> {

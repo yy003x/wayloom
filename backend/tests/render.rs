@@ -31,6 +31,15 @@ fn mixed_and_tun_are_accepted_by_installed_kernel() {
             value["dns"]["servers"][0],
             json!({"type":"udp","tag":"upstream","server":"1.1.1.1"})
         );
+        assert_eq!(value["dns"]["final"], "uplink");
+        assert!(
+            value["dns"]["servers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"type":"local","tag":"uplink","prefer_go":true}))
+        );
+        assert_eq!(value["outbounds"][0]["domain_resolver"], "uplink");
+        assert_eq!(value["route"]["default_domain_resolver"], "upstream");
         assert!(value["dns"].get("rules").is_none());
         assert!(s.profile.tun_checks.company_url.is_none());
         assert!(rules.iter().all(|r| r.get("outbound").is_none()));
@@ -67,13 +76,13 @@ fn address_lookup_respects_network_and_remote_domain_routes() {
     let rules = cfg["route"]["rules"].as_array().unwrap();
     assert_eq!(
         rules[0],
-        json!({"action":"resolve","server":"upstream","type":"logical","mode":"and",
+        json!({"action":"resolve","server":"uplink","type":"logical","mode":"and",
         "rules":[{"network":"udp"},{"domain_suffix":["corp.example"],"invert":true}]})
     );
     assert_eq!(rules[2]["outbound"], "office");
     assert_eq!(
         rules[3],
-        json!({"action":"resolve","server":"upstream","network":"tcp"})
+        json!({"action":"resolve","server":"uplink","network":"tcp"})
     );
     check_kernel(&cfg);
 }
@@ -98,6 +107,53 @@ fn remote_default_receives_unresolved_names_and_keeps_ip_rules() {
         assert_eq!(cfg["route"]["final"], fallback);
         check_kernel(&cfg);
     }
+}
+
+#[test]
+fn tun_dns_follows_the_selected_exit_and_preserves_fake_ip_precedence() {
+    let mut s = example();
+    let mut doc = serde_json::to_value(&s.profile).unwrap();
+    doc["tun"] = json!(true);
+    doc["nodes"] = json!([{"tag":"office","server":"proxy.example","port":1080}]);
+    doc["groups"] = json!([{"tag":"work","outbounds":["office","direct"],"selected":"office"}]);
+    doc["final"] = json!("work");
+    doc["rules"] = json!([
+        {"domain_suffix":["work.example"],"outbound":"work"},
+        {"domain_suffix":["lan.example"],"outbound":"direct"},
+        {"domain_suffix":["office.example"],"outbound":"office"},
+        {"domain_suffix":["udp.example"],"network":"udp","outbound":"direct"}
+    ]);
+    for selection in ["office", "direct"] {
+        doc["groups"][0]["selected"] = json!(selection);
+        s.profile = serde_json::from_value(doc.clone()).unwrap();
+        let cfg = s.render().unwrap();
+        assert_eq!(cfg["dns"]["final"], "wayloom:selector:work");
+        let rules = cfg["dns"]["rules"].as_array().unwrap();
+        for (name, server) in [
+            ("work.example", "wayloom:selector:work"),
+            ("udp.example", "wayloom:selector:work"),
+            ("lan.example", "uplink"),
+            ("office.example", "upstream"),
+        ] {
+            let mut matching = rules.iter().filter(|r| r["domain_suffix"] == json!([name]));
+            assert!(matching.any(|r| r["server"] == "mapped"
+                && r["query_type"].as_array().unwrap().contains(&json!("A"))));
+            let real = matching.next().unwrap();
+            assert_eq!(real["server"], server);
+            assert!(real.get("query_type").is_none());
+        }
+        check_kernel(&cfg);
+    }
+    doc["final"] = json!("office");
+    s.profile = serde_json::from_value(doc).unwrap();
+    let cfg = s.render().unwrap();
+    let udp_domain = cfg["dns"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["domain_suffix"] == json!(["udp.example"]) && r.get("query_type").is_none())
+        .unwrap();
+    assert_eq!(udp_domain["server"], "upstream");
 }
 
 fn check_kernel(value: &serde_json::Value) {
@@ -235,6 +291,14 @@ fn switching_mode_keeps_saved_rules_and_changes_effective_traffic() {
         assert_eq!(cfg["route"]["rule_set"].is_array(), mode == "rule");
         assert_eq!(cfg["dns"]["rules"].is_array(), mode != "direct");
         assert_eq!(cfg["dns"]["servers"][1]["type"], "fakeip");
+        assert_eq!(
+            cfg["dns"]["final"],
+            if mode == "global" {
+                "upstream"
+            } else {
+                "uplink"
+            }
+        );
         assert_eq!(
             cfg["experimental"]["cache_file"],
             json!({"enabled":true,"store_fakeip":true})

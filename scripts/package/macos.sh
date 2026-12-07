@@ -25,6 +25,8 @@ if [[ $mode != dmg || -z ${NOTARY_PROFILE:-} ]]; then
     /usr/bin/security find-identity -p codesigning | awk -v cert="$identity" '$2==cert {found=1} END {exit !found}' ||
         fail "钥匙串缺少 Wayloom 的固定签名身份 $identity（需要证书及私钥）。"
 fi
+prefix=$(brew --prefix sing-box)
+/bin/bash "$root/scripts/check-kernel.sh" "$prefix/bin/sing-box"
 stage=$(mktemp -d "$TMPDIR/package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 # 临时目录仅当前用户可访问，分发包内的 App 需要对安装机器上的使用者可读。
@@ -42,13 +44,17 @@ cp "$stage/menubar/"*.png "$bundle/Resources/"
 cp "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/wayloom" "$bundle/Helpers/wayloom"
 version=$("$bundle/Helpers/wayloom" --version)
 plutil -replace CFBundleShortVersionString -string "${version#wayloom }" "$bundle/Info.plist"
-prefix=$(brew --prefix sing-box)
 install -m 755 "$prefix/bin/sing-box" "$bundle/Helpers/sing-box"
 cp "$prefix/LICENSE" "$bundle/Resources/sing-box-license.txt"
 cp packaging/macos/GPL-3.0.txt "$prefix/.brew/sing-box.rb" "$prefix/sbom.spdx.json" "$bundle/Resources/"
 /bin/bash "$root/scripts/package/corplink.sh" "$bundle/Resources/corplink" "$mode"
 xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
-    -file-prefix-map "$root=/src/wayloom" apps/macos/app/*.swift -o "$bundle/MacOS/Wayloom"
+    -file-prefix-map "$root=/src/wayloom" apps/macos/app/*.swift apps/macos/health/{types,tool}.swift -o "$bundle/MacOS/Wayloom"
+# 明文 HTTP 只授权给接收探测网址的独立进程，主 App 继续使用系统默认传输策略。
+xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
+    -file-prefix-map "$root=/src/wayloom" apps/macos/health/*.swift \
+    -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker packaging/macos/health-info.plist \
+    -o "$bundle/Helpers/wayloom-health"
 python3 "$root/scripts/package/bundle.py" "$bundle" "$mode" "$stage"
 for bin in "$bundle"/Helpers/*; do
     id=${bin##*/}

@@ -320,7 +320,7 @@ struct ConfigEditorSheet: View {
   private var basicTab: some View {
     VStack(alignment: .leading, spacing: 16) {
       editorCard("路由与端口", icon: "arrow.triangle.branch", tint: Brand.violet) {
-        editorField("路由模式", hint: "rule 按规则分流，global 使用全局出口") {
+        editorField("代理模式", hint: "rule 按规则分流，global 使用全局出口") {
           Picker("", selection: $draft.mode) {
             ForEach(RoutingMode.allCases) { option in
               Text(option.title).tag(option.rawValue)
@@ -369,7 +369,7 @@ struct ConfigEditorSheet: View {
             .labelsHidden()
             .frame(width: 180)
           }
-          editorField("上游服务器", hint: "填写 IP 地址，例如 1.1.1.1") {
+          editorField("上游服务器", hint: "代理节点的域名在此解析。本机直连使用当前网络的 DNS。") {
             HStack {
               TextField("1.1.1.1", text: dnsServerBinding)
                 .textFieldStyle(.roundedBorder)
@@ -383,7 +383,7 @@ struct ConfigEditorSheet: View {
             .foregroundStyle(.secondary)
         } else {
           HStack {
-            Text("使用默认 UDP 1.1.1.1 解析上游。")
+            Text("代理节点使用 UDP 1.1.1.1 解析域名。本机直连使用当前网络的 DNS。")
               .font(.callout)
               .foregroundStyle(.secondary)
             Spacer()

@@ -34,7 +34,7 @@ const JOB_SCRIPT: &str = concat!(
     include_str!("../../../scripts/sing-box-tun.sh")
 );
 const LIMIT: u64 = 8 << 20;
-const PROTOCOL_VERSION: &str = "13";
+const PROTOCOL_VERSION: &str = "15";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -141,7 +141,7 @@ pub fn uninstall() -> Result<()> {
 pub(crate) fn ensure_installed() -> Result<()> {
     ensure!(
         is_installed()?,
-        "请先在 App 概览设置 TUN 后台，或运行 make sing-box install-helper"
+        "请先在「本地代理」安装 TUN 后台，或运行 make sing-box install-helper"
     );
     // 开机或 launchd 恢复时给监听套接字时间，日常命令不会重新请求管理员批准。
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -173,14 +173,47 @@ pub(crate) fn prepare_tun() -> Result<()> {
     ensure_installed()?;
     // 只有显式安装或升级才请求授权，普通启停只通过已批准的套接字执行。
     ensure!(
-        supports_network_control().context("请在 App 概览检查 TUN 后台")?,
-        "请在概览更新 TUN 后台，以管理系统代理并按实际网络选择 IPv4 或 IPv6"
+        supports_current_tun().context("请在「本地代理」检查 TUN 后台")?,
+        "请在「本地代理」更新 TUN 后台，以使用当前版本的 DNS 分流"
     );
     Ok(())
 }
 
-pub(crate) fn supports_network_control() -> Result<bool> {
+pub(crate) fn supports_current_tun() -> Result<bool> {
     Ok(is_installed()? && Request::ProtocolVersion.call()? == PROTOCOL_VERSION)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DnsCleanup {
+    UpdateHelper,
+    Refresh,
+    RefreshOrResume,
+}
+
+impl DnsCleanup {
+    fn for_version(version: &str) -> Self {
+        match version {
+            PROTOCOL_VERSION => Self::RefreshOrResume,
+            "10" | "11" | "12" | "13" | "14" => Self::Refresh,
+            _ => Self::UpdateHelper,
+        }
+    }
+}
+
+pub(crate) fn dns_cleanup() -> Result<DnsCleanup> {
+    if !is_installed()? {
+        return Ok(DnsCleanup::UpdateHelper);
+    }
+    Ok(DnsCleanup::for_version(&Request::ProtocolVersion.call()?))
+}
+
+pub(crate) fn supports_network_control() -> Result<bool> {
+    // 旧后台仍负责已接管的路由和系统代理，升级前也要能释放它们。
+    Ok(is_installed()?
+        && matches!(
+            Request::ProtocolVersion.call()?.as_str(),
+            "13" | "14" | PROTOCOL_VERSION
+        ))
 }
 
 pub(crate) fn legacy_kernel_sets_proxy() -> Result<bool> {
@@ -191,7 +224,11 @@ pub(crate) fn legacy_kernel_sets_proxy() -> Result<bool> {
 }
 
 pub(crate) fn adopt_proxy(service: &str, port: u16) -> Result<()> {
-    prepare_tun()?;
+    ensure_installed()?;
+    ensure!(
+        supports_network_control()?,
+        "请在「本地代理」更新 TUN 后台以接管系统代理"
+    );
     Request::AdoptSystemProxy {
         service: service.into(),
         port,
@@ -203,20 +240,19 @@ pub(crate) fn adopt_proxy(service: &str, port: u16) -> Result<()> {
 pub(super) fn repair_routes(suspended: bool) -> Result<()> {
     let version = Request::ProtocolVersion.call()?;
     ensure!(
-        matches!(version.as_str(), "11" | "12" | PROTOCOL_VERSION)
-            || (version == "10" && !suspended),
-        "请在概览更新 TUN 后台后重试清理"
+        matches!(
+            version.as_str(),
+            "11" | "12" | "13" | "14" | PROTOCOL_VERSION
+        ) || (version == "10" && !suspended),
+        "请在「本地代理」更新 TUN 后台后重试清理"
     );
     Request::RepairRoutes.call().map(|_| ())
 }
 
 pub(crate) fn refresh_dns() -> Result<()> {
     ensure!(
-        matches!(
-            Request::ProtocolVersion.call()?.as_str(),
-            "10" | "11" | "12" | PROTOCOL_VERSION
-        ),
-        "TUN 已退出，请在概览更新 TUN 后台后重试清理 DNS 缓存"
+        dns_cleanup()? != DnsCleanup::UpdateHelper,
+        "TUN 已退出，请在「本地代理」更新 TUN 后台后重试清理 DNS 缓存"
     );
     Request::RefreshDns.call().map(|_| ())
 }
@@ -228,8 +264,11 @@ pub fn setup_status() -> Result<&'static str> {
     let version = Request::ProtocolVersion.call()?;
     Ok(if version == PROTOCOL_VERSION {
         "已就绪"
-    } else if matches!(version.as_str(), "8" | "9" | "10" | "11" | "12") {
-        "可更新（支持系统代理租约与换网恢复）"
+    } else if matches!(
+        version.as_str(),
+        "8" | "9" | "10" | "11" | "12" | "13" | "14"
+    ) {
+        "可更新（支持按出口选择 DNS）"
     } else {
         "版本不匹配"
     })
@@ -615,6 +654,18 @@ pub fn serve() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_checks_the_operation_supported_by_the_installed_helper() {
+        assert_eq!(DnsCleanup::for_version("9"), DnsCleanup::UpdateHelper);
+        for version in ["10", "11", "12", "13", "14"] {
+            assert_eq!(DnsCleanup::for_version(version), DnsCleanup::Refresh);
+        }
+        assert_eq!(
+            DnsCleanup::for_version(PROTOCOL_VERSION),
+            DnsCleanup::RefreshOrResume
+        );
+    }
 
     #[test]
     fn retries_a_failed_family_only_on_a_new_network_config_or_explicit_request() {

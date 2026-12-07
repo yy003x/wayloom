@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 pub const EXAMPLE: &str = include_str!("../../config/sing-box/profile.example.json");
 pub(crate) const TUN_V4: &str = "172.30.254.1";
 pub(crate) const TUN_V6: &str = "fd12:3456:789a::1";
+pub(crate) const SELECTOR_DNS: &str = "wayloom:selector:";
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -267,6 +268,17 @@ impl Profile {
             != "direct"
     }
 
+    fn switches_dns(&self, tag: &str) -> bool {
+        if tag == "selected" {
+            return !self.nodes.is_empty();
+        }
+        self.groups.iter().any(|g| {
+            g.tag == tag
+                && g.outbounds.iter().any(|o| o == "direct")
+                && g.outbounds.iter().any(|o| o != "direct")
+        })
+    }
+
     pub fn dns_upstream(&self) -> Value {
         match &self.dns {
             Some(d) => json!({"type":d.transport,"server":d.server}),
@@ -408,7 +420,22 @@ impl Snapshot {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
             "控制令牌无效"
         );
-        let mut out = vec![json!({"type":"direct","tag":"direct"})];
+        let mut selector_servers = BTreeMap::new();
+        let mut resolver = |outbound: &str| -> String {
+            let initial = if p.remote_outbound(outbound) {
+                "upstream"
+            } else {
+                "uplink"
+            };
+            if p.switches_dns(outbound) {
+                let tag = format!("{SELECTOR_DNS}{outbound}");
+                selector_servers.insert(tag.clone(), initial);
+                tag
+            } else {
+                initial.to_owned()
+            }
+        };
+        let mut out = vec![json!({"type":"direct","tag":"direct","domain_resolver":"uplink"})];
         for n in &p.nodes {
             let mut node = json!({"type":"socks","tag":n.tag,"server":n.server,"server_port":n.port,"version":"5"});
             if n.server.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
@@ -446,7 +473,9 @@ impl Snapshot {
         let mut rules = Vec::new();
         let mut upstream = p.dns_upstream();
         upstream["tag"] = json!("upstream");
-        let mut dns = json!({"servers":[upstream],"final":"upstream","reverse_mapping":true});
+        let final_dns = resolver(fallback);
+        let mut dns = json!({"servers":[upstream],"final":final_dns,"reverse_mapping":true});
+        let mut dns_rules = Vec::new();
         if p.tun {
             let mut addresses = vec![format!("{TUN_V4}/30")];
             let mut excluded = vec!["127.0.0.0/8"];
@@ -459,13 +488,22 @@ impl Snapshot {
             inbound.push(json!({"type":"tun","tag":"tun","address":addresses,
                 "auto_route":true,"strict_route":true,"route_exclude_address":excluded}));
             // 域名映射由用户的路由规则决定，只作用于进入 sing-box 的 DNS 查询。
-            let mut dns_rules = Vec::new();
             let domains = active_rules
                 .iter()
                 .filter(|r| r.action.as_deref() != Some("reject"))
-                .filter_map(Rule::domain_match)
-                .chain((p.mode == RoutingMode::Global).then(|| json!({})));
-            for mut rule in domains {
+                // DNS 请求无法得知后续连接的传输协议，遇到这种分歧时沿用默认出口的解析器。
+                .filter_map(|r| {
+                    Some((
+                        r.domain_match()?,
+                        if r.network.is_some() {
+                            fallback
+                        } else {
+                            r.outbound.as_str()
+                        },
+                    ))
+                })
+                .chain((p.mode == RoutingMode::Global).then(|| (json!({}), fallback)));
+            for (mut rule, outbound) in domains {
                 if !ipv6 {
                     let mut empty = rule.clone();
                     empty["query_type"] = json!(["AAAA"]);
@@ -473,26 +511,55 @@ impl Snapshot {
                     empty["rcode"] = json!("NOERROR");
                     dns_rules.push(empty);
                 }
-                rule["query_type"] = if ipv6 {
+                let mut address = rule.clone();
+                address["query_type"] = if ipv6 {
                     json!(["A", "AAAA"])
                 } else {
                     json!(["A"])
                 };
-                rule["action"] = json!("route");
-                rule["server"] = json!("mapped");
-                rule["rewrite_ttl"] = json!(1);
-                dns_rules.push(rule);
+                address["action"] = json!("route");
+                address["server"] = json!("mapped");
+                address["rewrite_ttl"] = json!(1);
+                dns_rules.push(address);
+                if p.mode.is_rule() {
+                    // HTTPS/SVCB 等真实记录也遵循该域名的出口，以免引入另一线路的地址提示。
+                    rule["action"] = json!("route");
+                    let server = resolver(outbound);
+                    if server.starts_with(SELECTOR_DNS) {
+                        rule["disable_cache"] = json!(true);
+                    }
+                    rule["server"] = json!(server);
+                    dns_rules.push(rule);
+                }
             }
             // 即使新模式不分配 Fake-IP，仍须识别应用缓存中上一模式分配的地址。
             dns["servers"].as_array_mut().unwrap().push(mapped);
-            if !dns_rules.is_empty() {
-                dns["rules"] = json!(dns_rules);
-            }
             rules.push(
                 json!({"inbound":"tun","network":["tcp","udp"],"port":53,"action":"hijack-dns"}),
             );
             rules.push(json!({"inbound":"tun","action":"sniff"}));
             rules.push(json!({"protocol":"dns","action":"hijack-dns"}));
+        }
+        // local 按当前出口网卡读取 macOS 解析器，使用内核拨号以免 DNS 查询回到 TUN。
+        dns["servers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"local","tag":"uplink","prefer_go":true}));
+        for (tag, initial) in selector_servers {
+            let servers = dns["servers"].as_array_mut().unwrap();
+            let mut transport = servers
+                .iter()
+                .find(|s| s["tag"] == initial)
+                .unwrap()
+                .clone();
+            transport["tag"] = json!(tag);
+            servers.push(transport);
+        }
+        if final_dns.starts_with(SELECTOR_DNS) {
+            dns_rules.push(json!({"action":"route","server":final_dns,"disable_cache":true}));
+        }
+        if !dns_rules.is_empty() {
+            dns["rules"] = json!(dns_rules);
         }
         if p.tun && p.nodes.iter().any(Node::is_corplink) {
             // 虚拟机和网关的外层连接必须先于用户配置的公司网段分流。
@@ -525,7 +592,8 @@ impl Snapshot {
                     for later in &active_rules[index..] {
                         if applies(later)
                             && !later.outbound.is_empty()
-                            && p.remote_outbound(&later.outbound)
+                            && (p.remote_outbound(&later.outbound)
+                                || p.switches_dns(&later.outbound))
                             && let Some(mut names) = later.domain_match()
                         {
                             names["invert"] = json!(true);
@@ -538,7 +606,10 @@ impl Snapshot {
                         json!({"type":"logical","mode":"and","rules":conditions})
                     };
                     lookup["action"] = json!("resolve");
-                    lookup["server"] = json!("upstream");
+                    lookup["server"] = json!(final_dns);
+                    if final_dns.starts_with(SELECTOR_DNS) {
+                        lookup["disable_cache"] = json!(true);
+                    }
                     rules.push(lookup);
                 }
             }

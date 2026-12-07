@@ -1,5 +1,6 @@
 mod config;
 mod platform;
+mod speedtest;
 use anyhow::{Context, Result, bail, ensure};
 pub use config::{Profile, Snapshot};
 pub use platform::{dns, manager, service};
@@ -304,22 +305,23 @@ impl Controller {
         let mut needs_helper_update = false;
         let cleanup_detail = if let Some(record) = &record {
             match record.pending() {
-                Ok(None) if !tracked && record.refresh_dns => {
-                    Some(match manager::supports_network_control() {
-                        Ok(true) => {
-                            can_resume_tun = true;
-                            "等待刷新系统 DNS 缓存".into()
-                        }
-                        Ok(false) => {
-                            needs_helper_update = true;
-                            "请更新 TUN 后台后重试清理或恢复 TUN".into()
-                        }
-                        Err(e) => {
-                            needs_helper_update = true;
-                            format!("无法连接 TUN 后台（{e:#}），请修复后台后重试")
-                        }
-                    })
-                }
+                Ok(None) if !tracked && record.refresh_dns => Some(match manager::dns_cleanup() {
+                    Ok(manager::DnsCleanup::RefreshOrResume) => {
+                        can_resume_tun = true;
+                        "等待刷新系统 DNS 缓存".into()
+                    }
+                    Ok(manager::DnsCleanup::Refresh) => {
+                        "等待刷新系统 DNS 缓存，可直接重试清理".into()
+                    }
+                    Ok(manager::DnsCleanup::UpdateHelper) => {
+                        needs_helper_update = true;
+                        "请更新 TUN 后台后重试清理或恢复 TUN".into()
+                    }
+                    Err(e) => {
+                        needs_helper_update = true;
+                        format!("无法连接 TUN 后台（{e:#}），请修复后台后重试")
+                    }
+                }),
                 Ok(reason) => reason,
                 Err(e) => Some(format!("无法确认网络是否释放：{e:#}")),
             }
@@ -487,7 +489,8 @@ impl Controller {
 
     fn replace_tun(&self, previous: &Snapshot, next: &Snapshot, current_build: bool) -> Result<()> {
         release::migrate_tun_proxy(&self.path("tun-system-proxy.json"))?;
-        let reuse = current_build
+        let proxy_release = previous.profile.system_proxy && !next.profile.system_proxy;
+        let reuse = (current_build || (proxy_release && manager::supports_network_control()?))
             && serde_json::to_vec(&previous.tun_kernel())?
                 == serde_json::to_vec(&next.tun_kernel())?
             && self.api(previous, "version").is_ok();
@@ -499,6 +502,8 @@ impl Controller {
         } else {
             let port_changed = previous.profile.mixed_port != next.profile.mixed_port;
             if port_changed {
+                // 更换端口会先释放旧租约，必须提前确认后台能够安装新内核。
+                manager::prepare_tun()?;
                 self.release_listener_proxy(Some(previous))?;
             }
             if let Err(err) = tun::install(next, true) {
@@ -663,7 +668,7 @@ impl Controller {
         // 独立切换只改当前点击的入口；另一个入口以实际接管状态为准。
         if running
             && self.stop_record()?.is_none()
-            && let Some(active) = self.last()?
+            && let Some(mut active) = self.last()?
         {
             // 后台单队列内读取完整状态。正在替换的 TUN 会先完成验收或恢复。
             let state = if active.profile.tun && manager::supports_network_control()? {
@@ -680,6 +685,29 @@ impl Controller {
                     }
                 }
                 NetworkSwitch::SystemProxy => {
+                    if let Some(s) = &state
+                        && s.tun
+                        && !enabled.unwrap_or(!s.proxy)
+                    {
+                        // 释放正在运行的后台租约只需要现有协议，无需读取节点密码或重新校验内核配置。
+                        manager::set_system_proxy(false)?;
+                        if active.profile.system_proxy {
+                            active.profile.system_proxy = false;
+                            private_write(
+                                &self.path("applied.json"),
+                                &serde_json::to_vec(&active)?,
+                            )?;
+                        }
+                        profile.tun = true;
+                        profile.system_proxy = false;
+                        if saved != (true, false) {
+                            private_write(
+                                &self.profile_path,
+                                &serde_json::to_vec_pretty(&profile)?,
+                            )?;
+                        }
+                        return Ok("系统代理已关闭，TUN 继续运行".into());
+                    }
                     profile.tun = match state {
                         Some(s) => s.tun,
                         None => {
@@ -714,7 +742,7 @@ impl Controller {
                 && record.refresh_dns
                 && !self.is_enabled()?
                 && record.pending()?.is_none()
-                && manager::supports_network_control()?;
+                && manager::supports_current_tun()?;
             if !resuming_tun {
                 self.stop_service().context("上次停止尚未完成")?;
             }
@@ -745,13 +773,6 @@ impl Controller {
         {
             return self.stop_without_inlets(&new.profile, save_profile);
         }
-        if new.profile.tun && (on || mode != ApplyMode::Apply) {
-            if !on {
-                self.guard_transition(&new, None)?;
-            }
-            // 在退出当前服务前确认已安装的后台可用。
-            manager::prepare_tun()?;
-        }
         let current_build = match old.as_ref().filter(|_| on) {
             Some(s) if s.profile.tun => tun::current_build()?,
             Some(s) => os::mixed_uses_launcher()? && self.mixed_runtime_matches(s)?,
@@ -779,6 +800,12 @@ impl Controller {
             return Ok("当前配置已生效".into());
         }
         let previous_tun = on && old.as_ref().is_some_and(|s| s.profile.tun) && tun::registered()?;
+        if new.profile.tun && !previous_tun && (on || mode != ApplyMode::Apply) {
+            if !on {
+                self.guard_transition(&new, None)?;
+            }
+            manager::prepare_tun()?;
+        }
         let replace_tun = previous_tun && new.profile.tun;
         let suspend_tun = previous_tun && !new.profile.tun;
         if on && !replace_tun {

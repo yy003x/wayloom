@@ -43,6 +43,8 @@ struct GitHubRelease: Decodable {
   @Published private(set) var message = ""
   let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
 
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
   func applicationDidFinishLaunching(_ notification: Notification) {
     Task {
       while !Task.isCancelled {

@@ -10,6 +10,14 @@ test_updates() (
         tests/update_checks.swift -o "$dir/check-updates"
     "$dir/check-updates"
 )
+test_website_sockets() (
+    dir=$(mktemp -d "$TMPDIR/website-tests.XXXXXX")
+    trap 'rm -rf "$dir"' EXIT
+    DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" \
+        xcrun --sdk macosx swiftc -module-cache-path "$CLANG_MODULE_CACHE_PATH" apps/macos/health/socket.swift \
+        tests/website_sockets.swift -o "$dir/check-website-sockets"
+    "$dir/check-website-sockets"
+)
 case ${1:-} in
     updates) test_updates; exit ;;
     tun) exec /bin/bash tests/tun-service.sh ;;
@@ -21,6 +29,7 @@ case ${1:-} in
 esac
 
 test_updates
+test_website_sockets
 /bin/bash tests/tun-service.sh
 cargo test --workspace --locked
 /bin/bash tests/lifecycle.sh

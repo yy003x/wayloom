@@ -34,6 +34,8 @@ proxy-on               开启 macOS 系统代理
 proxy-off              关闭 macOS 系统代理；TUN 也关闭时停止服务
 profile                查看当前配置
 connections            查看活动连接
+latency-test NODE=出口  测量 Clash 统一延迟，可用 URL 指定测试地址
+speed-test NODE=出口   测量下载、上传和 HTTPS 请求耗时，默认测本机直连
 password NODE=名称     将 SOCKS5 节点密码存入钥匙串
 trace URL=https://目标/   查询本次连接的实际出口
 EOF

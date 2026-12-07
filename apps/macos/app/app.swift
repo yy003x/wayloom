@@ -3,43 +3,9 @@ import Foundation
 import Security
 import SwiftUI
 
-private func call(_ args: [String], _ text: String? = nil) async throws -> String {
+func call(_ args: [String], _ text: String? = nil) async throws -> String {
   try await runTool(
     Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/wayloom"), args, text)
-}
-
-func runTool(_ executable: URL, _ args: [String], _ text: String? = nil) async throws -> String {
-  try await Task.detached {
-    let p = Process()
-    p.executableURL = executable
-    p.arguments = args
-    let output = Pipe()
-    p.standardOutput = output
-    let errors = Pipe()
-    p.standardError = errors
-    let input = Pipe()
-    p.standardInput = text == nil ? FileHandle.nullDevice : input as Any
-    try p.run()
-    let diagnostics = Task.detached { errors.fileHandleForReading.readDataToEndOfFile() }
-    if let text {
-      DispatchQueue.global().async {
-        try? input.fileHandleForWriting.write(contentsOf: Data(text.utf8))
-        try? input.fileHandleForWriting.close()
-      }
-    }
-    let data = output.fileHandleForReading.readDataToEndOfFile()
-    let diagnosticData = await diagnostics.value
-    p.waitUntilExit()
-    let result = String(decoding: data, as: UTF8.self).trimmingCharacters(
-      in: .whitespacesAndNewlines)
-    guard p.terminationStatus == 0 else {
-      throw NSError(
-        domain: "wayloom", code: Int(p.terminationStatus),
-        userInfo: [NSLocalizedDescriptionKey: [result, String(decoding: diagnosticData, as: UTF8.self)]
-          .filter { !$0.isEmpty }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)])
-    }
-    return result
-  }.value
 }
 
 enum RoutingMode: String, CaseIterable, Identifiable {
@@ -123,6 +89,7 @@ struct LiveStatus {
   var overseasURL = ""
   var domesticURL = ""
   var publicURL = ""
+  var corplinkNodes: [String] = []
   var cleanupDetail = ""
   var canResumeTun = false
   var needsHelperUpdate = false
@@ -256,10 +223,11 @@ struct ConnectionRow: Identifiable, Equatable {
   var liveMode: RoutingMode? { service.mode }
   var cleanupDetail: String { service.cleanupDetail }
   var canResumeTun: Bool { service.canResumeTun }
-  var localEndpoint: String {
-    if serviceState == .stopped { return "已关闭" }
-    guard isRunning else { return "状态未知" }
-    return service.mixedPort.map { "127.0.0.1:\($0)" } ?? (loaded ? "127.0.0.1:\(mixedPort)" : "—")
+  var localProxyAddress: String? {
+    // 运行时使用生效端口，停止后使用下次启动的配置，避免复制上次运行的旧地址。
+    let activePort = isRunning ? service.mixedPort : nil
+    let configuredPort = loaded ? mixedPort : nil
+    return (activePort ?? configuredPort).map { "127.0.0.1:\($0)" }
   }
   var nodeCount: Int { nodes.count }
   var ruleCount: Int { ruleSections.reduce(0) { $0 + $1.rows.count } }
@@ -342,6 +310,7 @@ struct ConnectionRow: Identifiable, Equatable {
         next.domesticURL = checks["domestic_url"] as? String ?? ""
         next.publicURL = checks["public_url"] as? String ?? ""
       }
+      next.corplinkNodes = obj["corplink_nodes"] as? [String] ?? []
       next.cleanupDetail =
         obj["cleanup_detail"] as? String ?? obj["tun_error"] as? String ?? ""
       next.canResumeTun = obj["can_resume_tun"] as? Bool == true
@@ -361,7 +330,7 @@ struct ConnectionRow: Identifiable, Equatable {
       let saved = try await call(["panel-profile"])
       let text = try JSONDecoder().decode(String.self, from: Data(saved.utf8))
       if keepingModeEdits && settingsChanged {
-        // 概览切换入口只更新已保存的原文，模式页尚未应用的选择留给用户。
+        // 切换流量入口只更新已保存的原文，模式页尚未应用的选择留给用户。
         profile = text
       } else {
         try applyProfile(text)
@@ -669,51 +638,11 @@ struct ConnectionRow: Identifiable, Equatable {
   }
 }
 
-struct MenuContent: View {
-  @ObservedObject var m: Model
-  @ObservedObject var updates: UpdateChecker
-  @Environment(\.openWindow) var openWindow
-
-  var body: some View {
-    Text("Wayloom · \(m.serviceState.title)")
-    Text("\(m.liveMode?.title ?? m.mode.title) · \(m.localEndpoint)")
-    Divider()
-    Button("打开控制面板") {
-      NSApp.activate(ignoringOtherApps: true)
-      openWindow(id: "dashboard")
-    }
-    if m.serviceState == .localOnly {
-      Button("启动代理") { Task { await m.act("start") } }
-        .disabled(m.busy)
-    }
-    if m.isRunning || m.serviceState == .unhealthy {
-      Button("停止代理") { Task { await m.act("stop") } }
-        .disabled(m.busy)
-    } else if m.serviceState == .cleanup {
-      if m.service.needsHelperUpdate {
-        Button("更新 TUN 后台") { Task { await m.installHelper() } }
-          .disabled(m.busy)
-      }
-      Button("重试清理") { Task { await m.act("stop") } }
-        .disabled(m.busy)
-      if m.canResumeTun {
-        Button("恢复 TUN") { Task { await m.act("start") } }
-          .disabled(m.busy)
-      }
-    } else {
-      Button("启动代理") { Task { await m.act("start") } }
-        .disabled(m.busy || m.serviceState != .stopped || m.settingsChanged)
-    }
-    Divider()
-    UpdateControls(updates: updates)
-    Divider()
-    Button("退出界面") { NSApplication.shared.terminate(nil) }
-  }
-}
-
 @main struct WayloomApp: App {
   @StateObject var model = Model()
   @NSApplicationDelegateAdaptor(UpdateChecker.self) private var updates
+  @Environment(\.openWindow) private var openWindow
+  @State private var menuBarButton: MenuBarButton?
 
   var body: some Scene {
     Window("Wayloom", id: "dashboard") {
@@ -721,25 +650,14 @@ struct MenuContent: View {
     }
     .defaultSize(width: 1060, height: 720)
     .windowStyle(.hiddenTitleBar)
-
-    MenuBarExtra {
-      MenuContent(m: model, updates: updates)
-    } label: {
-      Group {
-        if let icon = Self.menuIcons[menuIconName] {
-          Image(nsImage: icon)
-        } else {
-          // 从源码直接运行、资源未打包时退回系统图标，保证菜单栏仍然可见。
-          Image(systemName: menuIconSymbol)
-        }
+    .onChange(of: menuIconName, initial: true) {
+      if menuBarButton == nil {
+        menuBarButton = MenuBarButton(model: model, openWindow: openWindow)
       }
-      .accessibilityLabel(updates.available == nil ? "Wayloom" : "Wayloom 有新版本")
-      .task {
-        while !Task.isCancelled {
-          if !model.busy { await model.refresh() }
-          try? await Task.sleep(for: .seconds(5))
-        }
-      }
+      let label = updates.available == nil ? "打开 Wayloom 控制面板" : "打开 Wayloom 控制面板，有新版本"
+      let image = Self.menuIcons[menuIconName]
+        ?? NSImage(systemSymbolName: menuIconSymbol, accessibilityDescription: label)
+      menuBarButton?.update(image: image, label: label)
     }
   }
 
@@ -778,4 +696,37 @@ struct MenuContent: View {
     }
     return icons
   }()
+}
+
+@MainActor private final class MenuBarButton: NSObject {
+  private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+  private let openWindow: OpenWindowAction
+  private let refreshTask: Task<Void, Never>
+
+  init(model: Model, openWindow: OpenWindowAction) {
+    self.openWindow = openWindow
+    // 窗口关闭后，菜单栏仍需反映后台代理的状态。
+    refreshTask = Task {
+      while !Task.isCancelled {
+        if !model.busy { await model.refresh() }
+        try? await Task.sleep(for: .seconds(5))
+      }
+    }
+    super.init()
+    item.button?.target = self
+    item.button?.action = #selector(showDashboard)
+    item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+  }
+
+  deinit { refreshTask.cancel() }
+
+  func update(image: NSImage?, label: String) {
+    item.button?.image = image
+    item.button?.setAccessibilityLabel(label)
+  }
+
+  @objc private func showDashboard() {
+    NSApp.activate(ignoringOtherApps: true)
+    openWindow(id: "dashboard")
+  }
 }

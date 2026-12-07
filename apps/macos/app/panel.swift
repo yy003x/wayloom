@@ -3,11 +3,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum PanelPage: String, CaseIterable, Identifiable {
-  case overview = "概览"
+  case localProxy = "本地代理"
   case modes = "代理模式"
-  case config = "节点与规则"
-  case credentials = "凭据"
-  case corplink = "飞连出口"
+  case config = "节点规则"
+  case credentials = "节点密码"
+  case corplink = "飞连内网"
+  case speedTest = "出口测速"
   case connections = "活动连接"
   case logs = "运行日志"
   case settings = "设置"
@@ -16,23 +17,15 @@ enum PanelPage: String, CaseIterable, Identifiable {
 
   var icon: String {
     switch self {
-    case .overview: "gauge.with.dots.needle.50percent"
+    case .localProxy: "gauge.with.dots.needle.50percent"
     case .modes: "arrow.triangle.branch"
     case .config: "slider.horizontal.3"
     case .credentials: "key.fill"
-    case .corplink: "shippingbox.fill"
+    case .corplink: "building.2"
+    case .speedTest: "speedometer"
     case .connections: "point.3.connected.trianglepath.dotted"
     case .logs: "text.alignleft"
     case .settings: "gearshape.fill"
-    }
-  }
-
-  var group: String {
-    switch self {
-    case .overview, .modes: "控制"
-    case .config, .credentials: "配置"
-    case .corplink: "服务"
-    case .connections, .logs, .settings: "诊断"
     }
   }
 }
@@ -41,7 +34,9 @@ struct Panel: View {
   @ObservedObject var m: Model
   @ObservedObject var updates: UpdateChecker
   @StateObject private var corplink = CorpLinkModel()
-  @State private var page: PanelPage = .overview
+  @StateObject private var speedTests = ExitSpeedTests()
+  @StateObject private var healthTests = WebsiteHealthTests()
+  @State private var page: PanelPage = .localProxy
   @State private var visualDraft: ProfileDraft?
   @State private var showRaw = false
   @State private var rawText = ""
@@ -58,8 +53,8 @@ struct Panel: View {
     } detail: {
       VStack(spacing: 0) {
         switch page {
-        case .overview:
-          OverviewPage(m: m, updates: updates, go: { page = $0 }, openVisual: openVisual)
+        case .localProxy:
+          LocalProxyPage(m: m, updates: updates, healthTests: healthTests, go: { page = $0 }, openVisual: openVisual)
         case .modes:
           ModesPage(m: m)
         case .config:
@@ -70,6 +65,8 @@ struct Panel: View {
           CredentialsPage(m: m)
         case .corplink:
           CorpLinkView(model: corplink)
+        case .speedTest:
+          SpeedTestPage(m: m, tests: speedTests)
         case .connections:
           ConnectionsPage(m: m)
         case .logs:
@@ -85,6 +82,8 @@ struct Panel: View {
       .frame(minWidth: 760, minHeight: 540)
     }
     .frame(minWidth: 940, minHeight: 600)
+    .onChange(of: WebsiteHealthPlan(m.service)) { healthTests.reset() }
+    .onChange(of: m.profile) { healthTests.reset() }
     .task {
       await m.readHelperStatus()
       await m.load()
@@ -145,17 +144,14 @@ struct Panel: View {
       Divider().opacity(0.45)
 
       List(selection: $page) {
-        Section("控制") {
-          ForEach([PanelPage.overview, .modes]) { navRow($0) }
+        Section("代理服务") {
+          ForEach([PanelPage.localProxy, .corplink]) { navRow($0) }
         }
-        Section("配置") {
-          ForEach([PanelPage.config, .credentials]) { navRow($0) }
+        Section("代理配置") {
+          ForEach([PanelPage.modes, .config, .credentials]) { navRow($0) }
         }
-        Section("服务") {
-          navRow(.corplink)
-        }
-        Section("诊断") {
-          ForEach([PanelPage.connections, .logs, .settings]) { navRow($0) }
+        Section("网络诊断") {
+          ForEach([PanelPage.connections, .speedTest, .logs]) { navRow($0) }
         }
       }
       .listStyle(.sidebar)
@@ -163,19 +159,22 @@ struct Panel: View {
       Divider().opacity(0.45)
 
       HStack(spacing: 8) {
-        Text("v\(updates.installed ?? "—")")
-          .font(.caption2.monospacedDigit())
-          .foregroundStyle(.tertiary)
-        Spacer()
         Button {
           page = .settings
         } label: {
-          Image(systemName: "gearshape")
-            .font(.system(size: 12, weight: .medium))
+          Label(PanelPage.settings.rawValue, systemImage: PanelPage.settings.icon)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
-        .help("设置")
+        .background(page == .settings ? Color.accentColor.opacity(0.15) : .clear,
+                    in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityAddTraits(page == .settings ? .isSelected : [])
+        Text("v\(updates.installed ?? "—")")
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.tertiary)
       }
       .padding(.horizontal, 16)
       .padding(.vertical, 11)
@@ -237,11 +236,12 @@ struct Panel: View {
   }
 }
 
-// MARK: - 概览
+// MARK: - 本地代理
 
-struct OverviewPage: View {
+struct LocalProxyPage: View {
   @ObservedObject var m: Model
   @ObservedObject var updates: UpdateChecker
+  @ObservedObject var healthTests: WebsiteHealthTests
   let go: (PanelPage) -> Void
   let openVisual: () -> Void
 
@@ -253,8 +253,15 @@ struct OverviewPage: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
-        PageHeader(title: "概览", subtitle: "一个入口，统一公司网络、个人网络与代理出口") {
+        PageHeader(title: PanelPage.localProxy.rawValue, subtitle: "管理本机代理、TUN 和 macOS 系统代理") {
           HStack(spacing: 8) {
+            if m.serviceState == .localOnly || (m.serviceState == .cleanup && m.canResumeTun) {
+              Button(m.serviceState == .localOnly ? "启动代理" : "恢复 TUN") {
+                Task { await m.act("start") }
+              }
+              .buttonStyle(QuietActionStyle())
+              .disabled(m.busy)
+            }
             if m.isRunning || m.serviceState == .unhealthy {
               Button("重启") { Task { await m.restart() } }
                 .buttonStyle(QuietActionStyle())
@@ -279,12 +286,9 @@ struct OverviewPage: View {
           columns: [GridItem(.adaptive(minimum: 148), spacing: 12)], spacing: 12
         ) {
           MetricTile(
-            title: "路由模式", value: m.liveMode?.title ?? m.mode.title,
+            title: PanelPage.modes.rawValue, value: m.liveMode?.title ?? m.mode.title,
             detail: m.isRunning ? "当前生效" : "启动时生效",
             icon: "arrow.triangle.branch", tint: Brand.violet)
-          MetricTile(
-            title: "本地入口", value: m.localEndpoint, detail: "HTTP / SOCKS5",
-            icon: "point.3.connected.trianglepath.dotted", tint: Brand.sky)
           MetricTile(
             title: "TUN", value: m.service.tunText, detail: "虚拟网卡",
             icon: "network", tint: Brand.mint)
@@ -320,7 +324,7 @@ struct OverviewPage: View {
         icon: "arrow.left.arrow.right", tint: Brand.sky)
       liveToggle(.tun, value: m.service.tun,
         title: "TUN 虚拟网卡",
-        subtitle: "接管 TCP / UDP，按当前路由模式选择出口",
+        subtitle: "接管 TCP / UDP，按当前代理模式选择出口",
         icon: "network", tint: Brand.mint)
       liveToggle(.systemProxy, value: m.service.systemProxy,
         title: "macOS 系统代理",
@@ -328,7 +332,7 @@ struct OverviewPage: View {
         icon: "desktopcomputer", tint: Brand.amber)
       Divider().opacity(0.5)
       HStack {
-        Text("路由模式").font(.callout).foregroundStyle(.secondary)
+        Text(PanelPage.modes.rawValue).font(.callout).foregroundStyle(.secondary)
         Spacer()
         StatusPill(text: m.liveMode?.title ?? m.mode.title, tint: Brand.violet)
         Button("调整") { go(.modes) }
@@ -371,28 +375,10 @@ struct OverviewPage: View {
         title: "TUN 后台", value: m.helperStatus, icon: "shield.lefthalf.filled",
         tint: m.helperInstalled ? Brand.mint : Brand.amber)
       KeyValueRow(
-        title: "DNS 上游", value: m.service.dnsUpstream ?? "UDP · 1.1.1.1",
+        title: "代理上游 DNS", value: m.service.dnsUpstream ?? "UDP · 1.1.1.1",
         icon: "globe", tint: Brand.sky, mono: true)
-      if !m.service.companyURL.isEmpty {
-        KeyValueRow(
-          title: "公司探测", value: m.service.companyURL, icon: "building.2",
-          tint: Brand.violet, mono: true)
-      }
-      if !m.service.overseasURL.isEmpty {
-        KeyValueRow(
-          title: "国外探测", value: m.service.overseasURL, icon: "airplane",
-          tint: Brand.sky, mono: true)
-      }
-      if !m.service.domesticURL.isEmpty {
-        KeyValueRow(
-          title: "国内探测", value: m.service.domesticURL, icon: "house",
-          tint: Brand.mint, mono: true)
-      }
-      if !m.service.publicURL.isEmpty {
-        KeyValueRow(
-          title: "其他探测", value: m.service.publicURL, icon: "network",
-          tint: .secondary, mono: true)
-      }
+      Divider().opacity(0.5)
+      WebsiteHealthView(m: m, tests: healthTests)
       if !m.service.tunError.isEmpty || !m.service.systemProxyError.isEmpty {
         Text(
           [m.service.tunError, m.service.systemProxyError]
@@ -479,6 +465,7 @@ struct OverviewPage: View {
 
 struct StatusHero: View {
   @ObservedObject var m: Model
+  @State private var copiedAddress: String?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
@@ -520,7 +507,7 @@ struct StatusHero: View {
         }
 
         HStack(spacing: 9) {
-          heroPill("本地入口", m.localEndpoint, "point.3.connected.trianglepath.dotted")
+          proxyAddress
           heroPill("TUN", m.service.tunText, "network")
           heroPill("系统代理", m.service.systemProxyText, "desktopcomputer")
           Spacer(minLength: 0)
@@ -562,6 +549,43 @@ struct StatusHero: View {
     .shadow(color: Brand.ink.opacity(0.18), radius: 18, y: 8)
   }
 
+  private var proxyAddress: some View {
+    let address = m.localProxyAddress
+    let copied = address != nil && address == copiedAddress
+    return HStack(spacing: 10) {
+      VStack(alignment: .leading, spacing: 3) {
+        Text("本地代理地址 · HTTP / SOCKS5")
+          .font(.caption)
+          .foregroundStyle(.white.opacity(0.75))
+        Text(address ?? "—")
+          .font(.system(.body, design: .monospaced).weight(.semibold))
+          .foregroundStyle(.white)
+          .textSelection(.enabled)
+      }
+      Button {
+        guard let address else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        if pasteboard.setString(address, forType: .string) {
+          copiedAddress = address
+        } else {
+          m.error = "无法将本地代理地址写入剪贴板"
+        }
+      } label: {
+        Label(copied ? "已复制" : "复制地址", systemImage: copied ? "checkmark" : "doc.on.doc")
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .foregroundStyle(.white)
+      .disabled(address == nil)
+    }
+    .task(id: copiedAddress) {
+      guard copiedAddress != nil else { return }
+      try? await Task.sleep(for: .seconds(1.5))
+      if !Task.isCancelled { copiedAddress = nil }
+    }
+  }
+
   private var heroTint: Color {
     switch m.serviceState {
     case .running: Brand.mint
@@ -585,7 +609,7 @@ struct StatusHero: View {
   private var subheadline: String {
     switch m.serviceState {
     case .running:
-      return "\(m.liveMode?.title ?? m.mode.title) · \(m.localEndpoint)"
+      return "当前代理模式为\(m.liveMode?.title ?? m.mode.title)"
     case .localOnly:
       return "可在「当前流量入口」开启 TUN 或系统代理"
     case .stopped:
@@ -765,7 +789,7 @@ struct ModesPage: View {
         title: "本次配置", subtitle: "应用前确认将要生效的内容",
         icon: "checklist", tint: Brand.mint)
       KeyValueRow(
-        title: "路由模式", value: m.mode.title, icon: "arrow.triangle.branch",
+        title: PanelPage.modes.rawValue, value: m.mode.title, icon: "arrow.triangle.branch",
         tint: Brand.violet)
       KeyValueRow(
         title: "分流规则", value: "\(m.ruleCount) 条 · 默认 \(m.displayName(m.fallback))",
@@ -853,7 +877,7 @@ struct ModeCard: View {
   }
 }
 
-// MARK: - 节点与规则
+// MARK: - 节点规则
 
 struct ConfigPage: View {
   @ObservedObject var m: Model
@@ -892,7 +916,7 @@ struct ConfigPage: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
-        PageHeader(title: "节点与规则", subtitle: "查看、导入并编辑个人代理配置") {
+        PageHeader(title: PanelPage.config.rawValue, subtitle: "查看、导入并编辑代理节点和分流规则") {
           HStack(spacing: 8) {
             Button("导入文件…", action: importFile)
               .buttonStyle(QuietActionStyle())
@@ -1163,7 +1187,7 @@ struct RuleRow: View {
   }
 }
 
-// MARK: - 凭据
+// MARK: - 节点密码
 
 struct CredentialsPage: View {
   @ObservedObject var m: Model
@@ -1181,7 +1205,7 @@ struct CredentialsPage: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
-        PageHeader(title: "凭据", subtitle: "密码优先保存在登录钥匙串；配置内 password 会单独提示") {
+        PageHeader(title: PanelPage.credentials.rawValue, subtitle: "管理登录钥匙串中的节点密码，查看配置中已填写密码的节点") {
           Button {
             Task { await m.load() }
           } label: {
@@ -1597,6 +1621,8 @@ struct SettingsPage: View {
           Text("App、控制程序与 sing-box 内核共同完成本机分流；sing-box 以 GPL-3.0 分发，对应源码随正式 DMG 提供。")
             .font(.caption)
             .foregroundStyle(.secondary)
+          Button("退出界面") { NSApp.terminate(nil) }
+            .buttonStyle(QuietActionStyle())
         }
         .card()
       }

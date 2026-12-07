@@ -91,7 +91,7 @@ struct CorpLinkView: View {
 
     var title: String {
       switch self {
-      case .ready: "飞连出口已就绪"
+      case .ready: "飞连内网已就绪"
       case .pending: "等待飞书授权"
       case .failed: "飞连连接失败"
       case .connecting: "飞连正在连接"
@@ -138,7 +138,7 @@ struct CorpLinkView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
-        PageHeader(title: "飞连出口", subtitle: "在 Colima 中运行飞连客户端，为本机提供 SOCKS5 出口") {
+        PageHeader(title: PanelPage.corplink.rawValue, subtitle: "连接公司内网，管理飞连授权和本机 SOCKS5 出口") {
           Button {
             Task { await model.refresh() }
           } label: {
@@ -167,7 +167,7 @@ struct CorpLinkView: View {
         }
 
         Label(
-          "停止飞连时会一并关闭 Colima；如果还有其它容器在运行，Colima 会继续保留。宿主机的 sing-box 和 TUN 由「概览」单独控制。",
+          "停止飞连时，若没有其他容器运行，Colima 也会关闭。可在「本地代理」管理 sing-box 和 TUN。",
           systemImage: "info.circle"
         )
         .font(.caption)
@@ -343,7 +343,7 @@ struct CorpLinkView: View {
       CardTitle(
         title: "接入分流", subtitle: "把公司内网流量交给飞连出口",
         icon: "arrow.triangle.branch", tint: Brand.violet)
-      Text("在「节点与规则」中确认存在 tag 为 corplink、地址为 127.0.0.1:1080 的节点，并让公司网段规则指向该节点。")
+      Text("在「节点规则」中确认存在 tag 为 corplink、地址为 127.0.0.1:1080 的节点，并让公司网段规则指向该节点。")
         .font(.callout)
         .foregroundStyle(.secondary)
       HStack(spacing: 8) {

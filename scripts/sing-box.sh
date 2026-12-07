@@ -12,6 +12,14 @@ if [[ ${1:-} == sing-box && ${2:-} == password ]]; then
     exec /usr/bin/security add-generic-password -U -s local-proxy.socks -a "$NODE" -w
 fi
 select_proxy_cli run
+if [[ $1 == sing-box && ( ${2:-} == latency-test || ${2:-} == speed-test ) ]]; then
+    args=("$2" "${NODE:-direct}")
+    if [[ -n ${CORPLINK_CHECK_URL:-} ]]; then
+        if [[ $2 == latency-test ]]; then args+=(--url); else args+=(--config-url); fi
+        args+=("$CORPLINK_CHECK_URL")
+    fi
+    exec "$cli" "${args[@]}"
+fi
 if [[ $1 == doctor || ( $1 == sing-box && ${2:-} == trace ) ]]; then
     exec /usr/bin/python3 scripts/diagnostics.py "${@: -1}" "$cli"
 fi

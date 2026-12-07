@@ -87,6 +87,7 @@ fn run() -> Result<()> {
         }
         ["service-run", kernel, config] => return service::run(kernel.as_ref(), config.as_ref()),
         ["service-log"] => return service::collect_log(&mut stdin().lock(), ".".as_ref()),
+        ["service-log", config] => return service::collect_with_selector_dns(config.as_ref()),
         ["service-api", config] => return service::serve_tun_api(config.as_ref()),
         ["service-ready", job, config] => return service::ready(job, config.as_ref()),
         _ => {}
@@ -127,7 +128,7 @@ fn run() -> Result<()> {
                     ),
                     Err(e) => println!("物理网卡 DNS 不可用（{e:#}）"),
                 }
-                println!("sing-box 上游：{}", s["dns_upstream"]);
+                println!("代理上游 DNS：{}", s["dns_upstream"]);
             }
         }
         ["sing-box", "start", "--tun"] => println!("{}", c.start_with_tun()?),
@@ -170,8 +171,12 @@ fn run() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&p)?);
         }
         ["connections"] | ["sing-box", "connections"] => println!("{}", c.connections()?),
+        ["latency-test", tag] => println!("{}", c.latency_test(tag, None)?),
+        ["latency-test", tag, "--url", url] => println!("{}", c.latency_test(tag, Some(url))?),
+        ["speed-test", tag] => println!("{}", c.speed_test(tag, None)?),
+        ["speed-test", tag, "--config-url", url] => println!("{}", c.speed_test(tag, Some(url))?),
         [] | ["help"] | ["--help"] => println!(
-            "wayloom status [--json] | profile | connections | sing-box start|stop|check|validate|apply|logs|update|tun-check|tun-on|tun-off|proxy-on|proxy-off|install-helper|uninstall-helper"
+            "wayloom status [--json] | profile | connections | latency-test <节点|direct> [--url HTTP(S)地址] | speed-test <节点|direct> [--config-url HTTPS地址] | sing-box start|stop|check|validate|apply|logs|update|tun-check|tun-on|tun-off|proxy-on|proxy-off|install-helper|uninstall-helper"
         ),
         _ => bail!("不支持的参数；运行 wayloom help"),
     }

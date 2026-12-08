@@ -5,6 +5,9 @@ struct WebsiteHealthPlan: Codable, Equatable {
     let id: String
     let title: String
     let address: String
+
+    static let exitHost = "one.one.one.one"
+    static let exitIP = Self(id: "exit-ip", title: "出口 IP", address: "https://\(exitHost)/cdn-cgi/trace")
   }
 
   enum Inlet: Codable, Equatable {
@@ -23,6 +26,7 @@ struct WebsiteHealthPlan: Codable, Equatable {
   let inlet: Inlet?
   let mode: String?
   let corplink: [String]
+  var directInterface: String? = nil
 }
 
 struct WebsiteHealthResult: Codable {
@@ -35,6 +39,7 @@ struct WebsiteHealthResult: Codable {
   let summary: String
   let routes: [Route]
   let detail: String?
+  var publicIP: String? = nil
 }
 
 struct WebsiteHealthReport: Codable {

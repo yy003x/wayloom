@@ -308,7 +308,7 @@ fn real_ip_domain(pattern: &str) -> (&str, &str) {
 }
 
 impl Profile {
-    fn default_selection(&self) -> &str {
+    pub(crate) fn default_selection(&self) -> &str {
         self.selected
             .as_deref()
             .unwrap_or(match self.groups.as_slice() {

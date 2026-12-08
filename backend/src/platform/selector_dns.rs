@@ -1,4 +1,4 @@
-use super::service::{api_for_pid, ensure_peer};
+use super::service::{api_for_pid, ensure_peer, outbound_chain};
 use crate::config::SELECTOR_DNS;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -150,19 +150,8 @@ impl Router {
             client.read_exact(&mut query)?;
             // 一个查询读取一份活动组快照，包括 selected 指向另一组的情况。
             let state = api_for_pid(self.kernel_pid, self.api_port, &self.secret, "proxies")?;
-            let proxies = state["proxies"].as_object().context("控制端未返回出口组")?;
-            let mut tag = group;
-            let mut visited = HashSet::new();
-            while tag != "direct" {
-                ensure!(visited.insert(tag), "出口组选择形成循环");
-                let proxy = proxies.get(tag).context("控制端缺少当前出口")?;
-                if let Some(next) = proxy["now"].as_str() {
-                    tag = next;
-                } else {
-                    break;
-                }
-            }
-            let port = if tag == "direct" {
+            let chain = outbound_chain(&state, group)?;
+            let port = if chain.last() == Some(&"direct") {
                 self.ports.uplink
             } else {
                 self.ports.upstream

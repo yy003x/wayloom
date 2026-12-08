@@ -263,8 +263,15 @@ fn run() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&c.shareable_profile()?)?);
         }
         ["connections"] | ["sing-box", "connections"] => println!("{}", c.connections()?),
+        ["exit-ip-selections"] => println!("{}", c.exit_ip_selections()?),
+        ["exit-ip-trace", target, node, revision] => {
+            c.exit_ip_trace(target, node, revision.parse()?)?
+        }
         ["latency-test", tag] => println!("{}", c.latency_test(tag, None)?),
         ["latency-test", tag, "--url", url] => println!("{}", c.latency_test(tag, Some(url))?),
+        ["website-latency", inlet] => {
+            println!("{}", c.website_latency(inlet, &read_input(1 << 16)?)?)
+        }
         ["speed-test", tag] => println!("{}", c.speed_test(tag, None)?),
         ["speed-test", tag, "--config-url", url] => println!("{}", c.speed_test(tag, Some(url))?),
         [] | ["help"] | ["--help"] => println!(

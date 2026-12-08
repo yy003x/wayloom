@@ -387,6 +387,8 @@ struct LocalProxyPage: View {
         title: "代理上游 DNS", value: m.service.dnsUpstream ?? "—",
         icon: "globe", tint: Brand.sky, mono: true)
       Divider().opacity(0.5)
+      ExitIPView(m: m)
+      Divider().opacity(0.5)
       WebsiteHealthView(m: m, tests: healthTests)
       if !m.service.tunError.isEmpty || !m.service.systemProxyError.isEmpty {
         Text(

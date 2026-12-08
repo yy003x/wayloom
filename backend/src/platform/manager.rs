@@ -207,6 +207,16 @@ pub(crate) fn supports_tun_profile(profile: &Profile) -> Result<bool> {
     Ok(is_installed()? && accepts_profile(&Request::ProtocolVersion.call()?, profile))
 }
 
+pub(crate) fn running_tun_supports_proxies() -> Result<bool> {
+    let running = service::tun_api("version")?;
+    if let Some(supported) = running["wayloom_proxies"].as_bool() {
+        return Ok(supported);
+    }
+    // 早期的 19 版已支持 p，但没有声明能力。仅在运行 slot 与该后台匹配时采信其协议。
+    Ok(Request::ProtocolVersion.call()? == PROTOCOL_VERSION
+        && tun::matches_build(&Request::Build.call()?)?)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum DnsCleanup {
     UpdateHelper,

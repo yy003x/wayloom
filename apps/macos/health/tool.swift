@@ -1,17 +1,28 @@
 import Foundation
 
-private func readPipe(_ pipe: Pipe) async throws -> Data {
+private func readPipe(_ pipe: Pipe, limit: Int? = nil) async throws -> Data {
   try await withCheckedThrowingContinuation { continuation in
     DispatchQueue.global().async {
-      continuation.resume(with: Result { try pipe.fileHandleForReading.readToEnd() ?? Data() })
+      continuation.resume(with: Result {
+        let reader = pipe.fileHandleForReading
+        guard let limit else { return try reader.readToEnd() ?? Data() }
+        defer { try? reader.close() }
+        var data = Data()
+        while let chunk = try reader.read(upToCount: limit + 1 - data.count), !chunk.isEmpty {
+          data.append(chunk)
+          guard data.count <= limit else { throw URLError(.dataLengthExceedsMaximum) }
+        }
+        return data
+      })
     }
   }
 }
 
 func runTool(_ executable: URL, _ args: [String], _ text: String? = nil,
-             timeout: Duration? = nil) async throws -> String {
-  try await Task.detached {
-    let p = Process()
+             timeout: Duration? = nil, outputLimit: Int? = nil, cancellable: Bool = false) async throws -> String {
+  let p = Process()
+  let worker = Task.detached {
+    try Task.checkCancellation()
     p.executableURL = executable
     p.arguments = args
     let output = Pipe()
@@ -27,12 +38,13 @@ func runTool(_ executable: URL, _ args: [String], _ text: String? = nil,
       completion.finish()
     }
     try p.run()
+    if Task.isCancelled && p.isRunning { p.terminate() }
     let timer = timeout.map { delay in Task {
       try await Task.sleep(for: delay)
       if p.isRunning { p.terminate() }
     } }
     defer { timer?.cancel() }
-    async let stdout = readPipe(output)
+    async let stdout = readPipe(output, limit: outputLimit)
     async let stderr = readPipe(errors)
     if let text {
       DispatchQueue.global().async {
@@ -52,5 +64,13 @@ func runTool(_ executable: URL, _ args: [String], _ text: String? = nil,
           .filter { !$0.isEmpty }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)])
     }
     return result
-  }.value
+  }
+  return try await withTaskCancellationHandler {
+    try await worker.value
+  } onCancel: {
+    if cancellable {
+      worker.cancel()
+      if p.isRunning { p.terminate() }
+    }
+  }
 }

@@ -48,7 +48,7 @@ cp config/sing-box/rules/*.txt "$bundle/Resources/rule-data/"
 cp packaging/macos/GPL-3.0.txt "$prefix/.brew/sing-box.rb" "$prefix/sbom.spdx.json" "$bundle/Resources/"
 /bin/bash "$root/scripts/package/corplink.sh" "$bundle/Resources/corplink" "$mode"
 xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
-    -file-prefix-map "$root=/src/wayloom" apps/macos/app/*.swift apps/macos/health/{types,tool}.swift -o "$bundle/MacOS/Wayloom"
+    -file-prefix-map "$root=/src/wayloom" apps/macos/app/*.swift apps/macos/health/{types,tool,ipcheck}.swift -o "$bundle/MacOS/Wayloom"
 # 明文 HTTP 只授权给接收探测网址的独立进程，主 App 继续使用系统默认传输策略。
 xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
     -file-prefix-map "$root=/src/wayloom" apps/macos/health/*.swift \

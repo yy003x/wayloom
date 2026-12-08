@@ -6,7 +6,7 @@ extension WebsiteHealthPlan {
       Target(id: "company", title: "公司内网", address: status.companyURL),
       Target(id: "overseas", title: "国外网站", address: status.overseasURL),
       Target(id: "domestic", title: "国内网站", address: status.domesticURL),
-      Target(id: "public", title: "公网探测", address: status.publicURL),
+      Target(id: "public", title: "本机直连", address: status.publicURL),
     ].filter { !$0.address.isEmpty }
     mode = status.mode?.rawValue
     corplink = status.corplinkNodes
@@ -39,11 +39,21 @@ extension WebsiteHealthPlan {
   }
 
   func start(_ plan: WebsiteHealthPlan) {
-    guard !running, plan.inlet != nil, !plan.targets.isEmpty else { return }
+    guard !running, plan.inlet != nil || plan.directInterface != nil, !plan.targets.isEmpty else { return }
     results = [:]
     date = .now
     running = true
     work = Task {
+      guard !Task.isCancelled else { return }
+      if let interface = plan.directInterface {
+        let kernel = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/sing-box")
+        let result = await ExitIPProbe.direct(on: interface, kernel: kernel)
+        guard !Task.isCancelled else { return }
+        results[WebsiteHealthPlan.Target.exitIP.id] = result
+        running = false
+        work = nil
+        return
+      }
       let process = Process()
       process.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/wayloom-health")
       let input = Pipe(), output = Pipe()
@@ -89,7 +99,7 @@ struct WebsiteHealthView: View {
     VStack(alignment: .leading, spacing: 11) {
       HStack {
         VStack(alignment: .leading, spacing: 2) {
-          Text("网站连通性").font(.callout.weight(.semibold))
+          Text("网站延迟").font(.callout.weight(.semibold))
           if let inlet = plan.inlet {
             Text([inlet.title, m.service.mode?.title].compactMap { $0 }.joined(separator: " · "))
               .font(.caption).foregroundStyle(.secondary)
@@ -97,14 +107,14 @@ struct WebsiteHealthView: View {
         }
         Spacer(minLength: 4)
         Button { tests.start(plan) } label: {
-          Label(tests.running ? "测试中" : "Ping 测试", systemImage: "waveform.path.ecg")
+          Label(tests.running ? "测试中" : "测延迟", systemImage: "waveform.path.ecg")
         }
         .buttonStyle(QuietActionStyle())
         .disabled(m.busy || tests.running || plan.inlet == nil || plan.targets.isEmpty)
-        .help("并发访问已配置的网址，检查 HTTP 响应和实际出口")
+        .help("先发送 HEAD 预热，显示复用连接的请求耗时和实际出口。新建连接的结果标记为「含建连」。")
       }
       if plan.inlet == nil {
-        Text(m.isRunning ? "等待读取可用的流量入口" : "代理运行后可以测试网站连通性")
+        Text(m.isRunning ? "等待读取可用的流量入口" : "代理运行后可以测试网站延迟")
           .font(.caption).foregroundStyle(.secondary)
       } else if plan.targets.isEmpty {
         Text("可在「节点规则」中配置探测网址").font(.caption).foregroundStyle(.secondary)
@@ -138,9 +148,7 @@ struct WebsiteHealthView: View {
                 plan.corplink.contains(tag) ? "飞连（\(tag)）" : m.displayName(tag)
               }
               let host = result.routes.count > 1 ? "\(route.host) · " : ""
-              if names != nil || result.routes.count > 1 || result.state == .failed {
-                Text(host + (names?.joined(separator: " → ") ?? "出口未核实")).textSelection(.enabled)
-              }
+              Text(host + (names?.joined(separator: " → ") ?? "出口未核实")).textSelection(.enabled)
             }
             if let detail = result.detail {
               Text(detail).foregroundStyle(result.state == .failed ? Brand.rose : Brand.amber)

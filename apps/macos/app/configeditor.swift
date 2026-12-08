@@ -456,7 +456,7 @@ struct ConfigEditorSheet: View {
           TextField("https://www.baidu.com/", text: checkBinding(\.domesticURL))
             .textFieldStyle(.roundedBorder)
         }
-        editorField("公网探测", hint: "各模式通用") {
+        editorField("公网探测", hint: "「本机直连」延迟使用此网址") {
           TextField("https://www.apple.com/library/test/success.html", text: $draft.tunChecks.publicURL)
             .textFieldStyle(.roundedBorder)
         }

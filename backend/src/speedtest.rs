@@ -1,6 +1,7 @@
+mod exit_ip;
 mod latency;
 
-use crate::{Controller, config::RoutingMode, platform::macos};
+use crate::{Controller, Snapshot, config::RoutingMode, platform::macos};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -13,8 +14,12 @@ use std::{
 
 impl Controller {
     fn speed_test_config(&self, tag: &str) -> Result<Value> {
+        self.node_probe_config(self.unresolved_snapshot(self.profile()?)?, tag)
+    }
+
+    fn node_probe_config(&self, mut snapshot: Snapshot, tag: &str) -> Result<Value> {
         // 只为被测节点读取凭据，沿用正式出口的 DNS、回环绑定和物理网卡选择。
-        let mut p = self.profile()?;
+        let p = &mut snapshot.profile;
         p.nodes.retain(|node| node.tag == tag);
         ensure!(
             tag == "direct" || p.nodes.len() == 1,
@@ -28,7 +33,8 @@ impl Controller {
         p.local_rules.clear();
         p.selected = None;
         p.fallback = tag.to_owned();
-        let mut cfg = self.snapshot(p)?.render()?;
+        p.validate()?;
+        let mut cfg = snapshot.render()?;
         Ok(json!({
             "log": {"level": "error"},
             "dns": cfg["dns"].take(),

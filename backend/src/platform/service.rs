@@ -367,20 +367,54 @@ pub fn serve_tun_api(config: &Path) -> Result<()> {
         let endpoint = match op[0] {
             b'v' => "version",
             b'c' => "connections",
+            b'p' => "proxies",
             _ => continue,
         };
-        let reply = config_api(tun::JOB, config, endpoint).map_err(|e| format!("{e:#}"));
+        let reply = config_api(tun::JOB, config, endpoint)
+            .map(|mut value| {
+                if endpoint == "version" && value.is_object() {
+                    value["wayloom_proxies"] = Value::Bool(true);
+                }
+                value
+            })
+            .map_err(|e| format!("{e:#}"));
         let _ = serde_json::to_writer(&mut stream, &reply);
     }
     Ok(())
 }
 
 pub(crate) fn tun_api(endpoint: &str) -> Result<Value> {
+    let op = match endpoint {
+        "version" => b'v',
+        "connections" => b'c',
+        "proxies" => b'p',
+        _ => anyhow::bail!("未知的 TUN 查询"),
+    };
     let mut stream = UnixStream::connect(TUN_SOCKET)?;
     stream.set_read_timeout(Some(Duration::from_secs(4)))?;
-    stream.write_all(if endpoint == "version" { b"v" } else { b"c" })?;
+    stream.write_all(&[op])?;
     let reply: Result<Value, String> = serde_json::from_reader(stream)?;
     reply.map_err(anyhow::Error::msg)
+}
+
+pub(crate) fn outbound_chain<'a>(state: &'a Value, mut tag: &'a str) -> Result<Vec<&'a str>> {
+    let proxies = state["proxies"].as_object().context("控制端未返回出口组")?;
+    let mut chain = Vec::new();
+    loop {
+        ensure!(!chain.contains(&tag), "出口组选择形成循环");
+        chain.push(tag);
+        if tag == "direct" {
+            return Ok(chain);
+        }
+        let proxy = proxies
+            .get(tag)
+            .with_context(|| format!("控制端缺少出口 {tag}"))?;
+        match proxy["now"].as_str() {
+            Some("") => anyhow::bail!("出口组 {tag} 尚未选中节点"),
+            Some(next) => tag = next,
+            None => return Ok(chain),
+        }
+    }
 }
 
 #[cfg(test)]

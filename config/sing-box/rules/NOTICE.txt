@@ -1,4 +1,4 @@
-Wayloom 1.1 中国大陆直连规则快照（2026-12-07）
+Wayloom 中国大陆直连规则快照（2026-12-07）
 
 geosite-cn.srs 由 SagerNet/sing-geosite 从 V2Fly domain-list-community 生成。
 来源 https://github.com/SagerNet/sing-geosite/tree/2e7430fc56a8e24d8311220dd891af95fe91dd9b

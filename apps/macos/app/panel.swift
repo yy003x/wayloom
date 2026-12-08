@@ -72,7 +72,7 @@ struct Panel: View {
         case .logs:
           LogsPage(m: m)
         case .settings:
-          SettingsPage(m: m, updates: updates, helperChanged: { Task { await m.readHelperStatus() } })
+          SettingsPage(m: m, updates: updates)
         }
         if !m.error.isEmpty || !m.notice.isEmpty {
           messageBar
@@ -88,14 +88,13 @@ struct Panel: View {
       m.editingConfiguration = visualDraft != nil || showRaw || showSubscription
     }
     .task {
-      await m.readHelperStatus()
       do { _ = try await call(["secure-legacy-snapshot"]) }
       catch { m.error = "升级本机凭据快照失败。\(error.localizedDescription)" }
       await m.load(clearError: false)
       var tick = 0
       while !Task.isCancelled {
         if !m.busy { await m.refresh() }
-        if tick % 6 == 0 { await m.readHelperStatus() }
+        if !m.busy && tick > 0 && tick % 6 == 0 { await m.readHelperStatus() }
         tick += 1
         try? await Task.sleep(for: .seconds(5))
       }
@@ -377,15 +376,15 @@ struct LocalProxyPage: View {
           title: "服务健康", subtitle: "后台、DNS 与分流探测",
           icon: "heart.text.square", tint: Brand.mint)
         Spacer(minLength: 8)
-        Button(m.helperInstalled ? "更新后台" : "安装后台") {
-          Task { await m.installHelper() }
+        if let action = m.helperState.recoveryAction {
+          Button(action) { Task { await m.repairHelper() } }
+            .buttonStyle(QuietActionStyle())
+            .disabled(m.busy)
         }
-        .buttonStyle(QuietActionStyle())
-        .disabled(m.busy)
       }
       KeyValueRow(
-        title: "TUN 后台", value: m.helperStatus, icon: "shield.lefthalf.filled",
-        tint: m.helperInstalled ? Brand.mint : Brand.amber)
+        title: "TUN 服务", value: m.helperStatus, icon: "shield.lefthalf.filled",
+        tint: m.helperState == .ready ? Brand.mint : .secondary)
       KeyValueRow(
         title: "代理上游 DNS", value: m.service.dnsUpstream ?? "UDP · 1.1.1.1",
         icon: "globe", tint: Brand.sky, mono: true)
@@ -645,7 +644,7 @@ struct StatusHero: View {
   }
 
   private var primaryTitle: String {
-    if m.service.needsHelperUpdate { return "更新 TUN 后台" }
+    if m.service.needsHelperUpdate { return "修复 TUN 服务" }
     return switch m.serviceState {
     case .cleanup: "重试清理"
     case .running, .localOnly: "停止"
@@ -657,7 +656,7 @@ struct StatusHero: View {
   private func primaryAction() {
     Task {
       if m.service.needsHelperUpdate {
-        await m.installHelper()
+        await m.repairHelper()
         return
       }
       switch m.serviceState {
@@ -1538,7 +1537,6 @@ struct LogsPage: View {
 struct SettingsPage: View {
   @ObservedObject var m: Model
   @ObservedObject var updates: UpdateChecker
-  let helperChanged: () -> Void
   @State private var confirmUninstall = false
 
   private let home = FileManager.default.homeDirectoryForCurrentUser
@@ -1554,35 +1552,6 @@ struct SettingsPage: View {
 
         VStack(alignment: .leading, spacing: 13) {
           CardTitle(
-            title: "TUN 后台", subtitle: "首次启动 TUN 需要管理员批准一次",
-            icon: "shield.lefthalf.filled", tint: Brand.mint)
-          KeyValueRow(
-            title: "当前状态", value: m.helperStatus,
-            icon: m.helperInstalled ? "checkmark.seal.fill" : "exclamationmark.triangle.fill",
-            tint: m.helperInstalled ? Brand.mint : Brand.amber)
-          HStack(spacing: 8) {
-            Button(m.helperInstalled ? "安装或更新后台…" : "安装 TUN 后台…") {
-              Task {
-                await m.installHelper()
-                helperChanged()
-              }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(m.busy)
-            Button("卸载后台…") { confirmUninstall = true }
-              .buttonStyle(QuietActionStyle())
-              .disabled(!m.helperInstalled || m.busy)
-            Spacer()
-            if m.busy { ProgressView().controlSize(.small) }
-          }
-          Text("后台只运行管理员批准时复制的控制程序和 sing-box 内核。卸载前需要先关闭 TUN。")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-        .card()
-
-        VStack(alignment: .leading, spacing: 13) {
-          CardTitle(
             title: "软件更新", subtitle: "从 GitHub 正式 Release 检查新版本",
             icon: "arrow.down.circle", tint: Brand.sky)
           KeyValueRow(
@@ -1591,6 +1560,35 @@ struct SettingsPage: View {
           UpdateControls(updates: updates)
           Link("打开发布页", destination: URL(string: "https://github.com/yy003x/wayloom/releases")!)
             .font(.caption)
+        }
+        .card()
+
+        VStack(alignment: .leading, spacing: 13) {
+          CardTitle(
+            title: "TUN 服务", subtitle: "首次开启 TUN 时安装，之后随 Wayloom 更新",
+            icon: "shield.lefthalf.filled", tint: Brand.mint)
+          KeyValueRow(
+            title: "当前状态", value: m.helperStatus, icon: "shield.lefthalf.filled",
+            tint: m.helperState == .ready ? Brand.mint : .secondary)
+          HStack(spacing: 8) {
+            if let action = m.helperState.recoveryAction {
+              Button(action) { Task { await m.repairHelper() } }
+                .buttonStyle(QuietActionStyle())
+                .disabled(m.busy)
+            }
+            if m.helperState.installed {
+              Button("卸载 TUN 服务…") { confirmUninstall = true }
+                .buttonStyle(QuietActionStyle())
+                .disabled(m.busy || m.service.tun == true)
+            }
+            if let activity = m.helperActivity {
+              ProgressView().controlSize(.small)
+              Text(activity).font(.caption)
+            }
+          }
+          if m.helperState.installed && m.service.tun == true {
+            Text("关闭 TUN 后可以卸载服务。").font(.caption).foregroundStyle(.secondary)
+          }
         }
         .card()
 
@@ -1635,12 +1633,9 @@ struct SettingsPage: View {
       }
       .padding(24)
     }
-    .confirmationDialog("卸载 TUN 后台？", isPresented: $confirmUninstall) {
-      Button("卸载后台", role: .destructive) {
-        Task {
-          await m.uninstallHelper()
-          helperChanged()
-        }
+    .confirmationDialog("卸载 TUN 服务？", isPresented: $confirmUninstall) {
+      Button("卸载 TUN 服务", role: .destructive) {
+        Task { await m.act("uninstall-helper") }
       }
       Button("取消", role: .cancel) {}
     } message: {

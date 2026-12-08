@@ -1,5 +1,40 @@
 import SwiftUI
 
+enum TUNServiceStatus: String, Decodable {
+  case missing, ready, update, reload, incompatible, loading, unavailable
+
+  var title: String {
+    switch self {
+    case .missing: "首次开启 TUN 时安装"
+    case .ready: "已就绪"
+    case .update: "服务待更新"
+    case .reload: "运行中的 TUN 待更新"
+    case .incompatible: "服务协议不兼容，请检查 Wayloom 版本"
+    case .loading: "读取中"
+    case .unavailable: "无法读取"
+    }
+  }
+
+  var installed: Bool {
+    switch self {
+    case .ready, .update, .reload, .incompatible: true
+    default: false
+    }
+  }
+
+  var recoveryAction: String? {
+    switch self {
+    case .update, .reload: "重试更新 TUN 服务"
+    case .unavailable: "修复 TUN 服务…"
+    default: nil
+    }
+  }
+
+  func shouldUpdateOnLaunch(build: String, lastAttempt: String?) -> Bool {
+    (self == .update || self == .reload) && build != lastAttempt
+  }
+}
+
 struct GitHubRelease: Decodable {
   struct Asset: Decodable {
     let name: String

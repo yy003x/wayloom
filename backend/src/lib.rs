@@ -618,15 +618,29 @@ impl Controller {
             }
             Change::Panel(text) => {
                 let edit: PanelEdit = serde_json::from_str(&text)?;
-                self.apply_profile(edit.merge(&self.profile_text()?)?, ApplyMode::Apply, true)
+                let profile = edit.merge(&self.profile_text()?)?;
+                if profile.tun
+                    && self.is_enabled()?
+                    && !tun::registered()?
+                    && self.stop_record()?.is_none()
+                {
+                    manager::install_for_app()?;
+                }
+                self.apply_profile(profile, ApplyMode::Apply, true)
             }
             Change::Network(switch, enabled) => self.apply_network(switch, enabled),
             Change::Import(request) => self.apply_import_locked(request),
         }
     }
     fn apply_action(&self, op: &str, edit: Option<&str>) -> Result<String> {
-        if op == "stop" {
-            return self.stop_service();
+        match op {
+            "stop" => return self.stop_service(),
+            "panel-sync-helper" => return self.sync_installed_helper(),
+            "panel-tun-on" => {
+                manager::install_for_app()?;
+                return self.apply_network(NetworkSwitch::Tun, Some(true));
+            }
+            _ => {}
         }
         let p: Profile = if let Some(text) = edit {
             serde_json::from_str(text)?
@@ -635,10 +649,38 @@ impl Controller {
         };
         let mode = match op {
             "start" => ApplyMode::Start,
+            "panel-start" => {
+                if p.tun && (!self.is_enabled()? || self.stop_record()?.is_some()) {
+                    manager::install_for_app()?;
+                }
+                ApplyMode::Start
+            }
             "apply" => ApplyMode::Apply,
             _ => bail!("未知操作"),
         };
         self.apply_profile(p, mode, edit.is_some())
+    }
+
+    fn sync_installed_helper(&self) -> Result<String> {
+        if !manager::update_if_installed()? {
+            return Ok("首次开启 TUN 时将安装服务".into());
+        }
+        // 在配置锁内核对实时状态。同步 App 时不能开启已停止的 TUN 或写入启动偏好。
+        if self.stop_record()?.is_none() && tun::loaded()? && !tun::current_build()? {
+            release::migrate_tun_proxy(&self.path("tun-system-proxy.json"))?;
+            tun::refresh_network()?;
+            if !tun::current_build()? {
+                // 早期后台没有保存可供新内核重载的快照，使用上次生效的配置迁移。
+                let active = self.last()?.context("缺少上次生效的 TUN 配置")?;
+                ensure!(active.profile.tun, "上次生效的配置与当前 TUN 不符");
+                let mut candidate = active.clone();
+                self.resolve_credentials(&mut candidate)?;
+                self.check_snapshot(&candidate)?;
+                self.seal_credentials(&mut candidate)?;
+                self.activate_profile(&candidate, ApplyMode::Apply, Some(active))?;
+            }
+        }
+        Ok("TUN 服务已就绪".into())
     }
 
     fn stop_service(&self) -> Result<String> {

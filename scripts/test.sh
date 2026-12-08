@@ -6,7 +6,7 @@ test_updates() (
     dir=$(mktemp -d "$TMPDIR/update-tests.XXXXXX")
     trap 'rm -rf "$dir"' EXIT
     DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" \
-        xcrun --sdk macosx swiftc -module-cache-path "$CLANG_MODULE_CACHE_PATH" apps/macos/app/updates.swift \
+        xcrun --sdk macosx swiftc -module-cache-path "$CLANG_MODULE_CACHE_PATH" apps/macos/app/updates.swift apps/macos/health/tool.swift \
         tests/update_checks.swift -o "$dir/check-updates"
     "$dir/check-updates"
 )

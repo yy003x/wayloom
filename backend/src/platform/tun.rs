@@ -54,6 +54,13 @@ pub(crate) fn registered() -> Result<bool> {
 }
 
 pub(crate) fn current_build() -> Result<bool> {
+    match Request::Build.call() {
+        Ok(build) => matches_build(&build),
+        Err(_) => Ok(false),
+    }
+}
+
+pub(super) fn matches_build(build: &str) -> Result<bool> {
     if !Path::new(INSTALLED).try_exists()? {
         return Ok(false);
     }
@@ -61,9 +68,7 @@ pub(crate) fn current_build() -> Result<bool> {
         output(Command::new("/usr/bin/plutil").args(["-convert", "json", "-o", "-", INSTALLED]))?;
     let value: serde_json::Value = serde_json::from_str(&plist)?;
     // 对照已经由管理员安装的版本。不同客户端可以共用同一套后台程序。
-    Ok(Request::Build.call().is_ok_and(|build| {
-        value["EnvironmentVariables"]["LOCAL_PROXY_BUILD"].as_str() == Some(&build)
-    }))
+    Ok(value["EnvironmentVariables"]["LOCAL_PROXY_BUILD"].as_str() == Some(build))
 }
 
 pub(crate) fn start(s: &Snapshot) -> Result<()> {

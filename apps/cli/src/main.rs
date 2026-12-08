@@ -68,6 +68,13 @@ fn run() -> Result<()> {
             println!("{}", manager::setup_status()?);
             return Ok(());
         }
+        ["sing-box", "helper-status", "--for-build", build] => {
+            println!(
+                "{}",
+                serde_json::to_string(&manager::helper_status(Some(build))?)?
+            );
+            return Ok(());
+        }
         ["sing-box", "install-helper"] => {
             manager::install()?;
             println!("专用后台服务已就绪");
@@ -126,6 +133,9 @@ fn run() -> Result<()> {
                 }
                 println!("代理上游 DNS：{}", s["dns_upstream"]);
             }
+        }
+        [op @ ("panel-start" | "panel-tun-on" | "panel-sync-helper")] => {
+            println!("{}", c.action(op, None)?)
         }
         ["sing-box", "start", "--tun"] => println!("{}", c.start_with_tun()?),
         ["sing-box", op @ ("start" | "stop" | "apply")] => println!("{}", c.action(op, None)?),

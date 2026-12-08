@@ -197,6 +197,7 @@ struct ConnectionRow: Identifiable, Equatable {
   @Published var statusError = ""
   @Published var busy = false
   @Published var busyLabel = ""
+  @Published private(set) var helperActivity: String?
 
   @Published var mode = RoutingMode.rule
   @Published var selected = "direct"
@@ -213,8 +214,11 @@ struct ConnectionRow: Identifiable, Equatable {
   @Published var rawLoaded = false
   var editingConfiguration = false
 
-  @Published var helperStatus = "读取中"
-  @Published var helperInstalled = false
+  @Published private(set) var helperState = TUNServiceStatus.loading
+  @Published private(set) var helperIssue = ""
+  private var helperRead = 0
+  private let helperAttemptKey = "WayloomTUNUpdateAttempt"
+  var helperStatus: String { helperIssue.isEmpty ? helperState.title : helperIssue }
   @Published var storedCredentials: Set<String> = []
   @Published var subscription: SubscriptionInfo?
   @Published var profileURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/local-proxy/profile.json")
@@ -272,13 +276,35 @@ struct ConnectionRow: Identifiable, Equatable {
   }
 
   func readHelperStatus() async {
+    helperRead += 1
+    let read = helperRead
     do {
-      helperStatus = try await call(["sing-box", "helper-status"])
-      helperInstalled = helperStatus != "待安装"
+      guard let build = Bundle.main.object(forInfoDictionaryKey: "WayloomTUNBuild") as? String else {
+        throw NSError(domain: "wayloom", code: 1, userInfo: [
+          NSLocalizedDescriptionKey: "安装包缺少 TUN 服务版本信息，请重新安装 Wayloom。"])
+      }
+      let response = try await call(["sing-box", "helper-status", "--for-build", build])
+      let state = try JSONDecoder().decode(TUNServiceStatus.self, from: Data(response.utf8))
+      guard read == helperRead else { return }
+      helperState = state
+      helperIssue = ""
+      if state == .ready { UserDefaults.standard.removeObject(forKey: helperAttemptKey) }
     } catch {
-      helperStatus = "无法读取"
-      helperInstalled = false
+      guard read == helperRead else { return }
+      helperState = .unavailable
+      helperIssue = error.localizedDescription
     }
+  }
+
+  func updateHelperOnLaunch() async {
+    await readHelperStatus()
+    guard !busy,
+          let build = Bundle.main.object(forInfoDictionaryKey: "WayloomTUNBuild") as? String,
+          helperState.shouldUpdateOnLaunch(build: build, lastAttempt: UserDefaults.standard.string(forKey: helperAttemptKey))
+    else { return }
+    // 取消授权或验收失败后保留手动重试入口，重新打开窗口不会反复请求密码。
+    UserDefaults.standard.set(build, forKey: helperAttemptKey)
+    _ = await act("sync-helper")
   }
 
   func refresh() async {
@@ -444,14 +470,21 @@ struct ConnectionRow: Identifiable, Equatable {
     guard !busy else { return false }
     busy = true
     busyLabel = busyText(for: op)
+    if ["sync-helper", "install-helper", "uninstall-helper"].contains(op) {
+      helperActivity = busyLabel
+    }
     defer {
       busy = false
       busyLabel = ""
+      helperActivity = nil
     }
+    var succeeded = true
     do {
       if op == "update" {
         let data = try JSONSerialization.data(withJSONObject: ["changes": changedSettings])
         notice = try await call(["panel-update"], String(decoding: data, as: UTF8.self))
+      } else if ["start", "tun-on", "sync-helper"].contains(op) {
+        notice = try await call(["panel-" + op])
       } else {
         notice = try await call(["sing-box", op])
       }
@@ -464,19 +497,22 @@ struct ConnectionRow: Identifiable, Equatable {
       }
     } catch {
       self.error = error.localizedDescription
-      await refresh()
-      return false
+      succeeded = false
+    }
+    if ["start", "tun-on", "install-helper", "uninstall-helper", "sync-helper"].contains(op) {
+      await readHelperStatus()
     }
     await refresh()
-    return true
+    return succeeded
   }
 
   private func busyText(for op: String) -> String {
     switch op {
     case "start": return "正在启动代理…"
     case "stop": return "正在停止并释放网络接管…"
-    case "install-helper": return "正在安装 TUN 后台…"
-    case "uninstall-helper": return "正在卸载 TUN 后台…"
+    case "sync-helper": return "正在同步 TUN 服务…"
+    case "install-helper": return "正在准备 TUN 服务…"
+    case "uninstall-helper": return "正在卸载 TUN 服务…"
     case "update": return "正在校验并应用配置…"
     case "tun-on", "tun-off": return "正在切换 TUN…"
     case "proxy-on", "proxy-off": return "正在切换系统代理…"
@@ -500,17 +536,11 @@ struct ConnectionRow: Identifiable, Equatable {
     }
   }
 
-  func installHelper() async {
-    if await act("install-helper"), service.tun == true {
-      // 后台与运行中的 TUN 分别安装；复用已有切换入口，使新版立即接手现有服务。
-      _ = await act("tun-on")
+  func repairHelper() async {
+    if helperState == .missing || helperState == .unavailable {
+      guard await act("install-helper") else { return }
     }
-    await readHelperStatus()
-  }
-
-  func uninstallHelper() async {
-    _ = await act("uninstall-helper")
-    await readHelperStatus()
+    _ = await act("sync-helper")
   }
 
   func validateProfileText(_ text: String) async -> String? {
@@ -684,6 +714,7 @@ struct ConnectionRow: Identifiable, Equatable {
     self.openWindow = openWindow
     // 窗口关闭后，菜单栏仍需反映后台代理的状态。
     refreshTask = Task {
+      await model.updateHelperOnLaunch()
       var ticks = 0
       while !Task.isCancelled {
         if !model.busy { await model.refresh() }

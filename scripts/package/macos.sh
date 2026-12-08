@@ -61,6 +61,10 @@ for bin in "$bundle"/Helpers/*; do
     if [[ $id == wayloom ]]; then id=local-proxy; fi
     codesign --force "${sign[@]}" --identifier "io.localproxy.$id" "$bin"
 done
+# 后台记录的是签名后的两个可执行文件。界面只需比较这个随 App 签名的值。
+helper_hash=$(/usr/bin/shasum -a 256 < "$bundle/Helpers/wayloom")
+kernel_hash=$(/usr/bin/shasum -a 256 < "$bundle/Helpers/sing-box")
+plutil -insert WayloomTUNBuild -string "${helper_hash%% *} ${kernel_hash%% *}" "$bundle/Info.plist"
 for bin in "$bundle"/Resources/corplink/bin/{colima,limactl,docker,docker-compose}; do
     # limactl 用原有的 virtualization entitlement 调用 macOS Virtualization.framework。
     codesign --force "${sign[@]}" --preserve-metadata=entitlements --identifier "io.localproxy.${bin##*/}" "$bin"

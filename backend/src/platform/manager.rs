@@ -105,7 +105,7 @@ fn installer(action: &str) -> Result<()> {
         action,
     ])
     .arg(unsafe { libc::getuid() }.to_string());
-    if action == "install" {
+    if action != "uninstall" {
         let controller = std::env::current_exe()?;
         let kernel = kernel()?.canonicalize()?;
         let (app_hash, kernel_hash) = (digest(&controller)?, digest(&kernel)?);
@@ -127,6 +127,22 @@ fn installer(action: &str) -> Result<()> {
 
 pub fn install() -> Result<()> {
     installer("install")
+}
+
+pub(crate) fn install_for_app() -> Result<()> {
+    if !update_if_installed()? {
+        install()?;
+    }
+    Ok(())
+}
+
+pub(crate) fn update_if_installed() -> Result<bool> {
+    match helper_status(None)? {
+        HelperStatus::Missing => return Ok(false),
+        HelperStatus::Incompatible => bail!("TUN 服务协议不兼容，请检查 Wayloom 版本"),
+        _ => installer("update")?,
+    }
+    Ok(true)
 }
 
 pub(super) fn is_installed() -> Result<bool> {
@@ -259,21 +275,64 @@ pub(crate) fn refresh_dns() -> Result<()> {
     Request::RefreshDns.call().map(|_| ())
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelperStatus {
+    Missing,
+    Ready,
+    Update,
+    Reload,
+    Incompatible,
+}
+
+impl HelperStatus {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Missing => "待安装",
+            Self::Ready => "已就绪",
+            Self::Update => "可更新（支持按域名返回真实 IP）",
+            Self::Reload => "运行中的 TUN 待更新",
+            Self::Incompatible => "版本不匹配",
+        }
+    }
+}
+
 pub fn setup_status() -> Result<&'static str> {
+    Ok(helper_status(None)?.label())
+}
+
+pub fn helper_status(expected_build: Option<&str>) -> Result<HelperStatus> {
     if !is_installed()? {
-        return Ok("待安装");
+        return Ok(HelperStatus::Missing);
     }
     let version = Request::ProtocolVersion.call()?;
-    Ok(if version == PROTOCOL_VERSION {
-        "已就绪"
-    } else if matches!(
-        version.as_str(),
-        "8" | "9" | "10" | "11" | "12" | "13" | "14" | "15" | "16" | "17"
-    ) {
-        "可更新（支持按域名返回真实 IP）"
-    } else {
-        "版本不匹配"
-    })
+    match version.as_str() {
+        PROTOCOL_VERSION => {}
+        "8" | "9" | "10" | "11" | "12" | "13" | "14" | "15" | "16" | "17" => {
+            return Ok(HelperStatus::Update);
+        }
+        _ => return Ok(HelperStatus::Incompatible),
+    }
+    if let Some(build) = expected_build {
+        let installed = Request::Build.call()?;
+        // 回执还包含本机 openssl 的输出前缀，跨 macOS 版本比较时只取两个 SHA-256。
+        let hashes = installed
+            .split_ascii_whitespace()
+            .filter(|part| part.len() == 64 && part.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !hashes.eq(build.split_ascii_whitespace()) {
+            return Ok(HelperStatus::Update);
+        }
+        if tun::loaded()? && !tun::matches_build(&installed)? {
+            return Ok(HelperStatus::Reload);
+        }
+    }
+    Ok(HelperStatus::Ready)
+}
+
+fn installed_build() -> Result<String> {
+    Ok(fs::read_to_string(Path::new(ROOT).join("current/build"))?
+        .trim_end()
+        .replace('\n', " "))
 }
 
 struct ActiveTun {
@@ -406,7 +465,7 @@ fn refresh_network(
         let ipv6 = ipv6::available()?;
         let needs_repair = !automatic && {
             let (v4, v6) = release::route_families(&release::owned_routes()?);
-            !v4 || (ipv6 && !v6)
+            !v4 || (ipv6 && !v6) || !tun::matches_build(&installed_build()?)?
         };
         if ipv6 != active.ipv6 || needs_repair {
             let candidate = NetworkCandidate {
@@ -443,11 +502,7 @@ fn execute(
     let receipt = Path::new("/private/var/run/io.localproxy.singbox-tun.stop-routes.json");
     let proxy_path = root.join("tun-system-proxy.json");
     let action = match &request {
-        Request::Build => {
-            return Ok(fs::read_to_string(root.join("current/build"))?
-                .trim_end()
-                .replace('\n', " "));
-        }
+        Request::Build => return installed_build(),
         Request::ProtocolVersion => return Ok(PROTOCOL_VERSION.into()),
         Request::MatchRuntime(candidate) => {
             let Some(active) = ActiveTun::load()? else {

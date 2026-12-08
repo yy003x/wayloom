@@ -5,13 +5,15 @@ umask 077
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 fail() { echo "$*" >&2; exit 1; }
 op=$1; owner=$2
-case "$op" in install|uninstall) ;; *) fail '未知的后台服务安装操作' ;; esac
+case "$op" in install|update|uninstall) ;; *) fail '未知的后台服务安装操作' ;; esac
 case "$owner" in ''|0|*[!0-9]*) fail '无效的安装账户' ;; esac
 [ "$(id -u)" = 0 ] || fail '安装后台服务需要管理员批准'
 label=io.localproxy.manager
 dir=/private/var/db/$label
 plist=/Library/LaunchDaemons/$label.plist
 socket=/private/var/run/$label.sock
+# 在管理员锁内复核，避免自动更新把刚由其他入口卸载的服务装回来。
+if [ "$op" = update ] && [ ! -e "$plist" ]; then fail 'TUN 服务已卸载'; fi
 if [ ! -d "$dir" ]; then
     [ "$op" = install ] || fail '后台服务尚未安装'
     mkdir -m 700 "$dir"

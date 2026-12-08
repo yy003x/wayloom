@@ -15,8 +15,8 @@ case "$1" in
         desired || fail '代理已停止或暂停，请先执行 make corplink start。'
         switch_image rollback "$(managed_id)" local-proxy/corplink corplink ;;
     stop)
-        rm -f "$control/enabled" "$control/misses"
-        touch "$control/stopped"
+        rm -f "$settings/enabled" "$control/misses"
+        touch "$settings/stopped"
         case $(profile_state) in Stopped|Absent) echo '已记录停止意图。'; exit 0 ;; esac
         stop_managed_if_running
         old=$(legacy_id)
@@ -26,7 +26,7 @@ case "$1" in
         fi
         echo '飞连代理已停止。' ;;
     start|init)
-        [[ ! -f $control/colima-paused ]] || fail 'Colima 已主动停止，请先执行 make colima start。'
+        [[ ! -f $settings/colima-paused ]] || fail 'Colima 已主动停止，请先执行 make colima start。'
         dc info >/dev/null || fail 'Colima 未运行，请先执行 make colima start。'
         old=$(legacy_id)
         if [[ -n $old && $(dc inspect -f '{{.State.Running}}' "$old") == true ]]; then
@@ -34,9 +34,9 @@ case "$1" in
         fi
         mkdir -p "$CORPLINK_DATA_DIR"
         if [[ -n ${PROBE_URLS:-} ]]; then
-            tmp_probe=$(mktemp "$control/.probe.XXXXXX")
+            tmp_probe=$(mktemp "$settings/.probe.XXXXXX")
             printf '%s\n' "$PROBE_URLS" >"$tmp_probe"
-            mv "$tmp_probe" "$control/probe-urls"
+            mv "$tmp_probe" "$settings/probe-urls"
         fi
         conf="$CORPLINK_DATA_DIR/config.json"
         if [[ ! -f $conf && $1 == init ]]; then
@@ -48,14 +48,14 @@ case "$1" in
             mv "$tmp" "$conf"
         fi
         if [[ ! -f $conf ]]; then echo '请执行 make corplink auth 完成首次配置。'; exit 0; fi
-        if [[ -n $old && ! -d $control/before-migration ]]; then
+        if [[ -n $old && ! -d $settings/before-migration ]]; then
             # 在新客户端首次写入前保存旧格式的配置和 cookie，保留原容器用于回退。
-            tmpdir=$(mktemp -d "$control/.backup.XXXXXX")
+            tmpdir=$(mktemp -d "$settings/.backup.XXXXXX")
             cp -p "$conf" "$tmpdir/"
             for f in "$CORPLINK_DATA_DIR"/*cookies.json; do
                 if [[ -f $f ]]; then cp -p "$f" "$tmpdir/"; fi
             done
-            mv "$tmpdir" "$control/before-migration"
+            mv "$tmpdir" "$settings/before-migration"
         fi
         if [[ -n $old ]]; then disable_legacy_restart "$old"; fi
         id=$(managed_id)
@@ -67,8 +67,8 @@ case "$1" in
             fi
             switch_image up "$id" local-proxy/corplink corplink
         fi
-        touch "$control/enabled"
-        rm -f "$control/stopped" "$control/misses"
+        touch "$settings/enabled"
+        rm -f "$settings/stopped" "$control/misses"
         echo '代理已启动。SOCKS5 地址为 127.0.0.1:1080。' ;;
     *) fail '未知服务操作' ;;
 esac

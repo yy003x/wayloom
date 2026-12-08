@@ -102,7 +102,11 @@ struct GitHubRelease: Decodable {
     request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
     request.setValue("wayloom/\(installed)", forHTTPHeaderField: "User-Agent")
     do {
-      let (data, response) = try await URLSession.shared.data(for: request)
+      let configuration = URLSessionConfiguration.ephemeral
+      configuration.urlCredentialStorage = nil
+      let session = URLSession(configuration: configuration)
+      defer { session.finishTasksAndInvalidate() }
+      let (data, response) = try await session.data(for: request)
       guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
       switch http.statusCode {
       case 404:

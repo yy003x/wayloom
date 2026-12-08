@@ -51,9 +51,9 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     source "$(dirname "$0")/corplink/common.sh"
     if [[ ${1:-} != --locked ]]; then locked "$0" --locked "$@"; exit; fi
     case "$2" in
-        start) start_colima; rm -f "$control/colima-paused" ;;
+        start) start_colima; rm -f "$settings/colima-paused" ;;
         stop)
-            touch "$control/colima-paused"
+            touch "$settings/colima-paused"
             if [[ $(profile_state) == Running ]]; then stop_managed_if_running; fi
             stop_colima ;;
         *) fail '用法：make colima start 或 make colima stop' ;;

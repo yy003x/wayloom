@@ -5,7 +5,7 @@ struct URLTestOptions: Codable {
   let interval, tolerance: Int
 }
 
-struct NodeOptions: Codable {
+struct NodeOptions: Codable, Equatable {
   var method: String?
   var tls: Bool?
   var server_name: String?
@@ -24,6 +24,7 @@ struct NodeOptions: Codable {
 
 struct SubscriptionInfo: Codable {
   let id: String
+  var url: String?
   let updated: UInt64
   let nodes: [String]
   let groups: [String]
@@ -101,23 +102,31 @@ private func prepareImport(file: URL?, url: String, refresh: Bool, source: Strin
   } else {
     if refresh {
       guard let source else { throw URLError(.resourceUnavailable) }
-      text = try await call(["subscription-fetch", "--refresh", source])
+      text = try await call(["subscription-fetch", "--refresh", source] + (url.isEmpty ? [] : ["--url-stdin"]),
+                            url.isEmpty ? nil : url)
     } else {
       text = try await call(["subscription-fetch"], url)
     }
   }
-  return try await previewImport(ImportPayload(data: text, url: file == nil && !refresh ? url : nil,
+  return try await previewImport(ImportPayload(data: text, url: file == nil && !url.isEmpty ? url : nil,
                                                refresh: refresh, template: template, source_id: refresh ? source : nil))
 }
 
 extension Model {
   func refreshSubscriptionIfDue() async {
-    guard let source = subscription, !busy, !settingsChanged, !editingConfiguration,
-      UserDefaults.standard.bool(forKey: "subscriptionDailyRefresh"),
+    guard let source = subscription, source.url != nil, !busy, !settingsChanged, !editingConfiguration,
+      subscriptionDailyRefresh,
       Date().timeIntervalSince(source.date) >= 86_400 else { return }
     let attemptKey = "subscriptionAttempt." + source.id
-    guard Date().timeIntervalSince1970 - UserDefaults.standard.double(forKey: attemptKey) > 3600 else { return }
-    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: attemptKey)
+    do {
+      let previous = try PanelFile.activity.read()[attemptKey] as? Double ?? 0
+      let now = Date().timeIntervalSince1970
+      guard now - previous > 3600 else { return }
+      try PanelFile.activity.set(now, for: attemptKey)
+    } catch {
+      self.error = "无法保存订阅更新状态。\(error.localizedDescription)"
+      return
+    }
     busy = true
     busyLabel = "正在更新订阅…"
     defer { busy = false; busyLabel = "" }
@@ -147,7 +156,6 @@ struct ImportSheet: View {
   @State private var problem = ""
   @State private var credentials: [String: String] = [:]
   @State private var retained: Set<String> = []
-  @AppStorage("subscriptionDailyRefresh") private var daily = false
 
   init(m: Model, file: URL?) {
     self.m = m
@@ -167,9 +175,12 @@ struct ImportSheet: View {
             Text("更换订阅").tag(false)
           }.pickerStyle(.segmented)
           Text("上次更新 \(source.date.formatted())").font(.caption).foregroundStyle(.secondary)
-          Toggle("每天自动更新（Wayloom 运行时）", isOn: $daily)
+          Toggle("每天自动更新（Wayloom 运行时）", isOn: Binding(
+            get: { m.subscriptionDailyRefresh }, set: m.setSubscriptionDailyRefresh))
         }
-        if !refresh { SecureField("HTTPS 订阅地址", text: $url).textFieldStyle(.roundedBorder) }
+        if !refresh || m.subscription?.url == nil {
+          SecureField(refresh ? "补填原 HTTPS 订阅地址" : "HTTPS 订阅地址", text: $url).textFieldStyle(.roundedBorder)
+        }
       }
       if !refresh { RuleTemplatePicker(value: $policy, original: "使用导入规则（仅节点时采用基础模板）") }
       Text(refresh ? "保留个人规则、本地添加的节点和当前可用的出口选择。" : "导入会替换节点、出口组和基础规则。保留个人规则、本机端口、DNS 和流量入口。")
@@ -212,7 +223,7 @@ struct ImportSheet: View {
         Spacer()
         Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
         Button(working ? "处理中…" : "预览") { preview() }
-          .disabled(working || (file == nil && !refresh && url.isEmpty))
+          .disabled(working || (file == nil && (!refresh || m.subscription?.url == nil) && url.isEmpty))
         Button("应用配置") { apply() }
           .buttonStyle(ProminentActionStyle())
           .disabled(working || m.busy || result?.1.issues.isEmpty != true ||
@@ -220,7 +231,7 @@ struct ImportSheet: View {
       }
     }
     .disabled(working).padding(24).frame(width: 540)
-    .onChange(of: url) { invalidate() }.onChange(of: refresh) { invalidate() }
+    .onChange(of: url) { invalidate() }.onChange(of: refresh) { url = ""; invalidate() }
     .onChange(of: policy) { invalidate() }
     .task { if file != nil { preview() } }
   }

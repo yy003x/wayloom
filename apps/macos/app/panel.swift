@@ -88,8 +88,6 @@ struct Panel: View {
       m.editingConfiguration = visualDraft != nil || showRaw || showSubscription
     }
     .task {
-      do { _ = try await call(["secure-legacy-snapshot"]) }
-      catch { m.error = "升级本机凭据快照失败。\(error.localizedDescription)" }
       await m.load(clearError: false)
       var tick = 0
       while !Task.isCancelled {
@@ -1142,7 +1140,7 @@ struct NodeCard: View {
         if node.isCorplink { Chip(text: "飞连", tint: Brand.violet) }
         if node.needsAuthentication {
           Chip(
-            text: node.hasPassword ? "凭据已写入配置" : "钥匙串认证",
+            text: node.hasPassword ? "凭据已写入配置" : "待填写凭据",
             tint: Brand.amber)
         }
         if !groups.isEmpty {
@@ -1213,9 +1211,9 @@ struct CredentialsPage: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
-        PageHeader(title: PanelPage.credentials.rawValue, subtitle: "管理登录钥匙串中的节点密码，查看配置中已填写密码的节点") {
+        PageHeader(title: PanelPage.credentials.rawValue, subtitle: "管理个人配置中的节点密码和 VLESS UUID") {
           Button {
-            Task { await m.load() }
+            Task { await m.load(keepingModeEdits: true) }
           } label: {
             Label("重新读取", systemImage: "arrow.clockwise")
           }
@@ -1225,7 +1223,7 @@ struct CredentialsPage: View {
 
         VStack(alignment: .leading, spacing: 14) {
           CardTitle(
-            title: "节点凭据", subtitle: "绑定节点协议、服务器和账号，保存在本机登录钥匙串",
+            title: "节点凭据", subtitle: abbreviate(m.profileURL.path),
             icon: "key.fill", tint: Brand.amber)
           HStack {
             Picker("节点", selection: $account) {
@@ -1239,16 +1237,11 @@ struct CredentialsPage: View {
             KeyValueRow(
               title: "用户名", value: node.username, icon: "person",
               tint: Brand.sky, mono: true)
-            if node.hasPassword {
-              Label("该节点在 profile.json 中带有明文密码。", systemImage: "info.circle")
-                .font(.caption)
-                .foregroundStyle(Brand.amber)
-            }
           }
           HStack(spacing: 8) {
             SecureField("节点密码或 VLESS UUID", text: $password)
               .textFieldStyle(.roundedBorder)
-            Button("保存到钥匙串") {
+            Button("保存到个人配置") {
               update(value: password)
             }
             .buttonStyle(ProminentActionStyle())
@@ -1257,7 +1250,7 @@ struct CredentialsPage: View {
               update(value: nil)
             }
             .buttonStyle(QuietActionStyle())
-            .disabled(updating || !m.storedCredentials.contains(selectedNode?.tag ?? ""))
+            .disabled(updating || selectedNode?.hasPassword != true)
           }
           if !message.isEmpty {
             Text(message).font(.caption).foregroundStyle(.secondary)
@@ -1267,25 +1260,25 @@ struct CredentialsPage: View {
 
         VStack(alignment: .leading, spacing: 12) {
           CardTitle(
-            title: "节点凭据状态", subtitle: "钥匙串只保存本机账户可读取的密码",
+            title: "节点凭据状态", subtitle: "补齐密码后可应用到代理服务",
             icon: "checkmark.shield", tint: Brand.mint)
           if authNodes.isEmpty {
             Text("无").foregroundStyle(.secondary).font(.callout)
           } else {
             ForEach(authNodes) { node in
               HStack(spacing: 9) {
-                Image(systemName: m.storedCredentials.contains(node.tag)
+                Image(systemName: node.hasPassword
                   ? "checkmark.circle.fill" : "circle.dashed")
                   .foregroundStyle(
-                    m.storedCredentials.contains(node.tag) ? Brand.mint : .secondary)
+                    node.hasPassword ? Brand.mint : .secondary)
                 VStack(alignment: .leading, spacing: 1) {
                   Text(node.name).font(.callout)
                   Text(node.tag).font(.caption2.monospaced()).foregroundStyle(.tertiary)
                 }
                 Spacer()
                 StatusPill(
-                  text: m.storedCredentials.contains(node.tag) ? "已保存" : "未保存",
-                  tint: m.storedCredentials.contains(node.tag) ? Brand.mint : .secondary)
+                  text: node.hasPassword ? "已保存" : "待填写",
+                  tint: node.hasPassword ? Brand.mint : .secondary)
               }
               if node.id != authNodes.last?.id { Divider().opacity(0.3) }
             }
@@ -1293,13 +1286,9 @@ struct CredentialsPage: View {
         }
         .card()
 
-        Label(
-          "在「钥匙串访问」中搜索 io.localproxy.node 可管理已保存的凭据。",
-          systemImage: "lock.shield"
-        )
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 2)
+        Button("应用个人配置") { Task { await m.act("update") } }
+          .buttonStyle(QuietActionStyle())
+          .disabled(m.busy || updating || m.settingsChanged || !m.loaded || authNodes.contains { !$0.hasPassword })
       }
       .padding(24)
     }
@@ -1322,7 +1311,7 @@ struct CredentialsPage: View {
       defer { updating = false }
       do {
         try await m.updatePassword(node: node, value: value)
-        if selectedNode == node {
+        if account == node.credentialAccount {
           password = ""
           message = value == nil ? "已删除已保存的密码" : "已保存密码，应用配置后生效"
         }
@@ -1539,10 +1528,9 @@ struct SettingsPage: View {
   @ObservedObject var updates: UpdateChecker
   @State private var confirmUninstall = false
 
-  private let home = FileManager.default.homeDirectoryForCurrentUser
   private var profileURL: URL { m.profileURL }
   private var supportURL: URL {
-    home.appendingPathComponent("Library/Application Support/local-proxy")
+    WayloomFiles.cache
   }
 
   var body: some View {
@@ -1604,7 +1592,7 @@ struct SettingsPage: View {
             action: {
               NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: supportURL.path)
             })
-          Text("运行数据含配置快照、控制令牌和日志，目录仅当前账户可读。")
+          Text("运行数据包含日志和缓存。已验收的启动配置与控制令牌保存在个人配置目录。")
             .font(.caption)
             .foregroundStyle(.secondary)
         }

@@ -90,7 +90,8 @@ impl Node {
             self.password
                 .as_ref()
                 .or(saved)
-                .with_context(|| format!("请设置节点 {} 的凭据", self.tag))
+                .filter(|v| !v.is_empty())
+                .with_context(|| format!("请在个人配置中填写节点 {} 的密码或 UUID", self.tag))
         };
         match self.protocol {
             Protocol::Socks5 | Protocol::Http => {

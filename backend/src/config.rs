@@ -270,9 +270,18 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub(crate) fn tun_source(&self) -> Self {
+        let mut source = self.clone();
+        // 后台只管理转发，订阅地址只由用户侧刷新订阅时读取。
+        if let Some(subscription) = &mut source.profile.subscription {
+            subscription.url = None;
+        }
+        source
+    }
+
     pub(crate) fn tun_kernel(&self) -> Self {
         // 系统代理租约独立于内核配置，切换这个开关无需替换 TUN。
-        let mut kernel = self.clone();
+        let mut kernel = self.tun_source();
         kernel.profile.system_proxy = false;
         kernel
     }

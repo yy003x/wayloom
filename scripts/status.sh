@@ -15,11 +15,11 @@ if launchctl print "gui/$(id -u)/local-proxy.corplink" >/dev/null 2>&1; then
 else
     echo '登录守护：未加载'
 fi
-if [[ -f $control/colima-paused ]]; then
+if [[ -f $settings/colima-paused ]]; then
     echo '自动恢复：已暂停（Colima 已主动停止）'
 elif desired; then
     echo '代理运行意图：启用'
-elif [[ -f $control/stopped ]]; then
+elif [[ -f $settings/stopped ]]; then
     echo '代理运行意图：主动停止'
 else
     echo '代理运行意图：尚未启用'

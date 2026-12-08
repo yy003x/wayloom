@@ -12,6 +12,5 @@ tempfile.workspace = true
 ipnet = "2"
 libc = "0.2"
 serde_yaml_ng = "0.10"
-security-framework = "3"
 sha2 = "0.10"
 hmac = "0.12"

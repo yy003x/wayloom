@@ -158,10 +158,7 @@ mod tests {
     fn probe_uses_only_the_requested_node_while_tun_and_other_groups_are_configured() -> Result<()>
     {
         let dir = tempfile::tempdir()?;
-        let controller = Controller {
-            dir: dir.path().to_owned(),
-            profile_path: dir.path().join("profile.json"),
-        };
+        let controller = Controller::in_directory(dir.path());
         let mut p: Value = serde_json::from_str(EXAMPLE)?;
         p["tun"] = json!(true);
         p["system_proxy"] = json!(true);

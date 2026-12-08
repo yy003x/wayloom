@@ -1,16 +1,11 @@
 use crate::{Controller, Profile, Snapshot, config::Node, private_write};
 use anyhow::{Context, Result, ensure};
 use hmac::{Hmac, Mac};
-use security_framework::passwords::{
-    delete_generic_password, get_generic_password, set_generic_password,
-};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs};
 
-const SERVICE: &str = "io.localproxy.node";
-
 impl Snapshot {
-    // 旧版本的源快照可能只有可变的钥匙串引用。回滚取用已经交给内核的值。
+    // 回滚使用已经交给内核的值，即使个人配置里的密码刚被修改。
     pub(crate) fn recover_runtime_passwords(&mut self, runtime: &serde_json::Value) -> Result<()> {
         let outbounds = runtime["outbounds"]
             .as_array()
@@ -37,10 +32,6 @@ impl Snapshot {
         Ok(())
     }
 }
-pub(super) fn store_password(account: &str, value: &str) -> Result<()> {
-    Ok(set_generic_password(SERVICE, account, value.as_bytes())?)
-}
-
 impl Node {
     pub(super) fn endpoint_key(&self) -> Result<String> {
         // 标签、端点、账号和 TLS 身份共同决定可使用的本机凭据。
@@ -55,33 +46,26 @@ impl Node {
         Ok(format!("{:x}", Sha256::digest(identity)))
     }
 
-    pub(super) fn account(&self) -> Result<String> {
-        Ok(format!(
-            "{}:{}",
-            self.endpoint_key()?,
-            self.credential.as_deref().unwrap_or("user")
-        ))
+    fn password_revision(&self, secret: &str, value: &str) -> Result<String> {
+        // 生效记录只保存校验值，算法兼容旧版应用时写入的凭据引用。
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())?;
+        mac.update(self.endpoint_key()?.as_bytes());
+        mac.update(value.as_bytes());
+        Ok(format!("{:x}", mac.finalize().into_bytes()))
     }
 }
 
 impl Controller {
-    pub(crate) fn remember_legacy_endpoints(&self) -> Result<()> {
-        let path = self.path("legacy-credential-endpoints.json");
-        if path.try_exists()? {
-            return Ok(());
+    pub fn shareable_profile(&self) -> Result<Profile> {
+        let mut profile = self.profile()?;
+        for node in &mut profile.nodes {
+            node.password = None;
+            node.credential = None;
         }
-        let mut entries = BTreeMap::new();
-        // 只登记升级前磁盘上已有的节点。以后导入的配置无法扩大旧钥匙串的适用范围。
-        if let Ok(profile) = self.profile() {
-            for node in profile
-                .nodes
-                .iter()
-                .filter(|n| n.protocol.is_socks() && !n.username.is_empty() && n.password.is_none())
-            {
-                entries.insert(node.tag.clone(), node.endpoint_key()?);
-            }
+        if let Some(source) = &mut profile.subscription {
+            source.url = None;
         }
-        private_write(&path, &serde_json::to_vec(&entries)?)
+        Ok(profile)
     }
 
     pub fn credential_accounts(&self) -> Result<BTreeMap<String, String>> {
@@ -92,7 +76,7 @@ impl Controller {
         p.nodes
             .iter()
             .filter(|n| n.requires_secret())
-            .map(|n| Ok((n.tag.clone(), n.account()?)))
+            .map(|n| Ok((n.tag.clone(), n.endpoint_key()?)))
             .collect()
     }
 
@@ -104,92 +88,101 @@ impl Controller {
             Err(e) => (BTreeMap::new(), Some(e.to_string())),
         };
         Ok(
-            serde_json::json!({"text":text,"path":self.profile_location()?,"accounts":accounts,"issue":issue}),
+            serde_json::json!({"text":text,"path":self.profile_location(),"accounts":accounts,"issue":issue}),
         )
     }
 
     pub fn update_password(&self, tag: &str, expected: &str, value: Option<&str>) -> Result<()> {
         let _lock = self.lock()?;
+        let mut profile = self.profile()?;
+        let node = profile
+            .nodes
+            .iter_mut()
+            .find(|n| n.tag == tag && n.requires_secret())
+            .context("请先选择需要认证的节点")?;
         ensure!(
-            self.credential_accounts()?
-                .get(tag)
-                .is_some_and(|a| a == expected),
+            node.endpoint_key()? == expected,
             "节点端点已变化，请重新读取并确认"
         );
-        if let Some(value) = value {
-            ensure!(!value.is_empty(), "请填写节点凭据");
-            store_password(expected, value)
-        } else {
-            match delete_generic_password(SERVICE, expected) {
-                Ok(()) => Ok(()),
-                Err(e) if e.code() == -25300 => Ok(()),
-                Err(e) => Err(e.into()),
-            }
-        }
+        ensure!(value.is_none_or(|v| !v.is_empty()), "请填写节点密码或 UUID");
+        node.password = value.map(str::to_owned);
+        node.credential = None;
+        // 允许逐个补填密码。运行中的服务在用户应用完整配置时一起更新。
+        private_write(
+            self.profile_location(),
+            &serde_json::to_vec_pretty(&profile)?,
+        )
     }
 
-    pub(super) fn lookup_password(&self, n: &Node) -> Result<Option<String>> {
-        let account = n.account()?;
-        match get_generic_password(SERVICE, &account) {
-            Ok(bytes) => return Ok(Some(String::from_utf8(bytes)?)),
-            Err(e) if e.code() == -25300 => {}
-            Err(e) => return Err(e.into()),
+    pub(super) fn load_profile_passwords(
+        &self,
+        active: &mut Snapshot,
+        only: Option<&str>,
+    ) -> Result<()> {
+        let mut nodes = active
+            .profile
+            .nodes
+            .iter_mut()
+            .filter(|n| n.requires_secret() && only.is_none_or(|tag| n.tag == tag))
+            .peekable();
+        if nodes.peek().is_none() {
+            return Ok(());
         }
-        if n.credential.is_some() {
-            return Ok(None);
-        }
-        let legacy: BTreeMap<String, String> =
-            serde_json::from_slice(&fs::read(self.path("legacy-credential-endpoints.json"))?)?;
-        if legacy.get(&n.tag) != Some(&n.endpoint_key()?) {
-            return Ok(None);
-        }
-        let value = match get_generic_password("local-proxy.socks", &n.tag) {
-            Ok(bytes) => String::from_utf8(bytes)?,
-            Err(e) if e.code() == -25300 => return Ok(None),
-            Err(e) => return Err(e.into()),
-        };
-        set_generic_password(SERVICE, &account, value.as_bytes())?;
-        Ok(Some(value))
-    }
-
-    pub(super) fn resolve_credentials(&self, s: &mut Snapshot) -> Result<()> {
-        for n in &s.profile.nodes {
-            if n.requires_secret() && n.password.is_none() && !s.passwords.contains_key(&n.tag) {
-                s.passwords.insert(
-                    n.tag.clone(),
-                    self.lookup_password(n)?
-                        .with_context(|| format!("请为节点 {} 的当前端点保存凭据", n.tag))?,
+        let current = self.profile()?;
+        for n in nodes {
+            let endpoint = n.endpoint_key()?;
+            let source = current
+                .nodes
+                .iter()
+                .find(|v| v.tag == n.tag)
+                .with_context(|| format!("节点 {} 已移除，请应用个人配置", n.tag))?;
+            ensure!(
+                source.endpoint_key()? == endpoint,
+                "节点 {} 的端点已更改，请应用个人配置",
+                n.tag
+            );
+            let value = source
+                .password
+                .as_deref()
+                .filter(|v| !v.is_empty())
+                .with_context(|| format!("请在「节点密码」为 {} 填写密码或 UUID", n.tag))?;
+            if let Some(revision) = &n.credential {
+                ensure!(
+                    &n.password_revision(&active.secret, value)? == revision,
+                    "节点 {} 的密码已更改，请应用个人配置",
+                    n.tag
                 );
             }
+            if let Some(accepted) = n.password.as_ref().or_else(|| active.passwords.get(&n.tag)) {
+                ensure!(
+                    accepted == value,
+                    "节点 {} 的密码已更改，请应用个人配置",
+                    n.tag
+                );
+            }
+            n.password = Some(value.to_owned());
         }
         Ok(())
     }
 
-    pub(super) fn seal_credentials(&self, s: &mut Snapshot) -> Result<bool> {
-        let mut changed = false;
-        for n in &mut s.profile.nodes {
-            if let Some(value) = n.password.take() {
-                // 不同密码使用不同引用。候选配置应用失败时，旧快照仍能取回原密码。
-                let mut mac = Hmac::<Sha256>::new_from_slice(s.secret.as_bytes())?;
-                mac.update(n.endpoint_key()?.as_bytes());
-                mac.update(value.as_bytes());
-                n.credential = Some(format!("{:x}", mac.finalize().into_bytes()));
-                set_generic_password(SERVICE, &n.account()?, value.as_bytes())?;
-                s.passwords.insert(n.tag.clone(), value);
-                changed = true;
+    pub(super) fn save_applied(&self, s: &Snapshot) -> Result<()> {
+        let mut profile = s.profile.clone();
+        for node in &mut profile.nodes {
+            if let Some(value) = node
+                .password
+                .take()
+                .as_ref()
+                .or_else(|| s.passwords.get(&node.tag))
+            {
+                node.credential = Some(node.password_revision(&s.secret, value)?);
             }
         }
-        Ok(changed)
-    }
-
-    pub(super) fn save_applied(&self, s: &Snapshot) -> Result<()> {
-        ensure!(
-            s.profile.nodes.iter().all(|n| n.password.is_none()),
-            "应用快照中仍有明文节点凭据"
-        );
+        if let Some(source) = &mut profile.subscription {
+            source.url = None;
+        }
         private_write(
             &self.path("applied.json"),
-            &serde_json::to_vec(&serde_json::json!({"profile":s.profile}))?,
+            &serde_json::to_vec(&serde_json::json!({"profile":profile}))?,
         )
     }
 
@@ -200,67 +193,6 @@ impl Controller {
         }
         Ok(s)
     }
-
-    pub fn secure_legacy_snapshot(&self) -> Result<()> {
-        let _lock = self.lock()?;
-        let profile = self.profile()?;
-        let legacy_path = self.path("legacy-credential-endpoints.json");
-        let mut legacy: BTreeMap<String, String> =
-            serde_json::from_slice(&fs::read(&legacy_path)?)?;
-        if !legacy.is_empty() {
-            for node in &profile.nodes {
-                if legacy.get(&node.tag) != Some(&node.endpoint_key()?) {
-                    continue;
-                }
-                if node.credential.is_none() && node.password.is_none() {
-                    let account = node.account()?;
-                    match get_generic_password(SERVICE, &account) {
-                        Ok(_) => {}
-                        Err(e) if e.code() == -25300 => {
-                            match get_generic_password("local-proxy.socks", &node.tag) {
-                                Ok(bytes) => set_generic_password(SERVICE, &account, &bytes)?,
-                                Err(e) if e.code() == -25300 => {}
-                                Err(e) => return Err(e.into()),
-                            }
-                        }
-                        Err(e) => return Err(e.into()),
-                    }
-                }
-                legacy.remove(&node.tag);
-            }
-            private_write(&legacy_path, &serde_json::to_vec(&legacy)?)?;
-        }
-        if profile.nodes.iter().any(|n| n.password.is_some()) {
-            let mut current = Snapshot {
-                profile,
-                passwords: BTreeMap::new(),
-                secret: fs::read_to_string(self.path("token"))?,
-            };
-            self.seal_credentials(&mut current)?;
-            private_write(
-                &self.profile_location()?,
-                &serde_json::to_vec_pretty(&current.profile)?,
-            )?;
-        }
-        let path = self.path("applied.json");
-        if !path.try_exists()? {
-            return Ok(());
-        }
-        let old: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
-        if old.get("passwords").is_none() && old.get("secret").is_none() {
-            return Ok(());
-        }
-        let Some(mut s) = self.last()? else {
-            return Ok(());
-        };
-        for n in &mut s.profile.nodes {
-            if n.password.is_none() {
-                n.password = s.passwords.remove(&n.tag);
-            }
-        }
-        self.seal_credentials(&mut s)?;
-        self.save_applied(&s)
-    }
 }
 
 #[cfg(test)]
@@ -269,12 +201,42 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn profile_is_the_only_source_for_an_applied_nodes_password() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let c = Controller::in_directory(dir.path());
+        let mut p = crate::imports::empty_profile()?;
+        p.nodes = serde_json::from_value(json!([{"tag":"p","server":"localhost","port":1080,
+            "username":"user","credential":"f".repeat(64)}]))?;
+        private_write(&c.profile_path, &serde_json::to_vec(&p)?)?;
+        private_write(&c.path("token"), b"0123456789abcdef0123456789abcdef")?;
+        let account = p.nodes[0].endpoint_key()?;
+        assert!(c.snapshot(c.profile()?)?.render().is_err());
+        c.update_password("p", &account, Some("first 配置"))?;
+        let s = c.snapshot(c.profile()?)?;
+        assert_eq!(s.profile.nodes[0].password.as_deref(), Some("first 配置"));
+        c.save_applied(&s)?;
+        let mut active = c.last()?.unwrap();
+        assert!(active.profile.nodes[0].password.is_none() && active.passwords.is_empty());
+        c.load_profile_passwords(&mut active, Some("p"))?;
+        assert_eq!(active.render()?["outbounds"][1]["password"], "first 配置");
+        c.update_password("p", &account, Some("replacement"))?;
+        assert!(
+            c.load_profile_passwords(&mut c.last()?.unwrap(), Some("p"))
+                .is_err()
+        );
+        c.update_password("p", &account, None)?;
+        assert!(c.profile()?.nodes[0].password.is_none());
+        assert!(
+            c.load_profile_passwords(&mut c.last()?.unwrap(), Some("p"))
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn credential_edit_rejects_an_endpoint_replaced_since_panel_load() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let c = Controller {
-            dir: dir.path().into(),
-            profile_path: dir.path().join("profile.json"),
-        };
+        let c = Controller::in_directory(dir.path());
         let mut p = crate::imports::empty_profile()?;
         p.nodes = serde_json::from_value(
             json!([{"tag":"same","server":"initial.test","port":1080,"username":"user"}]),
@@ -297,7 +259,7 @@ mod tests {
     fn same_tag_cannot_reuse_credentials_across_endpoints_or_tls_identities() -> Result<()> {
         let original = json!({"protocol":"http","tag":"work","server":"gateway.example","port":8443,"username":"test",
             "options":{"tls":true,"server_name":"vpn.example"}});
-        let account = serde_json::from_value::<Node>(original.clone())?.account()?;
+        let account = serde_json::from_value::<Node>(original.clone())?.endpoint_key()?;
         for (field, value) in [
             ("protocol", json!("socks5")),
             ("server", json!("elsewhere.example")),
@@ -307,12 +269,15 @@ mod tests {
         ] {
             let mut changed = original.clone();
             changed[field] = value;
-            assert_ne!(serde_json::from_value::<Node>(changed)?.account()?, account);
+            assert_ne!(
+                serde_json::from_value::<Node>(changed)?.endpoint_key()?,
+                account
+            );
         }
         let mut relabeled = original;
         relabeled["label"] = json!("显示名称");
         assert_eq!(
-            serde_json::from_value::<Node>(relabeled)?.account()?,
+            serde_json::from_value::<Node>(relabeled)?.endpoint_key()?,
             account
         );
         Ok(())

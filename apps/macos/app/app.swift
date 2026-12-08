@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import Security
 import SwiftUI
 
 func call(_ args: [String], _ text: String? = nil) async throws -> String {
@@ -219,14 +218,27 @@ struct ConnectionRow: Identifiable, Equatable {
   private var helperRead = 0
   private let helperAttemptKey = "WayloomTUNUpdateAttempt"
   var helperStatus: String { helperIssue.isEmpty ? helperState.title : helperIssue }
-  @Published var storedCredentials: Set<String> = []
   @Published var subscription: SubscriptionInfo?
-  @Published var profileURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/local-proxy/profile.json")
+  @Published var profileURL = WayloomFiles.config.appendingPathComponent("profile.json")
+  @Published private(set) var subscriptionDailyRefresh = false
 
   @Published var logs = ""
   @Published var logsError = ""
   @Published var connections: [ConnectionRow] = []
   @Published var connectionsError = ""
+
+  init() {
+    do {
+      subscriptionDailyRefresh = try PanelFile.preferences.read()["subscriptionDailyRefresh"] as? Bool ?? false
+    } catch { self.error = "读取订阅偏好失败。\(error.localizedDescription)" }
+  }
+
+  func setSubscriptionDailyRefresh(_ enabled: Bool) {
+    do {
+      try PanelFile.preferences.set(enabled, for: "subscriptionDailyRefresh")
+      subscriptionDailyRefresh = enabled
+    } catch { self.error = "保存订阅偏好失败。\(error.localizedDescription)" }
+  }
 
   var serviceState: ServiceState { service.state }
   var isRunning: Bool { service.state == .running || service.state == .localOnly }
@@ -286,9 +298,13 @@ struct ConnectionRow: Identifiable, Equatable {
       let response = try await call(["sing-box", "helper-status", "--for-build", build])
       let state = try JSONDecoder().decode(TUNServiceStatus.self, from: Data(response.utf8))
       guard read == helperRead else { return }
+      let previous = helperState
       helperState = state
       helperIssue = ""
-      if state == .ready { UserDefaults.standard.removeObject(forKey: helperAttemptKey) }
+      if state == .ready && previous != .ready {
+        do { try PanelFile.activity.set(nil, for: helperAttemptKey) }
+        catch { self.error = "无法清理 TUN 更新记录。\(error.localizedDescription)" }
+      }
     } catch {
       guard read == helperRead else { return }
       helperState = .unavailable
@@ -297,13 +313,19 @@ struct ConnectionRow: Identifiable, Equatable {
   }
 
   func updateHelperOnLaunch() async {
+    do { _ = try await call(["migrate-mixed-launcher"]) }
+    catch { self.error = "迁移本地代理启动项失败。\(error.localizedDescription)" }
     await readHelperStatus()
-    guard !busy,
-          let build = Bundle.main.object(forInfoDictionaryKey: "WayloomTUNBuild") as? String,
-          helperState.shouldUpdateOnLaunch(build: build, lastAttempt: UserDefaults.standard.string(forKey: helperAttemptKey))
-    else { return }
-    // 取消授权或验收失败后保留手动重试入口，重新打开窗口不会反复请求密码。
-    UserDefaults.standard.set(build, forKey: helperAttemptKey)
+    guard !busy, let build = Bundle.main.object(forInfoDictionaryKey: "WayloomTUNBuild") as? String else { return }
+    do {
+      let previous = try PanelFile.activity.read()[helperAttemptKey] as? String
+      guard helperState.shouldUpdateOnLaunch(build: build, lastAttempt: previous) else { return }
+      // 取消授权或验收失败后保留手动重试入口，重新打开窗口不会反复请求密码。
+      try PanelFile.activity.set(build, for: helperAttemptKey)
+    } catch {
+      self.error = "无法保存 TUN 更新状态。\(error.localizedDescription)"
+      return
+    }
     _ = await act("sync-helper")
   }
 
@@ -373,7 +395,7 @@ struct ConnectionRow: Identifiable, Equatable {
       profileURL = URL(fileURLWithPath: state.path)
       if let issue = state.issue {
         profile = state.text; rawLoaded = true; loaded = false
-        nodes = []; groups = []; ruleSections = []; storedCredentials = []
+        nodes = []; groups = []; ruleSections = []
         self.error = "配置读取失败：\(issue)"
         return
       }
@@ -384,7 +406,6 @@ struct ConnectionRow: Identifiable, Equatable {
       for (tag, value) in edits["group_selections"] as? [String: String] ?? [:] {
         if groups.contains(where: { $0.tag == tag && $0.outbounds.contains(value) }) { choices[tag] = value }
       }
-      refreshCredentials()
       if clearError { error = "" }
     } catch {
       self.error = error.localizedDescription
@@ -418,7 +439,7 @@ struct ConnectionRow: Identifiable, Equatable {
       else { return nil }
       return NodeSummary(
         tag: tag, label: item["label"] as? String ?? "", server: server, port: port,
-        username: item["username"] as? String ?? "", hasPassword: item["password"] != nil,
+        username: item["username"] as? String ?? "", hasPassword: !(item["password"] as? String ?? "").isEmpty,
         kind: item["protocol"] as? String ?? "socks5", credentialAccount: accounts[tag])
     }
     nodeLabels = Dictionary(
@@ -465,7 +486,6 @@ struct ConnectionRow: Identifiable, Equatable {
     }
     ruleSections = sections
     loaded = true
-    refreshCredentials()
   }
 
   @discardableResult
@@ -624,27 +644,10 @@ struct ConnectionRow: Identifiable, Equatable {
     }
   }
 
-  func refreshCredentials() {
-    storedCredentials = Set(
-      authenticatedNodes.filter { hasKeychainPassword($0.tag) }.map(\.tag))
-  }
-
-  func hasKeychainPassword(_ tag: String) -> Bool {
-    guard let account = nodes.first(where: { $0.tag == tag })?.credentialAccount else { return false }
-    let query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: "io.localproxy.node",
-      kSecAttrAccount as String: account,
-      kSecMatchLimit as String: kSecMatchLimitOne,
-      kSecReturnData as String: false,
-    ]
-    return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
-  }
-
   func updatePassword(node: NodeSummary, value: String?) async throws {
     guard let account = node.credentialAccount else { throw CocoaError(.validationMissingMandatoryProperty) }
     _ = try await call([value == nil ? "credential-delete" : "credential-save", node.tag, account], value)
-    refreshCredentials()
+    await load(keepingModeEdits: true)
   }
 }
 

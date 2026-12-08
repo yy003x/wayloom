@@ -29,7 +29,7 @@ if [[ ${1:-} != --locked ]]; then locked "$0" --locked "$@"; exit; fi
 case "${2:-}" in
     start|init)
         start_colima </dev/null
-        rm -f "$control/colima-paused"
+        rm -f "$settings/colima-paused"
         exec /bin/bash "$root/scripts/corplink/service.sh" --locked "$2"
         ;;
     stop)
@@ -41,7 +41,7 @@ case "${2:-}" in
                 exit 0
             fi
         fi
-        touch "$control/colima-paused"
+        touch "$settings/colima-paused"
         stop_colima
         ;;
     *) fail '飞连运行环境支持 status、start、init 和 stop。' ;;

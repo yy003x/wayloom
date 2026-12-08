@@ -400,13 +400,17 @@ pub(crate) fn network_state() -> Result<Option<NetworkState>> {
 }
 
 pub(crate) fn match_runtime(next: &Snapshot) -> Result<(bool, bool)> {
-    Ok(serde_json::from_str(&Request::MatchRuntime(next).call()?)?)
+    Ok(serde_json::from_str(
+        &Request::MatchRuntime(&next.tun_source()).call()?,
+    )?)
 }
 
 pub(crate) fn replace_with_proxy(next: &Snapshot, legacy: Option<&Snapshot>) -> Result<()> {
+    let source = next.tun_source();
+    let previous = legacy.map(Snapshot::tun_source);
     Request::ReplaceWithProxy {
-        candidate: next,
-        legacy,
+        candidate: &source,
+        legacy: previous.as_ref(),
     }
     .call()?;
     Ok(())

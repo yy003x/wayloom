@@ -61,6 +61,7 @@ fn run() -> Result<()> {
             println!("wayloom {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        ["migrate-corplink-storage"] => return wayloom_backend::migrate_corplink(),
         ["service-dns", "restore"] => return wayloom_backend::dns::restore_legacy(),
         ["service-manager"] => return manager::serve(),
         ["service-manager-ready"] => return manager::ready(),
@@ -86,6 +87,9 @@ fn run() -> Result<()> {
             return Ok(());
         }
         ["service-run", kernel, config] => return service::run(kernel.as_ref(), config.as_ref()),
+        ["service-mixed-run", kernel, config, cache] => {
+            return service::run_mixed(kernel.as_ref(), config.as_ref(), cache.as_ref());
+        }
         ["service-log"] => return service::collect_log(&mut stdin().lock(), ".".as_ref()),
         ["service-log", config] => return service::collect_configured_log(config.as_ref()),
         ["service-api", config] => return service::serve_tun_api(config.as_ref()),
@@ -97,6 +101,9 @@ fn run() -> Result<()> {
     }
     let c = Controller::open()?;
     match cmd.as_slice() {
+        ["migrate-mixed-launcher"] => {
+            c.action("migrate-mixed-launcher", None)?;
+        }
         ["service-change"] => println!(
             "{}",
             c.run_change(serde_json::from_reader(stdin().lock())?)?
@@ -174,14 +181,21 @@ fn run() -> Result<()> {
         ["subscription-fetch"] => {
             let input = read_input(16 * 1024)?;
             let url = if input.trim().is_empty() {
-                c.subscription_url(None)?
+                c.subscription_url(None, None)?
             } else {
                 input.trim().to_owned()
             };
             print!("{}", subscription(&url)?);
         }
         ["subscription-fetch", "--refresh", id] => {
-            print!("{}", subscription(&c.subscription_url(Some(id))?)?);
+            print!("{}", subscription(&c.subscription_url(Some(id), None)?)?);
+        }
+        ["subscription-fetch", "--refresh", id, "--url-stdin"] => {
+            let supplied = read_input(16 * 1024)?;
+            print!(
+                "{}",
+                subscription(&c.subscription_url(Some(id), Some(supplied.trim()))?)?
+            );
         }
         [op @ ("import-preview" | "import-apply")] => {
             let req = serde_json::from_str(&read_input(26 << 20)?)?;
@@ -218,9 +232,12 @@ fn run() -> Result<()> {
         ["credential-accounts"] => {
             println!("{}", serde_json::to_string(&c.credential_accounts()?)?)
         }
-        ["profile-path"] => println!("{}", c.profile_location()?.display()),
-        ["use-profile-file", path] => c.use_profile_file(path.as_ref())?,
-        ["secure-legacy-snapshot"] => c.secure_legacy_snapshot()?,
+        ["profile-path"] => println!("{}", c.profile_location().display()),
+        ["use-profile-file", path] => ensure!(
+            std::path::Path::new(path) == c.profile_location(),
+            "个人配置固定保存在 {}，可用 make sing-box apply FILE=配置文件 导入",
+            c.profile_location().display()
+        ),
         ["panel-update"] => println!("{}", c.panel_update(&read_input(40 << 20)?)?),
         ["sing-box", "check"] => {
             c.check()?;
@@ -243,13 +260,7 @@ fn run() -> Result<()> {
         }
         ["sing-box", "logs"] => println!("{}", c.logs()?),
         ["profile"] | ["sing-box", "profile"] => {
-            let mut p = c.profile()?;
-            for n in &mut p.nodes {
-                if n.password.is_some() {
-                    n.password = Some("******".into());
-                }
-            }
-            println!("{}", serde_json::to_string_pretty(&p)?);
+            println!("{}", serde_json::to_string_pretty(&c.shareable_profile()?)?);
         }
         ["connections"] | ["sing-box", "connections"] => println!("{}", c.connections()?),
         ["latency-test", tag] => println!("{}", c.latency_test(tag, None)?),

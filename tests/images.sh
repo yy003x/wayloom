@@ -8,6 +8,7 @@ source scripts/corplink/image.sh
 docker_context=${CORPLINK_BUILD_CONTEXT:-colima}
 tmp=$(mktemp -d)
 control="$tmp"
+settings="$tmp"
 project="localproxytest$(uuidgen | tr -d - | tr A-Z a-z)"
 repo="local-proxy/test-$project"
 base=local-proxy/corplink:local

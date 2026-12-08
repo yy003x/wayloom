@@ -45,7 +45,6 @@ pub(crate) fn check_ports(ports: &[u16], switching: bool) -> Result<()> {
     Ok(())
 }
 
-// 直接读取钥匙串数据，保留密码的空白、换行与 Unicode 字节。
 pub(crate) fn output(c: &mut Command) -> Result<String> {
     let o = c.output().context("无法启动系统命令")?;
     if !o.status.success() {
@@ -229,7 +228,7 @@ pub(crate) fn loaded() -> Result<bool> {
 pub(crate) fn mixed_job() -> Result<String> {
     Ok(service()?.1)
 }
-pub(crate) fn mixed_uses_launcher() -> Result<bool> {
+pub(crate) fn mixed_uses_launcher(config: &Path) -> Result<bool> {
     let (_, _, plist) = service()?;
     if !plist.try_exists()? {
         return Ok(false);
@@ -240,7 +239,106 @@ pub(crate) fn mixed_uses_launcher() -> Result<bool> {
             .arg(plist),
     )?;
     let job: serde_json::Value = serde_json::from_str(&json)?;
-    Ok(job["ProgramArguments"][1] == "service-run")
+    Ok(job["ProgramArguments"][1] == "service-mixed-run"
+        && job["ProgramArguments"][3].as_str().map(Path::new) == Some(config))
+}
+
+// 仅接管本应用两个历史目录中的旧启动项。迁移使用已交给内核的配置，不应用编辑中的个人配置。
+pub(crate) fn upgrade_mixed_launcher(cache: &Path, state: &Path) -> Result<()> {
+    let (domain, job, plist) = service()?;
+    if !plist.try_exists()? {
+        return Ok(());
+    }
+    let original = fs::read(&plist)?;
+    let json = input(
+        Command::new("/usr/bin/plutil").args(["-convert", "json", "-o", "-", "-"]),
+        &original,
+    )?;
+    let old: serde_json::Value = serde_json::from_str(&json)?;
+    let args = &old["ProgramArguments"];
+    let Some(config) = args[3].as_str().map(Path::new) else {
+        return Ok(());
+    };
+    let legacy = PathBuf::from(std::env::var("HOME")?)
+        .join("Library/Application Support/local-proxy/runtime.json");
+    if old["Label"] != LABEL
+        || args[1] != "service-run"
+        || (config != legacy && config != cache.join("runtime.json"))
+    {
+        return Ok(());
+    }
+    let persistent = state.join("runtime.json");
+    let source = if config.try_exists()? {
+        config
+    } else {
+        &persistent
+    };
+    let mut accepted: serde_json::Value = serde_json::from_slice(&fs::read(source)?)?;
+    crate::rule_data::persist_mixed_rules(&mut accepted, state)?;
+    let remote_rules = accepted["route"]["rule_set"]
+        .as_array()
+        .is_some_and(|sets| sets.iter().any(|s| s["type"] == "remote"));
+    let accepted = serde_json::to_vec(&accepted)?;
+    input(
+        Command::new(kernel()?).args(["check", "-c", "/dev/stdin"]),
+        &accepted,
+    )?;
+    private_write(&persistent, &accepted)?;
+    let next = mixed_plist(state, cache)?;
+    let running = job_loaded(&job)?;
+    private_write(&plist, next.as_bytes())?;
+    if !running {
+        return Ok(());
+    }
+    let bootstrap = || {
+        output(
+            Command::new("/bin/launchctl")
+                .arg("bootstrap")
+                .arg(&domain)
+                .arg(&plist),
+        )
+    };
+    let wait_ready = |config: &Path| -> Result<()> {
+        let deadline =
+            std::time::Instant::now() + Duration::from_secs(if remote_rules { 60 } else { 7 });
+        loop {
+            match super::service::ready(&job, config) {
+                Ok(()) => return Ok(()),
+                Err(e) if std::time::Instant::now() >= deadline => {
+                    return Err(e.context("mixed 启动项未就绪"));
+                }
+                Err(_) => {}
+            }
+            thread::sleep(Duration::from_millis(120));
+        }
+    };
+    // launchd 沿用注册时的 WorkingDirectory。先落盘新启动项，再短暂卸载已加载的旧任务。
+    let mut unloaded = false;
+    let upgraded = (|| -> Result<()> {
+        unload_mixed(&job)?;
+        unloaded = true;
+        bootstrap()?;
+        wait_ready(&persistent)
+    })();
+    if let Err(err) = upgraded {
+        let rollback = || -> Result<()> {
+            private_write(&plist, &original)?;
+            if job_loaded(&job)? {
+                if !unloaded {
+                    return Ok(());
+                }
+                unload_mixed(&job)?;
+            }
+            // 旧缓存可能已经被清理，用同一份已验收的内容恢复其启动入口。
+            crate::storage::private_dir(config.parent().context("旧 mixed 配置缺少父目录")?)?;
+            private_write(config, &accepted)?;
+            bootstrap()?;
+            wait_ready(config)
+        };
+        rollback().with_context(|| format!("迁移 mixed 失败（{err:#}），恢复原启动项也失败"))?;
+        return Err(err);
+    }
+    Ok(())
 }
 pub(crate) fn job_loaded(label: &str) -> Result<bool> {
     let result = Command::new("/bin/launchctl")
@@ -257,16 +355,19 @@ pub(crate) fn job_loaded(label: &str) -> Result<bool> {
     );
     Ok(false)
 }
-pub(crate) fn start_mixed(dir: &Path) -> Result<()> {
-    let (domain, _, plist) = service()?;
+fn mixed_plist(dir: &Path, cache: &Path) -> Result<String> {
     let cfg = dir.join("runtime.json");
-    let value = serde_json::json!({"Label":LABEL,"ProgramArguments":[std::env::current_exe()?,"service-run",kernel()?,cfg],
+    let value = serde_json::json!({"Label":LABEL,"ProgramArguments":[std::env::current_exe()?,"service-mixed-run",kernel()?,cfg,cache],
        "RunAtLoad":true,"KeepAlive":{"SuccessfulExit":false},"ThrottleInterval":8,
        "WorkingDirectory":dir,"Umask":63});
-    let xml = input(
+    input(
         Command::new("/usr/bin/plutil").args(["-convert", "xml1", "-o", "-", "-"]),
         &serde_json::to_vec(&value)?,
-    )?;
+    )
+}
+pub(crate) fn start_mixed(dir: &Path, cache: &Path) -> Result<()> {
+    let (domain, _, plist) = service()?;
+    let xml = mixed_plist(dir, cache)?;
     fs::create_dir_all(plist.parent().unwrap())?;
     private_write(&plist, xml.as_bytes())?;
     if let Err(e) = output(
@@ -280,17 +381,21 @@ pub(crate) fn start_mixed(dir: &Path) -> Result<()> {
     }
     Ok(())
 }
+fn unload_mixed(label: &str) -> Result<()> {
+    output(Command::new("/bin/launchctl").args(["bootout", label]))?;
+    for _ in 0..60 {
+        if !job_loaded(label)? {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    ensure!(!job_loaded(label)?, "旧服务仍在停止中");
+    Ok(())
+}
 pub(crate) fn stop_mixed() -> Result<()> {
     let (_, label, plist) = service()?;
-    if loaded()? {
-        output(Command::new("/bin/launchctl").args(["bootout", &label]))?;
-        for _ in 0..60 {
-            if !loaded()? {
-                break;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-        ensure!(!loaded()?, "旧服务仍在停止中");
+    if job_loaded(&label)? {
+        unload_mixed(&label)?;
     }
     if plist.exists() {
         fs::remove_file(plist)?;

@@ -16,8 +16,8 @@ start_client_image() {
 
 record_image_selection() {
     local tmp
-    tmp=$(mktemp "$control/.image-selection.XXXXXX") || return
-    printf '%s %s\n' "$1" "$2" >"$tmp" && mv "$tmp" "$control/image-selection"
+    tmp=$(mktemp "$settings/.image-selection.XXXXXX") || return
+    printf '%s %s\n' "$1" "$2" >"$tmp" && mv "$tmp" "$settings/image-selection"
 }
 
 start_bundle_image() {
@@ -26,8 +26,8 @@ start_bundle_image() {
     expected=$(cat "$bundle/image.id") || return
     [[ $expected =~ ^sha256:[[:xdigit:]]{64}$ ]] || { echo '随包镜像 ID 无效。' >&2; return 1; }
     current=$(dc image ls --no-trunc -q "$repo:local") || return
-    if [[ -f $control/image-selection ]]; then
-        selection=$(cat "$control/image-selection") || return
+    if [[ -f $settings/image-selection ]]; then
+        selection=$(cat "$settings/image-selection") || return
     fi
     if [[ -n $current && $current != "$expected" && -n $id && -z $selection ]]; then
         running=$(dc inspect -f '{{.Image}}' "$id") || return

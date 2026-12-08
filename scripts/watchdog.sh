@@ -16,7 +16,7 @@ case ${1:-} in
         args=$(jq -cn --arg script "$root/scripts/corplink/watchdog.sh" '["/bin/bash", $script, "recover"]')
         plutil -replace ProgramArguments -json "$args" "$tmp"
         plutil -replace EnvironmentVariables.PATH -string "$(brew --prefix)/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$tmp"
-        for key in HOME XDG_CONFIG_HOME XDG_STATE_HOME COLIMA_HOME; do
+        for key in HOME XDG_CONFIG_HOME XDG_STATE_HOME CORPLINK_DATA_DIR CORPLINK_STATE_DIR COLIMA_HOME; do
             if [[ -n ${!key:-} ]]; then plutil -insert "EnvironmentVariables.$key" -string "${!key}" "$tmp"; fi
         done
         if launchctl print "$domain/$label" >/dev/null 2>&1; then

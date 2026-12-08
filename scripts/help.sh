@@ -36,7 +36,7 @@ profile                查看当前配置
 connections            查看活动连接
 latency-test NODE=出口  测量 Clash 统一延迟，可用 URL 指定测试地址
 speed-test NODE=出口   测量下载、上传和 HTTPS 请求耗时，默认测本机直连
-password NODE=名称     将节点端点对应的密码或 UUID 存入钥匙串
+password NODE=名称     将节点密码或 UUID 写入个人配置
 trace URL=https://目标/   查询本次连接的实际出口
 EOF
             ;;

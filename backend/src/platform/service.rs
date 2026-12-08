@@ -21,6 +21,17 @@ use std::{
     time::Duration,
 };
 
+pub fn run_mixed(kernel: &Path, config: &Path, cache: &Path) -> Result<()> {
+    ensure!(
+        unsafe { libc::geteuid() } != 0,
+        "mixed 应由用户登录会话启动"
+    );
+    // launchd 从持久目录启动，缓存即使被整目录清空，也可重新创建日志和数据库。
+    crate::storage::private_dir(cache)?;
+    std::env::set_current_dir(cache)?;
+    run(kernel, config)
+}
+
 // launchd 直接跟踪 exec 后的内核 PID。每次自动恢复也先检查当前的网络归属。
 pub fn run(kernel: &Path, config: &Path) -> Result<()> {
     let mut cfg: Value = serde_json::from_reader(File::open(config)?)?;

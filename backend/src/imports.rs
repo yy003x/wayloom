@@ -4,7 +4,6 @@ use crate::{
     config::{EXAMPLE, Rule},
 };
 use anyhow::{Context, Result, ensure};
-use security_framework::passwords::{get_generic_password, set_generic_password};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -17,6 +16,8 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub struct Subscription {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub updated: u64,
     pub nodes: Vec<String>,
     pub groups: Vec<String>,
@@ -107,25 +108,35 @@ pub fn template_draft(p: &mut Profile, policy: Template) -> Result<()> {
     Ok(())
 }
 
-const SOURCE_SERVICE: &str = "io.localproxy.subscription";
 struct Candidate {
     profile: Profile,
     issues: Vec<String>,
     format: &'static str,
     base: String,
     legacy_rules: Vec<Value>,
+    missing: Vec<Value>,
+    supplied: usize,
 }
 
 impl Controller {
-    pub fn subscription_url(&self, expected: Option<&str>) -> Result<String> {
+    pub fn subscription_url(
+        &self,
+        expected: Option<&str>,
+        supplied: Option<&str>,
+    ) -> Result<String> {
         let source = self.profile()?.subscription.context("尚未保存订阅")?;
         ensure!(
             expected.is_none_or(|id| id == source.id),
             "订阅来源已更改，请重新下载"
         );
-        let bytes = get_generic_password(SOURCE_SERVICE, &source.id)
-            .context("无法读取本机保存的订阅地址")?;
-        Ok(String::from_utf8(bytes)?)
+        let url = supplied
+            .or(source.url.as_deref())
+            .context("请在「订阅管理」补填原 HTTPS 订阅地址")?;
+        ensure!(
+            valid_url(url) && format!("{:x}", Sha256::digest(url.as_bytes())) == source.id,
+            "订阅地址与当前来源不匹配，请确认原地址或选择更换订阅"
+        );
+        Ok(url.to_owned())
     }
 
     fn import_candidate(&self, req: &ImportRequest) -> Result<Candidate> {
@@ -153,7 +164,9 @@ impl Controller {
         let policy = if req.refresh {
             let source = current.subscription.as_ref().context("尚未保存订阅")?;
             ensure!(
-                req.url.is_none() && req.source_id.as_ref() == Some(&source.id),
+                req.source_id.as_ref() == Some(&source.id)
+                    && req.url.as_ref().is_none_or(|url| valid_url(url)
+                        && format!("{:x}", Sha256::digest(url.as_bytes())) == source.id),
                 "订阅来源已更改，请重新下载"
             );
             source.template
@@ -253,7 +266,6 @@ impl Controller {
         }
         if req.refresh {
             let source = current.subscription.as_ref().context("尚未保存订阅")?;
-            ensure!(req.url.is_none(), "刷新必须使用已保存的订阅");
             for n in current
                 .nodes
                 .iter()
@@ -296,6 +308,10 @@ impl Controller {
         if let Some(id) = id {
             p.subscription = Some(Subscription {
                 id,
+                url: req
+                    .url
+                    .clone()
+                    .or_else(|| current.subscription.as_ref()?.url.clone()),
                 updated: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
                 nodes: upstream_nodes,
                 groups: upstream_groups,
@@ -306,43 +322,53 @@ impl Controller {
         if let Err(e) = p.validate() {
             issues.push(e.to_string());
         }
+        let existing: BTreeMap<_, _> = current.nodes.iter().map(|n| (n.tag.as_str(), n)).collect();
+        let mut missing = Vec::new();
+        let mut supplied = 0;
+        for n in &mut p.nodes {
+            n.credential = None;
+            if !n.requires_secret() || n.password.as_ref().is_some_and(|v| !v.is_empty()) {
+                continue;
+            }
+            let account = n.endpoint_key()?;
+            // 只有端点、协议和认证身份完全相同时才可沿用个人配置中的密码。
+            if let Some(previous) = existing.get(n.tag.as_str())
+                && previous.endpoint_key()? == account
+                && let Some(value) = previous.password.as_ref().filter(|v| !v.is_empty())
+            {
+                n.password = Some(value.clone());
+            } else if let Some(value) = req.credentials.get(&account).filter(|v| !v.is_empty()) {
+                n.password = Some(value.clone());
+                supplied += 1;
+            } else {
+                missing.push(
+                    json!({"tag":n.tag,"server":n.server,"port":n.port,"username":n.username,
+                    "account":account,"protocol":n.protocol}),
+                );
+            }
+        }
+        if !missing.is_empty() {
+            issues.push("请补全以下端点的密码或 UUID 后重新预览".into());
+        }
         Ok(Candidate {
             profile: p,
             issues,
             format: if native { "Wayloom JSON" } else { "Clash YAML" },
             base,
             legacy_rules,
+            missing,
+            supplied,
         })
     }
 
     pub fn preview_import(&self, req: &ImportRequest) -> Result<Value> {
         let mut c = self.import_candidate(req)?;
-        let mut missing = Vec::new();
-        if c.issues.is_empty() {
-            let mut validated = c.profile.clone();
-            for n in &mut validated.nodes {
-                if !n.requires_secret() || n.password.is_some() {
-                    continue;
-                }
-                let account = n.account()?;
-                if let Some(value) = req.credentials.get(&account).filter(|v| !v.is_empty()) {
-                    n.password = Some(value.clone());
-                } else if self.lookup_password(n)?.is_none() {
-                    missing.push(
-                        json!({"tag":n.tag,"server":n.server,"port":n.port,"username":n.username,
-                        "account":account,"protocol":n.protocol}),
-                    );
-                }
-            }
-            if !missing.is_empty() {
-                c.issues
-                    .push("请补全以下端点的密码或 UUID 后重新预览".into());
-            } else if let Err(e) = self
-                .snapshot(validated)
+        if c.issues.is_empty()
+            && let Err(e) = self
+                .snapshot(c.profile.clone())
                 .and_then(|s| self.check_snapshot(&s))
-            {
-                c.issues.push(format!("内核校验失败：{e}"));
-            }
+        {
+            c.issues.push(format!("内核校验失败：{e}"));
         }
         let label = |tag: &str| {
             c.profile
@@ -362,7 +388,7 @@ impl Controller {
                 .unwrap_or_else(|| tag.to_owned())
         };
         Ok(
-            json!({"format":c.format,"base":c.base,"nodes":c.profile.nodes.len(),"groups":c.profile.groups.len(),"rules":c.profile.rules.len(),"local_rules":c.profile.local_rules.len(),"fallback":label(&c.profile.fallback),"names":c.profile.nodes.iter().take(12).map(|n|label(&n.tag)).collect::<Vec<_>>(),"issues":c.issues,"missing":missing,"legacy_rules":c.legacy_rules}),
+            json!({"format":c.format,"base":c.base,"nodes":c.profile.nodes.len(),"groups":c.profile.groups.len(),"rules":c.profile.rules.len(),"local_rules":c.profile.local_rules.len(),"fallback":label(&c.profile.fallback),"names":c.profile.nodes.iter().take(12).map(|n|label(&n.tag)).collect::<Vec<_>>(),"issues":c.issues,"missing":c.missing,"legacy_rules":c.legacy_rules}),
         )
     }
     pub fn apply_import(&self, req: ImportRequest) -> Result<String> {
@@ -373,37 +399,10 @@ impl Controller {
         ensure!(c.issues.is_empty(), "无法应用：{}", c.issues.join("、"));
         if !req.credentials.is_empty() {
             ensure!(req.base.is_some(), "补录凭据前请先预览端点");
-            let mut validated = c.profile.clone();
-            let mut pending = Vec::new();
-            for n in &mut validated.nodes {
-                let account = n.account()?;
-                if let Some(value) = req.credentials.get(&account) {
-                    ensure!(
-                        n.requires_secret() && n.password.is_none() && !value.is_empty(),
-                        "凭据与候选节点不匹配"
-                    );
-                    ensure!(
-                        self.lookup_password(n)?
-                            .as_ref()
-                            .is_none_or(|current| current == value),
-                        "该端点的钥匙串凭据已变化，请重新打开预览"
-                    );
-                    n.password = Some(value.clone());
-                    pending.push((account, value));
-                }
-            }
             ensure!(
-                pending.len() == req.credentials.len(),
+                c.supplied == req.credentials.len(),
                 "凭据端点已变化，请重新预览"
             );
-            self.check_snapshot(&self.snapshot(validated)?)?;
-            for (account, value) in pending {
-                crate::credentials::store_password(&account, value)?;
-            }
-        }
-        if let (Some(url), Some(source)) = (&req.url, &c.profile.subscription) {
-            set_generic_password(SOURCE_SERVICE, &source.id, url.as_bytes())
-                .context("无法保存订阅地址")?;
         }
         self.apply_profile(
             c.profile,
@@ -435,10 +434,7 @@ mod tests {
     use crate::private_write;
 
     fn controller(dir: &std::path::Path, profile: &Profile) -> Result<Controller> {
-        let c = Controller {
-            dir: dir.into(),
-            profile_path: dir.join("profile.json"),
-        };
+        let c = Controller::in_directory(dir);
         private_write(&c.profile_path, &serde_json::to_vec(profile)?)?;
         private_write(&c.path("token"), b"0123456789abcdef0123456789abcdef")?;
         Ok(c)
@@ -520,11 +516,20 @@ rules:
         assert_eq!(first.real_ip_domains, p.real_ip_domains);
         first.groups[0].selected = "direct".into();
         private_write(&c.profile_path, &serde_json::to_vec(&first)?)?;
+        assert_eq!(c.subscription_url(None, None)?, "https://sub.example/path");
         req.refresh = true;
         req.source_id = first.subscription.as_ref().map(|s| s.id.clone());
         req.url = None;
         req.template = Template::Original;
         let refreshed = c.import_candidate(&req)?;
+        assert_eq!(
+            refreshed
+                .profile
+                .subscription
+                .as_ref()
+                .and_then(|s| s.url.as_deref()),
+            Some("https://sub.example/path")
+        );
         assert!(refreshed.issues.is_empty());
         assert_eq!(refreshed.profile.local_rules.len(), 1);
         assert_eq!(refreshed.profile.real_ip_domains, p.real_ip_domains);
@@ -642,6 +647,26 @@ rules:
     }
 
     #[test]
+    fn sharing_an_authenticated_node_requests_its_password_on_another_mac() -> Result<()> {
+        let source = tempfile::tempdir()?;
+        let dest = tempfile::tempdir()?;
+        let mut profile = empty_profile()?;
+        profile.nodes = serde_json::from_value(json!([{
+            "tag":"node","server":"proxy.test","port":1080,"username":"user","password":"******"
+        }]))?;
+        let original = controller(source.path(), &profile)?;
+        let other = controller(dest.path(), &empty_profile()?)?;
+        let exported = serde_json::to_value(original.shareable_profile()?)?;
+        assert!(exported["nodes"][0].get("password").is_none());
+        let preview = other.preview_import(&request(&exported.to_string()))?;
+        assert_eq!(preview["missing"][0]["tag"], "node");
+        let raw = other.import_candidate(&request(&serde_json::to_string(&profile)?))?;
+        assert!(raw.missing.is_empty());
+        assert_eq!(raw.profile.nodes[0].password.as_deref(), Some("******"));
+        Ok(())
+    }
+
+    #[test]
     fn missing_native_credential_can_be_supplied_for_the_exact_preview_endpoint() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let c = controller(dir.path(), &empty_profile()?)?;
@@ -663,6 +688,45 @@ rules:
         native.nodes[0].server = "changed.example".into();
         req.data = serde_json::to_string(&native)?;
         assert_ne!(c.preview_import(&req)?["missing"][0]["account"], account);
+        Ok(())
+    }
+
+    #[test]
+    fn importing_a_password_from_profile_requires_the_same_endpoint() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut p = empty_profile()?;
+        p.nodes = serde_json::from_value(json!([{"tag":"p","server":"localhost","port":1080,
+            "username":"u","password":"only-for-original"}]))?;
+        let c = controller(dir.path(), &p)?;
+        p.nodes[0].password = None;
+        let exact = c.import_candidate(&request(&serde_json::to_string(&p)?))?;
+        assert_eq!(
+            exact.profile.nodes[0].password.as_deref(),
+            Some("only-for-original")
+        );
+        p.nodes[0].server = "other.example".into();
+        let changed = c.import_candidate(&request(&serde_json::to_string(&p)?))?;
+        assert!(changed.profile.nodes[0].password.is_none());
+        assert_eq!(changed.missing.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_subscription_requires_its_original_url_from_the_user() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let url = "https://example.org/private-feed";
+        let id = format!("{:x}", Sha256::digest(url.as_bytes()));
+        let mut p = empty_profile()?;
+        p.subscription = Some(serde_json::from_value(
+            json!({"id":id,"updated":1,"nodes":[],"groups":[]}),
+        )?);
+        let c = controller(dir.path(), &p)?;
+        assert!(c.subscription_url(Some(&id), None).is_err());
+        assert!(
+            c.subscription_url(Some(&id), Some("https://other.example"))
+                .is_err()
+        );
+        assert_eq!(c.subscription_url(Some(&id), Some(url))?, url);
         Ok(())
     }
 

@@ -1,8 +1,16 @@
 #!/bin/bash
-# App 和 Make 必须使用同一个控制程序及其随包内核，才能共用已授权的后台和钥匙串身份。
+# App 和 Make 使用同一个控制程序、随包内核和已授权的后台。
 supports_saved_start() {
     [[ $1 =~ ^wayloom[[:space:]]+([0-9]+)\.([0-9]+)\.[0-9]+$ ]] &&
         (( BASH_REMATCH[1] > 1 || (BASH_REMATCH[1] == 1 && BASH_REMATCH[2] >= 1) ))
+}
+source_status_cli() {
+    local path
+    for path in "$1/.config/wayloom/bin/local-proxy" "$2/release/wayloom" \
+        "$1/.cache/wayloom/bin/local-proxy" "$1/Library/Application Support/local-proxy/bin/local-proxy"; do
+        if [[ -x $path ]]; then printf '%s\n' "$path"; return 0; fi
+    done
+    return 0
 }
 select_proxy_cli() {
     local purpose=$1 app bundled bin new_cli
@@ -22,12 +30,10 @@ select_proxy_cli() {
     done
 
     source "$root/scripts/dev-env.sh" || return 1
-    bin="$HOME/Library/Application Support/local-proxy/bin"
+    bin="$HOME/.config/wayloom/bin"
     if [[ $purpose == status ]]; then
-        if [[ -x $bin/local-proxy ]]; then cli="$bin/local-proxy"
-        elif [[ -x $CARGO_TARGET_DIR/release/wayloom ]]; then cli="$CARGO_TARGET_DIR/release/wayloom"
-        fi
-        return 0
+        cli=$(source_status_cli "$HOME" "$CARGO_TARGET_DIR")
+        return
     fi
     if command -v cargo >/dev/null; then
         (cd "$root" && cargo build --quiet --release --locked -p wayloom) || return 1
@@ -35,7 +41,7 @@ select_proxy_cli() {
     cli="$bin/local-proxy"
     if [[ -x "$CARGO_TARGET_DIR/release/wayloom" ]] && ! cmp -s "$CARGO_TARGET_DIR/release/wayloom" "$cli"; then
         # 源码模式的 mixed LaunchAgent 在重启后仍需通过固定路径运行。
-        mkdir -p "$bin" || return 1
+        (umask 077 && mkdir -p "$bin") || return 1
         new_cli=$(mktemp "$bin/.local-proxy.XXXXXX") || return 1
         if ! install -m 755 "$CARGO_TARGET_DIR/release/wayloom" "$new_cli" || ! mv -f "$new_cli" "$cli"; then
             rm -f "$new_cli"

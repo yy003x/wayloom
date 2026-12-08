@@ -5,6 +5,7 @@ mod platform;
 mod protocol;
 mod rule_data;
 mod speedtest;
+mod storage;
 use anyhow::{Context, Result, bail, ensure};
 pub use config::{Profile, Snapshot};
 pub use platform::{dns, manager, service};
@@ -18,15 +19,13 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
-    os::unix::{
-        fs::{DirBuilderExt, PermissionsExt},
-        process::CommandExt,
-    },
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
     thread,
     time::Duration,
 };
+pub use storage::migrate_corplink;
 
 pub fn private_write(path: &Path, data: &[u8]) -> Result<()> {
     let mut f = tempfile::NamedTempFile::new_in(path.parent().context("缺少父目录")?)?;
@@ -37,7 +36,9 @@ pub fn private_write(path: &Path, data: &[u8]) -> Result<()> {
 }
 pub struct Controller {
     pub dir: PathBuf,
+    state_dir: PathBuf,
     profile_path: PathBuf,
+    profile_issue: Option<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -151,30 +152,18 @@ impl PanelEdit {
 }
 
 impl Controller {
+    #[cfg(test)]
+    fn in_directory(dir: &Path) -> Self {
+        Self {
+            dir: dir.into(),
+            state_dir: dir.into(),
+            profile_path: dir.join("profile.json"),
+            profile_issue: None,
+        }
+    }
     pub fn open() -> Result<Self> {
         let home = PathBuf::from(std::env::var("HOME")?);
-        let dir = home.join("Library/Application Support/local-proxy");
-        let config_dir = home.join(".config/local-proxy");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&config_dir)?;
-        fs::create_dir_all(&dir)?;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        let profile_path = config_dir.join("profile.json");
-        let c = Self { dir, profile_path };
-        let _lock = c.lock()?;
-        if !c.path("profile-location.json").try_exists()? && !c.profile_path.try_exists()? {
-            private_write(&c.profile_path, config::EXAMPLE.as_bytes())?;
-        }
-        if !c.path("token").exists() {
-            private_write(
-                &c.path("token"),
-                os::output(&mut Command::new("/usr/bin/uuidgen"))?.as_bytes(),
-            )?;
-        }
-        c.remember_legacy_endpoints()?;
-        Ok(c)
+        storage::open(&home)
     }
     fn lock(&self) -> Result<File> {
         let f = File::options()
@@ -187,38 +176,24 @@ impl Controller {
         Ok(f)
     }
     fn path(&self, n: &str) -> PathBuf {
-        self.dir.join(n)
-    }
-    pub fn profile_text(&self) -> Result<String> {
-        let path = self.profile_location()?;
-        fs::read_to_string(&path).with_context(|| format!("无法读取配置文件 {}", path.display()))
-    }
-    pub fn profile_location(&self) -> Result<PathBuf> {
-        match fs::read(self.path("profile-location.json")) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(self.profile_path.clone()),
-            Err(e) => Err(e.into()),
+        match n {
+            "runtime.json" | "token" | "applied.json" => self.state_dir.join(n),
+            _ => self.dir.join(n),
         }
     }
-    pub fn use_profile_file(&self, target: &Path) -> Result<()> {
-        let _lock = self.lock()?;
-        let path = target.canonicalize()?;
-        let text = self.profile_text()?;
-        ensure!(
-            text == fs::read_to_string(&path)?,
-            "请先把当前配置完整复制到目标文件再切换位置"
-        );
-        let meta = fs::metadata(&path)?;
-        ensure!(
-            meta.is_file() && meta.permissions().mode() & 0o777 == 0o600,
-            "配置需要使用仅本人可读写的普通文件（0600）"
-        );
-        // 以相同内容执行一次真实替换，权限、文件标记和只读挂载错误在切换前返回。
-        private_write(&path, text.as_bytes()).context("目标配置不支持原子替换")?;
-        private_write(
-            &self.path("profile-location.json"),
-            &serde_json::to_vec(&path)?,
-        )
+    fn require_profile(&self) -> Result<()> {
+        if let Some(issue) = &self.profile_issue {
+            bail!("{issue}");
+        }
+        Ok(())
+    }
+    pub fn profile_text(&self) -> Result<String> {
+        self.require_profile()?;
+        let path = self.profile_location();
+        fs::read_to_string(path).with_context(|| format!("无法读取配置文件 {}", path.display()))
+    }
+    pub fn profile_location(&self) -> &Path {
+        &self.profile_path
     }
     pub fn profile(&self) -> Result<Profile> {
         Ok(serde_json::from_str(&self.profile_text()?)?)
@@ -231,36 +206,42 @@ impl Controller {
         let Some(profile) = profile else {
             return work();
         };
-        let path = self.profile_location()?;
-        let previous = fs::read(&path)?;
+        self.require_profile()?;
+        let path = self.profile_location();
+        let previous = fs::read(path)?;
         let candidate = serde_json::to_vec_pretty(profile)?;
         if previous == candidate {
             return work();
         }
         // 持锁时先完成目标文件的原子替换；启动或校验失败则还原原文。
-        private_write(&path, &candidate).context("无法原子保存配置")?;
+        private_write(path, &candidate).context("无法原子保存配置")?;
         match work() {
             Ok(value) => Ok(value),
             Err(e) => {
                 ensure!(
-                    fs::read(&path)? == candidate,
+                    fs::read(path)? == candidate,
                     "操作失败（{e:#}），配置文件已被外部修改，请核对当前配置"
                 );
-                private_write(&path, &previous)
+                private_write(path, &previous)
                     .with_context(|| format!("操作失败（{e:#}），还原配置文件也失败"))?;
                 Err(e)
             }
         }
     }
-    fn snapshot(&self, p: Profile) -> Result<Snapshot> {
-        p.validate()?;
-        let mut s = Snapshot {
+    fn unresolved_snapshot(&self, mut p: Profile) -> Result<Snapshot> {
+        // 个人配置以 password 为准，旧文件中的 credential 仅在读取生效快照时有意义。
+        for n in &mut p.nodes {
+            n.credential = None;
+        }
+        Ok(Snapshot {
             profile: p,
             passwords: BTreeMap::new(),
             secret: fs::read_to_string(self.path("token"))?,
-        };
-        self.resolve_credentials(&mut s)?;
-        Ok(s)
+        })
+    }
+    fn snapshot(&self, p: Profile) -> Result<Snapshot> {
+        p.validate()?;
+        self.unresolved_snapshot(p)
     }
     fn last(&self) -> Result<Option<Snapshot>> {
         match fs::read(self.path("applied.json")) {
@@ -272,7 +253,7 @@ impl Controller {
     fn mixed_runtime_matches(&self, active: &Snapshot) -> Result<bool> {
         match fs::read(self.path("runtime.json")) {
             Ok(bytes) => Ok(serde_json::from_slice::<Value>(&bytes).ok().as_ref()
-                == Some(&active.render_in(&self.dir)?)),
+                == Some(&active.render_in(&self.state_dir)?)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.into()),
         }
@@ -406,7 +387,7 @@ impl Controller {
            "tun_checks":p.as_ref().map(|v|&v.tun_checks),
            "dns_upstream":p.as_ref().map(Profile::dns_upstream),"mode":p.as_ref().map(|p|p.mode),
            "corplink_nodes":corplink_nodes,
-           "profile":self.profile_location()?}),
+           "profile":self.profile_location()}),
         )
     }
     pub fn logs(&self) -> Result<String> {
@@ -449,9 +430,9 @@ impl Controller {
         }
         private_write(
             &self.path("runtime.json"),
-            &serde_json::to_vec(&s.render_in(&self.dir)?)?,
+            &serde_json::to_vec(&s.render_in(&self.state_dir)?)?,
         )?;
-        if let Err(err) = os::start_mixed(&self.dir) {
+        if let Err(err) = os::start_mixed(&self.state_dir, &self.dir) {
             if !os::loaded()? {
                 fs::remove_file(self.path("runtime.json"))?;
             }
@@ -640,6 +621,11 @@ impl Controller {
     fn apply_action(&self, op: &str, edit: Option<&str>) -> Result<String> {
         match op {
             "stop" => return self.stop_service(),
+            "migrate-mixed-launcher" => {
+                os::upgrade_mixed_launcher(&self.dir, &self.state_dir)?;
+                return Ok(String::new());
+            }
+            "start" | "panel-start" => os::upgrade_mixed_launcher(&self.dir, &self.state_dir)?,
             "panel-sync-helper" => return self.sync_installed_helper(),
             "panel-tun-on" => {
                 manager::install_for_app()?;
@@ -679,9 +665,8 @@ impl Controller {
                 let active = self.last()?.context("缺少上次生效的 TUN 配置")?;
                 ensure!(active.profile.tun, "上次生效的配置与当前 TUN 不符");
                 let mut candidate = active.clone();
-                self.resolve_credentials(&mut candidate)?;
+                self.load_profile_passwords(&mut candidate, None)?;
                 self.check_snapshot(&candidate)?;
-                self.seal_credentials(&mut candidate)?;
                 self.activate_profile(&candidate, ApplyMode::Apply, Some(active))?;
             }
         }
@@ -796,7 +781,6 @@ impl Controller {
                                 manager::set_system_proxy(false)?;
                                 if active.profile.system_proxy {
                                     active.profile.system_proxy = false;
-                                    self.seal_credentials(&mut active)?;
                                     self.save_applied(&active)?;
                                 }
                                 Ok("系统代理已关闭，TUN 继续运行".into())
@@ -843,9 +827,8 @@ impl Controller {
         {
             return Ok("已在运行，保留当前 TUN 和系统代理设置".into());
         }
-        let mut new = self.snapshot(p)?;
+        let new = self.snapshot(p)?;
         self.check_snapshot(&new)?;
-        let save_profile = self.seal_credentials(&mut new)? || save_profile;
         self.with_saved_profile(save_profile.then_some(&new.profile), || {
             self.activate_profile(&new, mode, old)
         })
@@ -876,7 +859,7 @@ impl Controller {
             Some(s) if s.profile.tun => {
                 tun::current_build()? && manager::supports_tun_profile(&new.profile)?
             }
-            Some(_) => os::mixed_uses_launcher()?,
+            Some(_) => os::mixed_uses_launcher(&self.path("runtime.json"))?,
             None => true,
         };
         let (same_runtime, has_source) = match old.as_ref().filter(|_| on && current_build) {
@@ -1001,19 +984,39 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     #[test]
-    fn profile_switch_and_rollback_use_the_locked_location() -> Result<()> {
+    fn upgrade_keeps_the_selected_profile_and_live_state() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let default = dir.path().join("profile.json");
+        let home = dir.path();
+        let legacy = home.join("Library/Application Support/local-proxy");
+        let default = home.join(".config/local-proxy/profile.json");
         let external = dir.path().join("external.json");
-        let c = Controller {
-            dir: dir.path().into(),
-            profile_path: default.clone(),
-        };
-        private_write(&default, config::EXAMPLE.as_bytes())?;
+        fs::create_dir_all(&legacy)?;
+        fs::create_dir_all(default.parent().unwrap())?;
+        private_write(&default, b"old unused profile")?;
         private_write(&external, config::EXAMPLE.as_bytes())?;
-        c.use_profile_file(&external)?;
+        private_write(
+            &legacy.join("profile-location.json"),
+            &serde_json::to_vec(&external)?,
+        )?;
+        private_write(&legacy.join("token"), b"existing-token")?;
+        let old_lock = File::create(legacy.join("control.lock"))?;
+        let c = storage::open(home)?;
+        assert_eq!(
+            c.profile_location(),
+            home.join(".config/wayloom/profile.json")
+        );
+        assert_eq!(c.dir, home.join(".cache/wayloom/sing-box"));
+        assert_eq!(fs::read_link(&legacy)?, c.dir);
+        assert_eq!(fs::read(c.path("token"))?, b"existing-token");
+        assert_eq!(
+            old_lock.metadata()?.ino(),
+            fs::metadata(c.path("control.lock"))?.ino()
+        );
+        assert_eq!(c.profile_text()?, config::EXAMPLE);
+        assert_eq!(fs::metadata(c.profile_location())?.mode() & 0o777, 0o600);
         let lock = c.lock()?;
         let mut p = c.profile()?;
         p.mixed_port += 4;
@@ -1022,41 +1025,91 @@ mod tests {
             bail!("取消候选")
         });
         assert!(failed.is_err());
-        assert_eq!(fs::read_to_string(&external)?, config::EXAMPLE);
+        assert_eq!(c.profile_text()?, config::EXAMPLE);
         c.with_saved_profile(Some(&p), || Ok(()))?;
         assert_eq!(c.profile()?.mixed_port, p.mixed_port);
-        assert_eq!(fs::read_to_string(&default)?, config::EXAMPLE);
+        assert_eq!(fs::read_to_string(&external)?, config::EXAMPLE);
+        assert_eq!(fs::read_to_string(&default)?, "old unused profile");
         drop(lock);
+        assert_eq!(storage::open(home)?.profile()?.mixed_port, p.mixed_port);
         if unsafe { libc::geteuid() } != 0 {
-            let other = dir.path().join("readonly");
-            fs::create_dir(&other)?;
-            let target = other.join("profile");
-            private_write(&target, c.profile_text()?.as_bytes())?;
-            fs::set_permissions(&other, fs::Permissions::from_mode(0o500))?;
-            let rejected = c.use_profile_file(&target);
-            fs::set_permissions(&other, fs::Permissions::from_mode(0o700))?;
-            assert!(rejected.is_err());
-            assert_eq!(c.profile_location()?, external.canonicalize()?);
-            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500))?;
+            let parent = c.profile_location().parent().unwrap();
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o500))?;
             let attempted = std::cell::Cell::new(false);
             p.mixed_port += 1;
             let failed = c.with_saved_profile(Some(&p), || {
                 attempted.set(true);
                 Ok(())
             });
-            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
             assert!(failed.is_err() && !attempted.get());
         }
         Ok(())
     }
 
     #[test]
+    fn existing_new_profile_wins_and_missing_legacy_target_is_reported() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let old = home.join("Library/Application Support/local-proxy");
+        fs::create_dir_all(&old)?;
+        private_write(
+            &old.join("profile-location.json"),
+            &serde_json::to_vec(&home.join("missing"))?,
+        )?;
+        let canonical = home.join(".config/wayloom/profile.json");
+        let snapshot = json!({"profile":serde_json::from_str::<Value>(config::EXAMPLE)?});
+        private_write(&old.join("applied.json"), &serde_json::to_vec(&snapshot)?)?;
+        let c = storage::open(home)?;
+        assert!(
+            c.profile_text()
+                .unwrap_err()
+                .to_string()
+                .contains("无法迁移原配置")
+        );
+        assert!(c.last()?.is_some());
+        assert!(c.stop_record()?.is_none());
+        assert!(!canonical.exists());
+        private_write(&home.join("missing"), b"remounted profile")?;
+        assert_eq!(storage::open(home)?.profile_text()?, "remounted profile");
+        private_write(&canonical, b"already configured")?;
+        assert_eq!(storage::open(home)?.profile_text()?, "already configured");
+        let pointer: PathBuf =
+            serde_json::from_slice(&fs::read(old.join("profile-location.json"))?)?;
+        assert_eq!(pointer, home.join("missing"));
+        // 已部署的 Build 24 可能留下指向新版文件的指针。
+        private_write(
+            &old.join("profile-location.json"),
+            &serde_json::to_vec(&canonical)?,
+        )?;
+        assert_eq!(storage::open(home)?.profile_text()?, "already configured");
+        assert!(!old.join("profile-location.json").exists());
+        fs::remove_file(canonical)?;
+        assert_eq!(storage::open(home)?.profile_text()?, config::EXAMPLE);
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_launch_inputs_survive_deleting_the_user_cache() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path();
+        let c = storage::open(home)?;
+        let snapshot = c.snapshot(c.profile()?)?;
+        let runtime = snapshot.render_in(&c.state_dir)?;
+        private_write(&c.path("runtime.json"), &serde_json::to_vec(&runtime)?)?;
+        c.save_applied(&snapshot)?;
+        fs::remove_dir_all(home.join(".cache/wayloom"))?;
+        let reopened = storage::open(home)?;
+        assert_eq!(fs::read_to_string(reopened.path("token"))?, snapshot.secret);
+        assert!(reopened.last()?.is_some());
+        assert!(reopened.mixed_runtime_matches(&snapshot)?);
+        Ok(())
+    }
+
+    #[test]
     fn mixed_reuse_requires_the_current_render_on_disk() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        let c = Controller {
-            dir: tmp.path().into(),
-            profile_path: tmp.path().join("profile.json"),
-        };
+        let c = Controller::in_directory(tmp.path());
         let mut doc: Value = serde_json::from_str(config::EXAMPLE)?;
         doc["rules"] = json!([{"ip_cidr":["192.0.2.0/24"],"outbound":"direct"}]);
         let active = Snapshot {

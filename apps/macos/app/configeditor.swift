@@ -150,13 +150,12 @@ struct NodeDraft: Identifiable, Codable {
   var username = ""
   var kind = "socks5"
   var options: NodeOptions?
-  var credential: String?
   var password: String? = nil
 
   enum CodingKeys: String, CodingKey {
     case tag, label, server, port, username, password
     case kind = "protocol"
-    case options, credential
+    case options
   }
 
   init() {}
@@ -170,7 +169,6 @@ struct NodeDraft: Identifiable, Codable {
     username = try container.decodeIfPresent(String.self, forKey: .username) ?? ""
     kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "socks5"
     options = try container.decodeIfPresent(NodeOptions.self, forKey: .options)
-    credential = try container.decodeIfPresent(String.self, forKey: .credential)
     password = try container.decodeIfPresent(String.self, forKey: .password)
   }
 }
@@ -480,7 +478,7 @@ struct ConfigEditorSheet: View {
   private var nodesTab: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack {
-        Text("根据服务提供方的信息填写协议和端点。密码和 UUID 保存在本机钥匙串。")
+        Text("根据服务提供方的信息填写协议和端点。密码和 UUID 保存在个人配置文件中。")
           .font(.callout)
           .foregroundStyle(.secondary)
         Spacer()
@@ -730,7 +728,7 @@ struct NodeEditor: View {
         }
         VStack(alignment: .leading, spacing: 4) {
           Text(node.kind == "vless" ? "UUID" : "密码").font(.caption).foregroundStyle(.secondary)
-          SecureField("留空则从钥匙串读取", text: passwordBinding)
+          SecureField("填写节点密码或 UUID", text: passwordBinding)
             .textFieldStyle(.roundedBorder)
         }
       }
@@ -755,6 +753,11 @@ struct NodeEditor: View {
       }
     }
     .card()
+    // 端点或 TLS 身份改变时需要重新填写，避免把已有密码发送给新的服务端。
+    .onChange(of: [node.tag, node.kind, node.server.lowercased(), String(node.port), node.username]) {
+      node.password = nil
+    }
+    .onChange(of: node.options) { node.password = nil }
   }
 
   private var passwordBinding: Binding<String> {

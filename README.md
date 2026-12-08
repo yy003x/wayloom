@@ -13,7 +13,7 @@ App 内置 sing-box、Colima、Lima、Docker CLI、Compose 和飞连镜像。首
 | 公司内网、个人代理、国内直连互相抢流量 | 一份规则按域名、网段和规则集选择出口 |
 | 飞连只能整机开启，影响个人网络 | 飞连作为独立 SOCKS5 出口 `127.0.0.1:1080`，只接管命中的公司流量 |
 | 切换 TUN / 系统代理后残留路由或 DNS | 停止时记录并释放本次接管，失败可重试清理 |
-| 配置分散在脚本、App 和终端里 | App、Make 和 CLI 共用 `~/.config/local-proxy/profile.json` |
+| 配置分散在脚本、App 和终端里 | App、Make 和 CLI 共用 `~/.config/wayloom/profile.json` |
 | 代理配置有误 | 导入前预览，应用前由内核校验，替换 TUN 失败时恢复原配置 |
 
 ## 功能
@@ -27,7 +27,7 @@ App 内置 sing-box、Colima、Lima、Docker CLI、Compose 和飞连镜像。首
 - **启动验收**检查内核和 TUN 路由。可以另外指定必须可达的网站。
 - **流量入口**首次启动只开启本地端口，之后沿用已保存的 TUN 和系统代理选择。关闭这两个开关后，本地端口仍可使用。
 - **菜单栏 App** 提供本地代理、飞连内网、代理配置和网络诊断，点击菜单栏图标可直接打开控制面板。
-- **凭据保护**：节点密码可存入登录钥匙串；配置和控制令牌只允许当前账户读取。
+- **凭据存储**：节点密码、VLESS UUID 和订阅地址保存在个人配置文件中，文件权限为 `0600`。
 - **自动更新**：App 每 24 小时检查 GitHub 正式 Release，也可手动检查。
 
 ## 架构
@@ -100,7 +100,7 @@ make corplink stop-all            # 停止飞连，并在无其他容器时关�
 2. 预览节点、组和规则，选择订阅自带分流、局域网直连或大陆直连模板，再确认应用。
 3. 在「本地代理」点击启动。应用可直接使用 `127.0.0.1:2080`。需要其他应用跟随时，再选择系统代理或授权安装 TUN 后台。飞连只在需要公司内网时配置。
 
-升级沿用已有节点、规则、端口和流量入口，并将旧节点凭据迁入按端点区分的钥匙串项目。新版 App 首次启动时会检查已安装的 TUN 服务，需要升级时请求管理员授权。正在运行的 TUN 会随服务一起更新。取消授权或更新失败后，可以在「设置 → TUN 服务」重试。
+升级沿用已有节点、规则、端口和流量入口。旧配置若只保存凭据引用，请在「节点密码」补填密码或 UUID，点「应用个人配置」。旧订阅可在「订阅管理」补填原 HTTPS 地址。新版 App 首次启动时会检查已安装的 TUN 服务，需要升级时请求管理员授权。取消授权或更新失败后，可以在「设置 → TUN 服务」重试。
 
 从源码构建：
 
@@ -111,7 +111,7 @@ make build app                    # 只生成 App
 
 命令会打印产物在 `/tmp` 下的完整路径。
 
-源码目录中的 Make 优先调用「应用程序」中的 Wayloom，其次查找旧版 `local-proxy.app`。没有安装 App 时，从源码构建并使用 `~/Library/Application Support/local-proxy/bin/` 下的 CLI。启停、状态查询和诊断共用 App 的配置、服务锁与 launchd 任务。
+源码目录中的 Make 优先调用「应用程序」中的 Wayloom，其次查找旧版 `local-proxy.app`。没有安装 App 时，从源码构建并使用 `~/.config/wayloom/bin/` 下的 CLI，供 launchd 在重启时调用。升级期间，`make status` 也能使用旧位置的 CLI。
 
 首次使用 TUN：
 
@@ -145,7 +145,7 @@ TUN 运行时，已授权后台会把 Wayloom 开启的系统代理迁移到当�
 
 ## 配置
 
-App、Make 和 CLI 共用一份私有配置，默认是 `~/.config/local-proxy/profile.json`。「节点规则」显示实际文件位置。源码用户也可把当前配置复制到项目忽略的 `config/sing-box/profile.json`，设为 `0600`，再调用随包的控制程序 `use-profile-file /绝对路径/profile.json`。之后各入口都直接读写该文件。
+App、Make 和 CLI 都从 `~/.config/wayloom/profile.json` 读取和保存个人配置。「节点规则」可在 Finder 中打开该文件。升级时，如果新位置没有配置，Wayloom 会将旧版实际选用的配置原样复制过来。已有的新配置优先。以后可用 `make sing-box apply FILE=/绝对路径/profile.json` 导入其他文件，后续编辑都保存在个人配置目录。
 
 最小示例：
 
@@ -198,7 +198,7 @@ App、Make 和 CLI 共用一份私有配置，默认是 `~/.config/local-proxy/p
 
 - `tag` 必须唯一，只能包含字母、数字、`-` 和 `_`。
 - `label` 用于界面显示。
-- 带 `username` 的认证节点省略 `password` 时从钥匙串读取；也可以用 `make sing-box password NODE=节点名` 保存。
+- 认证节点在 `password` 字段填写密码或 VLESS UUID，也可以用 `make sing-box password NODE=节点名` 写入个人配置。
 - `tag` 为 `corplink`、地址为本机 1080 的节点会被识别为飞连出口，TUN 会优先放行 Colima 和飞连控制域名。
 
 ### 出口组
@@ -272,7 +272,7 @@ TUN 查询 HTTPS、SVCB 等真实记录时，使用域名规则所指定出口�
 | 代理服务 | 飞连内网 | Colima / 容器 / 授权三步状态、启动与停止、飞书授权入口 |
 | 代理配置 | 代理模式 | 规则分流、全局代理、直连和对应出口选择，支持应用与撤销 |
 | 代理配置 | 节点规则 | 查看、搜索或编辑节点、出口组和分流规则，支持可视化和完整 JSON 编辑 |
-| 代理配置 | 节点密码 | 管理密码或 VLESS UUID 的钥匙串凭据 |
+| 代理配置 | 节点密码 | 在个人配置中填写密码或 VLESS UUID |
 | 网络诊断 | 活动连接 | 实时连接表，支持搜索和自动刷新 |
 | 网络诊断 | 出口测速 | 单独或批量测试各出口的统一延迟、下载和上传速率，最多 4 项并发 |
 | 网络诊断 | 运行日志 | 最近 32 KB 内核输出，支持自动刷新、复制 |
@@ -331,12 +331,16 @@ App 侧栏「飞连内网」提供相同的启动、停止和授权入口。没�
 
 | 内容 | 路径 |
 | --- | --- |
-| 飞连配置、设备身份、cookie | `~/.local/share/local-proxy/` |
-| 守护状态、探测地址 | `~/.local/state/local-proxy/` |
-| sing-box 配置 | `~/.config/local-proxy/profile.json` |
-| 配置快照、运行配置、控制令牌、日志 | `~/Library/Application Support/local-proxy/` |
+| sing-box 个人配置、节点密码及规则 | `~/.config/wayloom/profile.json` |
+| App 的订阅更新偏好 | `~/.config/wayloom/preferences.json` |
+| 飞连配置、设备身份及登录凭据 | `~/.config/wayloom/corplink/` |
+| 已验收的 mixed 启动配置及所用内置规则、生效快照、控制令牌 | `~/.config/wayloom/service/` |
+| 飞连启停意图、暂停状态、镜像选择及探测地址 | `~/.config/wayloom/corplink-state/` |
+| 分流缓存、数据库、用户服务日志 | `~/.cache/wayloom/sing-box/` |
+| 飞连运行探测计数 | `~/.cache/wayloom/corplink/` |
+| App 的 TUN 更新及订阅重试记录 | `~/.cache/wayloom/panel-state.json` |
 
-私有部署可把企业根证书以 PEM 格式放入 `~/.local/share/local-proxy/control-ca.pem`。
+私有部署可把企业根证书以 PEM 格式放入 `~/.config/wayloom/corplink/control-ca.pem`。升级时会从旧目录读取飞连选择，包括 `XDG_STATE_HOME` 指向其他卷的情况。正在运行的容器仍可使用原挂载。系统 TUN 后台的运行数据由 root 管理，位于 `/private/var/db/io.localproxy.manager/`。
 
 ## 命令手册
 
@@ -358,7 +362,7 @@ App 侧栏「飞连内网」提供相同的启动、停止和授权入口。没�
 | `make sing-box latency-test NODE=direct` | 通过指定出口测量统一延迟，可用 `URL=HTTP(S)地址` 指定目标 |
 | `make sing-box speed-test NODE=direct` | 指定节点标签测速并输出 JSON，可用 `URL=HTTPS配置地址` 指定测速服务 |
 | `make sing-box logs` | 查看服务日志 |
-| `make sing-box password NODE=名称` | 将节点密码或 VLESS UUID 保存到钥匙串 |
+| `make sing-box password NODE=名称` | 将节点密码或 VLESS UUID 写入个人配置 |
 | `make sing-box trace URL=https://目标/` | 查询本次连接的实际出口 |
 | `make sing-box install-helper` | 安装或升级 TUN 后台 |
 | `make sing-box uninstall-helper` | 关闭 TUN 后卸载后台 |
@@ -415,8 +419,8 @@ make corplink logs
 
 - 配置目录权限为 `0700`；运行配置包含认证信息，仅当前账户可读。
 - 控制令牌保存在本机，Clash API 只绑定回环地址，并通过受管进程身份核对控制连接。
-- 节点密码和 VLESS UUID 保存在登录钥匙串 `io.localproxy.node`。节点协议、服务器、端口和账号共同确定凭据的适用范围。应用快照只记录凭据引用。
-- 订阅地址经标准输入传递并保存在本机钥匙串。下载和重定向都要求 HTTPS，文件大小上限为 4 MiB。
+- 节点密码和 VLESS UUID 以明文保存在当前个人配置的 `nodes[].password`。导入时只对相同端点沿用本地凭据。生效记录保存校验值，便于识别已保存、尚未应用的密码变更。
+- 订阅地址经标准输入传递，保存在个人配置的 `subscription.url`。分享时使用 `wayloom profile` 导出，输出省略节点密码、凭据引用和订阅地址。在另一台 Mac 导入时可补录密码。下载和重定向都要求 HTTPS，文件大小上限为 4 MiB。
 - 飞连容器使用 TUN 和 `NET_ADMIN`，SOCKS5 与授权端口只接受容器发布端口所在网卡进入的连接。
 - App 更新只读取 GitHub 正式 Release；下载由浏览器完成。
 

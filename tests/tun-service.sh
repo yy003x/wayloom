@@ -27,6 +27,11 @@ trap cleanup EXIT
 kernel=$(brew --prefix sing-box)/bin/sing-box
 cargo build --locked -p wayloom
 controller="$CARGO_TARGET_DIR/debug/wayloom"
+# 仅保留旧源码安装的 CLI，临时构建目录已经清空时仍能查询状态。
+old_cli="$tmp/user/Library/Application Support/local-proxy/bin/local-proxy"
+mkdir -p "${old_cli%/*}"
+ln -s "$controller" "$old_cli"
+[[ $(source_status_cli "$tmp/user" "$tmp/empty-build") == "$old_cli" ]]
 controller_hash=$(openssl dgst -sha256 < "$controller")
 cp "$root/launchd/io.localproxy.singbox-tun.plist" "$tmp/template.plist"
 plutil -replace Label -string "$label" "$tmp/template.plist"
@@ -129,4 +134,25 @@ fi
 grep -q '控制端口未就绪' "$tmp/rejected"
 test ! -e "$plist" && test ! -e "$dir/runtime.json"
 if launchctl print "$domain/$label" > /dev/null 2>&1; then fail "回滚后测试服务仍然存在"; fi
-echo '隔离 launchd 验收通过，覆盖内核就绪、业务验收、替换失败恢复和首次启动失败清理。'
+# 使用独立的回环端口和登录任务，验证清缓存后 launchd 直接从已验收配置拉起 mixed。
+mkdir -p "$tmp/mixed-state" "$tmp/mixed-cache"
+cp "$tmp/config.json" "$tmp/mixed-state/runtime.json"
+python3 - "$plist" "$label" "$controller" "$kernel" "$tmp/mixed-state" "$tmp/mixed-cache" <<'PY'
+import pathlib, plistlib, sys
+plist, label, cli, kernel, state, cache = sys.argv[1:]
+job = {"Label": label, "ProgramArguments": [cli, "service-mixed-run", kernel, state + "/runtime.json", cache],
+       "WorkingDirectory": state, "RunAtLoad": True}
+pathlib.Path(plist).write_bytes(plistlib.dumps(job))
+PY
+for launch in 1 2; do
+    if [[ $launch == 2 ]]; then rm -r "$tmp/mixed-cache"; fi
+    launchctl bootstrap "$domain" "$plist"
+    for ((i=0; i<50; i++)); do
+        if "$controller" service-ready "$domain/$label" "$tmp/mixed-state/runtime.json" >/dev/null 2>&1; then break; fi
+        sleep 0.1
+    done
+    "$controller" service-ready "$domain/$label" "$tmp/mixed-state/runtime.json"
+    test -d "$tmp/mixed-cache"
+    launchctl bootout "$domain/$label"
+done
+echo '隔离 launchd 验收通过，覆盖内核就绪、失败恢复和清缓存后重启 mixed。'

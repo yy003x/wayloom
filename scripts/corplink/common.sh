@@ -1,8 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-export CORPLINK_DATA_DIR="${CORPLINK_DATA_DIR:-$HOME/.local/share/local-proxy}"
-control="${XDG_STATE_HOME:-$HOME/.local/state}/local-proxy"
+source "$root/scripts/corplink/storage.sh"
 name=local-proxy-corplink
 auth_url=http://127.0.0.1:18080
 umask 077
@@ -22,18 +21,18 @@ compose_file() {
     fi
 }
 compose() {
-    if [[ -f $control/probe-urls ]]; then
-        CORPLINK_PROBES=$(cat "$control/probe-urls")
+    if [[ -f $settings/probe-urls ]]; then
+        CORPLINK_PROBES=$(cat "$settings/probe-urls")
         export CORPLINK_PROBES
     fi
     compose_file "$root/compose.yaml" "$@"
 }
 locked() {
-    mkdir -p "$control"
-    /usr/bin/lockf -k "$control/service.lock" /bin/bash "$@"
+    mkdir -p "$control" "$settings"
+    /usr/bin/lockf -k "$settings/service.lock" /bin/bash "$@"
 }
 auth_state() { curl --disable --noproxy '*' -fsS --connect-timeout 1 --max-time 2 "$auth_url/auth-status" 2>/dev/null; }
-desired() { [[ -f $control/enabled && ! -f $control/colima-paused ]]; }
+desired() { [[ -f $settings/enabled && ! -f $settings/colima-paused ]]; }
 managed_id() {
     dc ps -aq --filter "name=^/${name}$" --filter label=com.docker.compose.project=local-proxy --filter label=com.docker.compose.service=corplink
 }
@@ -46,16 +45,20 @@ legacy_id() {
     local id
     id=$(dc ps -aq --filter 'name=^/local-proxy$') || return
     if [[ -n $id ]]; then
-        dc inspect "$id" | jq -r --arg dir "$CORPLINK_DATA_DIR" '.[0] |
+        local previous_dir=$CORPLINK_DATA_DIR
+        if [[ $legacy_data -ef $CORPLINK_DATA_DIR ]]; then
+            previous_dir=$legacy_data
+        fi
+        dc inspect "$id" | jq -r --arg dir "$CORPLINK_DATA_DIR" --arg previous "$previous_dir" '.[0] |
             select(.Config.Image == "goooyi/corplink-rs:0.5.5-patched" and
-            any(.Mounts[]; .Source == $dir and .Destination == "/data") and
+            any(.Mounts[]; (.Source == $dir or .Source == $previous) and .Destination == "/data") and
             .HostConfig.PortBindings["1080/tcp"] == [{HostIp:"127.0.0.1",HostPort:"1080"}]) | .Id'
     fi
 }
 disable_legacy_restart() {
-    local id=$1 record="$control/legacy-restart-$1.json" tmp
+    local id=$1 record="$settings/legacy-restart-$1.json" tmp
     if [[ ! -f $record ]]; then
-        tmp=$(mktemp "$control/.restart.XXXXXX")
+        tmp=$(mktemp "$settings/.restart.XXXXXX")
         dc inspect -f '{{json .HostConfig.RestartPolicy}}' "$id" >"$tmp"
         mv "$tmp" "$record"
     fi

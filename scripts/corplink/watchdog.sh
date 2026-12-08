@@ -7,7 +7,7 @@ case "$1" in
     recover) locked "$0" tick ;;
     tick)
         if ! desired; then
-            if [[ -f $control/stopped || -f $control/colima-paused ]]; then
+            if [[ -f $settings/stopped || -f $settings/colima-paused ]]; then
                 if [[ $(profile_state) == Running ]]; then stop_managed_if_running; fi
             fi
             exit 0

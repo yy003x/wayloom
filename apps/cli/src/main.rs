@@ -87,7 +87,7 @@ fn run() -> Result<()> {
         }
         ["service-run", kernel, config] => return service::run(kernel.as_ref(), config.as_ref()),
         ["service-log"] => return service::collect_log(&mut stdin().lock(), ".".as_ref()),
-        ["service-log", config] => return service::collect_with_selector_dns(config.as_ref()),
+        ["service-log", config] => return service::collect_configured_log(config.as_ref()),
         ["service-api", config] => return service::serve_tun_api(config.as_ref()),
         ["service-ready", job, config] => return service::ready(job, config.as_ref()),
         ["service-check-routes", family @ ("ipv4" | "dual")] => {

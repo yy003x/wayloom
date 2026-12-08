@@ -88,10 +88,10 @@ struct ProfileDraft: Identifiable, Codable {
 }
 
 struct DNSDraft: Codable {
-  var type = "udp"
-  var server = "1.1.1.1"
+  var type: String
+  var server: String
 
-  init() {}
+  enum CodingKeys: String, CodingKey { case type, server }
 
   init(type: String, server: String) {
     self.type = type
@@ -102,6 +102,13 @@ struct DNSDraft: Codable {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     type = try container.decodeIfPresent(String.self, forKey: .type) ?? "udp"
     server = try container.decodeIfPresent(String.self, forKey: .server) ?? "1.1.1.1"
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(type, forKey: .type)
+    // 在编辑器内切换选项时保留手填地址，跟随网络的配置只保存解析方式。
+    if type != "local" { try container.encode(server, forKey: .server) }
   }
 }
 
@@ -410,36 +417,21 @@ struct ConfigEditorSheet: View {
       }
 
       editorCard("DNS", icon: "globe", tint: Brand.sky) {
-        if let dns = draft.dns {
-          editorField("上游类型") {
-            Picker("", selection: dnsTypeBinding) {
-              Text("UDP").tag("udp")
-              Text("HTTPS").tag("https")
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 180)
+        editorField("代理上游", hint: "用于解析代理节点域名。本机直连使用当前网络的 DNS。") {
+          Picker("", selection: dnsTypeBinding) {
+            Text("默认 · UDP 1.1.1.1").tag("default")
+            Text("跟随当前网络").tag("local")
+            Text("自定义 UDP").tag("udp")
+            Text("自定义 HTTPS").tag("https")
           }
-          editorField("上游服务器", hint: "代理节点的域名在此解析。本机直连使用当前网络的 DNS。") {
-            HStack {
-              TextField("1.1.1.1", text: dnsServerBinding)
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 220)
-              Button("恢复默认") { draft.dns = nil }
-                .buttonStyle(QuietActionStyle())
-            }
-          }
-          Text("当前：\(dns.type.uppercased()) · \(dns.server)")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        } else {
-          HStack {
-            Text("代理节点使用 UDP 1.1.1.1 解析域名。本机直连使用当前网络的 DNS。")
-              .font(.callout)
-              .foregroundStyle(.secondary)
-            Spacer()
-            Button("自定义上游") { draft.dns = DNSDraft() }
-              .buttonStyle(QuietActionStyle())
+          .pickerStyle(.menu)
+          .labelsHidden()
+        }
+        if let dns = draft.dns, dns.type != "local" {
+          editorField("上游服务器 IP") {
+            TextField("1.1.1.1", text: dnsServerBinding)
+              .textFieldStyle(.roundedBorder)
+              .frame(maxWidth: 220)
           }
         }
         StringListField(
@@ -594,10 +586,10 @@ struct ConfigEditorSheet: View {
 
   private var dnsTypeBinding: Binding<String> {
     Binding(
-      get: { draft.dns?.type ?? "udp" },
+      get: { draft.dns?.type ?? "default" },
       set: { value in
         let server = draft.dns?.server ?? "1.1.1.1"
-        draft.dns = DNSDraft(type: value, server: server)
+        draft.dns = value == "default" ? nil : DNSDraft(type: value, server: server)
       })
   }
 

@@ -5,10 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
-    fs::File,
     io::{ErrorKind, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
-    path::Path,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -185,8 +183,7 @@ impl Router {
     }
 }
 
-pub(super) fn start(config: &Path) -> Result<()> {
-    let cfg: Value = serde_json::from_reader(File::open(config)?)?;
+pub(super) fn start(cfg: &Value) -> Result<()> {
     let api = &cfg["experimental"]["clash_api"];
     let api_port = api["external_controller"]
         .as_str()
@@ -217,7 +214,7 @@ pub(super) fn start(config: &Path) -> Result<()> {
         uplink: uplink.local_addr()?.port(),
         upstream: upstream.local_addr()?.port(),
     };
-    for group in groups(&cfg) {
+    for group in groups(cfg) {
         let listener = bind()?;
         ports
             .groups

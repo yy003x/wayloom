@@ -386,7 +386,7 @@ struct LocalProxyPage: View {
         title: "TUN 服务", value: m.helperStatus, icon: "shield.lefthalf.filled",
         tint: m.helperState == .ready ? Brand.mint : .secondary)
       KeyValueRow(
-        title: "代理上游 DNS", value: m.service.dnsUpstream ?? "UDP · 1.1.1.1",
+        title: "代理上游 DNS", value: m.service.dnsUpstream ?? "—",
         icon: "globe", tint: Brand.sky, mono: true)
       Divider().opacity(0.5)
       WebsiteHealthView(m: m, tests: healthTests)

@@ -1,9 +1,9 @@
 use super::{
     ipv6,
     macos::{job_loaded, kernel, output},
-    release, tun,
+    network_watch, release, service, tun,
 };
-use crate::Snapshot;
+use crate::{Profile, Snapshot};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -15,6 +15,7 @@ use std::{
         unix::{
             fs::{FileTypeExt, MetadataExt, PermissionsExt, chown},
             net::{UnixListener, UnixStream},
+            process::CommandExt,
         },
     },
     path::{Path, PathBuf},
@@ -34,7 +35,7 @@ const JOB_SCRIPT: &str = concat!(
     include_str!("../../../scripts/sing-box-tun.sh")
 );
 const LIMIT: u64 = 8 << 20;
-const PROTOCOL_VERSION: &str = "18";
+const PROTOCOL_VERSION: &str = "19";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -187,18 +188,23 @@ pub fn ready() -> Result<()> {
     Request::Build.call().map(|_| ())
 }
 
-pub(crate) fn prepare_tun() -> Result<()> {
+pub(crate) fn prepare_tun(profile: &Profile) -> Result<()> {
     ensure_installed()?;
     // 只有显式安装或升级才请求授权，普通启停只通过已批准的套接字执行。
     ensure!(
-        supports_current_tun().context("请在「本地代理」检查 TUN 后台")?,
+        supports_tun_profile(profile).context("请在「本地代理」检查 TUN 后台")?,
         "请在「本地代理」更新 TUN 后台后应用配置"
     );
     Ok(())
 }
 
-pub(crate) fn supports_current_tun() -> Result<bool> {
-    Ok(is_installed()? && Request::ProtocolVersion.call()? == PROTOCOL_VERSION)
+fn accepts_profile(version: &str, profile: &Profile) -> bool {
+    // 18 版后台可以继续使用手动上游，但无法读取跟随网络的配置快照。
+    version == PROTOCOL_VERSION || (version == "18" && !profile.uses_network_dns())
+}
+
+pub(crate) fn supports_tun_profile(profile: &Profile) -> Result<bool> {
+    Ok(is_installed()? && accepts_profile(&Request::ProtocolVersion.call()?, profile))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -211,7 +217,7 @@ pub(crate) enum DnsCleanup {
 impl DnsCleanup {
     fn for_version(version: &str) -> Self {
         match version {
-            PROTOCOL_VERSION => Self::RefreshOrResume,
+            "18" | PROTOCOL_VERSION => Self::RefreshOrResume,
             "10" | "11" | "12" | "13" | "14" | "15" | "16" | "17" => Self::Refresh,
             _ => Self::UpdateHelper,
         }
@@ -230,7 +236,7 @@ pub(crate) fn supports_network_control() -> Result<bool> {
     Ok(is_installed()?
         && matches!(
             Request::ProtocolVersion.call()?.as_str(),
-            "13" | "14" | "15" | "16" | "17" | PROTOCOL_VERSION
+            "13" | "14" | "15" | "16" | "17" | "18" | PROTOCOL_VERSION
         ))
 }
 
@@ -260,7 +266,7 @@ pub(super) fn repair_routes(suspended: bool) -> Result<()> {
     ensure!(
         matches!(
             version.as_str(),
-            "11" | "12" | "13" | "14" | "15" | "16" | "17" | PROTOCOL_VERSION
+            "11" | "12" | "13" | "14" | "15" | "16" | "17" | "18" | PROTOCOL_VERSION
         ) || (version == "10" && !suspended),
         "请在「本地代理」更新 TUN 后台后重试清理"
     );
@@ -308,7 +314,7 @@ pub fn helper_status(expected_build: Option<&str>) -> Result<HelperStatus> {
     let version = Request::ProtocolVersion.call()?;
     match version.as_str() {
         PROTOCOL_VERSION => {}
-        "8" | "9" | "10" | "11" | "12" | "13" | "14" | "15" | "16" | "17" => {
+        "8" | "9" | "10" | "11" | "12" | "13" | "14" | "15" | "16" | "17" | "18" => {
             return Ok(HelperStatus::Update);
         }
         _ => return Ok(HelperStatus::Incompatible),
@@ -433,70 +439,257 @@ fn set_active_proxy(path: &Path, enabled: bool) -> Result<()> {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct NetworkCandidate {
     accepted_inode: u64,
     ipv6: bool,
-    network: Vec<String>,
+    network: Vec<ipv6::Uplink>,
 }
 
 impl NetworkCandidate {
-    fn should_try(&self, failed: Option<&Self>, automatic: bool) -> bool {
-        !automatic || failed != Some(self)
+    fn ready(
+        &self,
+        active_ipv6: bool,
+        routes: (bool, bool),
+        reported: Option<&str>,
+        legacy: bool,
+    ) -> bool {
+        active_ipv6 == self.ipv6
+            && routes.0
+            && (!self.ipv6 || routes.1)
+            && ipv6::matches_default(&self.network, reported, legacy)
     }
+}
+
+#[derive(Default)]
+struct NetworkRecovery {
+    last: Option<Vec<ipv6::Uplink>>,
+    pending: Option<(NetworkCandidate, Instant)>,
+    attempted: Option<NetworkCandidate>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum NetworkAction {
+    Keep,
+    Verify,
+    Wait,
+    Replace,
+}
+
+impl NetworkRecovery {
+    fn action(
+        &mut self,
+        candidate: &NetworkCandidate,
+        repair: bool,
+        automatic: bool,
+        now: Instant,
+    ) -> NetworkAction {
+        if !repair {
+            self.pending = None;
+            self.attempted = None;
+            let changed = self.last.as_ref().is_some_and(|n| *n != candidate.network);
+            self.last = Some(candidate.network.clone());
+            return if changed {
+                NetworkAction::Verify
+            } else {
+                NetworkAction::Keep
+            };
+        }
+        if automatic {
+            if self.attempted.as_ref() == Some(candidate) {
+                return NetworkAction::Keep;
+            }
+            match &self.pending {
+                Some((previous, since)) if previous == candidate => {
+                    // 内置 sing-box 在路由事件平息 1 秒后才更新默认网卡。
+                    if now.duration_since(*since) < Duration::from_millis(1250) {
+                        return NetworkAction::Wait;
+                    }
+                }
+                _ => {
+                    // 系统默认路由与内核网卡回调并不同步，给原进程一个短暂的迁移窗口。
+                    self.pending = Some((candidate.clone(), now));
+                    return NetworkAction::Wait;
+                }
+            }
+        }
+        self.pending = None;
+        NetworkAction::Replace
+    }
+}
+
+fn check_tun_site(owner: u32, group: u32, interface: &str, url: &str) -> Result<()> {
+    let response = Command::new("/usr/bin/curl")
+        .uid(owner)
+        .gid(group)
+        .env_clear()
+        .args([
+            "-q",
+            "--globoff",
+            "--noproxy",
+            "*",
+            "--interface",
+            &format!("if!{interface}"),
+            "--proto",
+            "=http,https",
+            "--connect-timeout",
+            "5",
+            "--max-time",
+            "15",
+            "--silent",
+            "--output",
+            "/dev/null",
+            "--write-out",
+            "%{http_code} %{remote_ip}",
+            "--",
+            url,
+        ])
+        .output()?;
+    ensure!(response.status.success(), "curl {}", response.status);
+    let output = std::str::from_utf8(&response.stdout)?;
+    let (status, peer) = output.split_once(' ').context("缺少探测对端地址")?;
+    ensure!(
+        (200..400).contains(&status.parse::<u16>()?),
+        "HTTP {status}"
+    );
+    ensure!(
+        release::peer_uses_interface(peer.parse()?, interface)?,
+        "对端路由未经过 {interface}"
+    );
+    Ok(())
+}
+
+fn verify_handoff(source: &Path, owner: u32, uplink: &ipv6::Uplink) -> Result<()> {
+    let file = File::open(source)?;
+    let inode = file.metadata()?.ino();
+    let snapshot: Snapshot = serde_json::from_reader(file)?;
+    let profile = snapshot.profile;
+    let targets: Vec<_> = profile
+        .tun_checks
+        .required_targets(profile.mode)
+        .map(|(label, url)| (label, url.to_owned()))
+        .collect();
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let Some(interface) = release::running_tun_interface()? else {
+        return Ok(());
+    };
+    let group: u32 =
+        output(Command::new("/usr/bin/id").args(["-g", &owner.to_string()]))?.parse()?;
+    let uplink = uplink.clone();
+    let source = source.to_owned();
+    let log_path = Path::new(tun::CONFIG).with_file_name("service.log");
+    // 绑定受管内核持有的 utun，站点仍通过系统 DNS 和 TUN 解析；接口消失时取消。
+    thread::Builder::new()
+        .name("tun-handoff-check".into())
+        .spawn(move || {
+            let still_current = || -> Result<bool> {
+                Ok(source.try_exists()?
+                    && source.metadata()?.ino() == inode
+                    && ipv6::physical_uplinks()?.first() == Some(&uplink)
+                    && release::running_tun_interface()?.as_ref() == Some(&interface))
+            };
+            let check = || -> Result<()> {
+                for (label, url) in targets {
+                    if !still_current()? {
+                        break;
+                    }
+                    let response = check_tun_site(owner, group, &interface.0, &url);
+                    if !still_current()? {
+                        break;
+                    }
+                    if let Err(e) = response {
+                        let mut log = fs::OpenOptions::new().append(true).open(&log_path)?;
+                        writeln!(
+                            log,
+                            "Wayloom 切换至 {} 后，{label}的新连接探测未通过：{e:#}",
+                            uplink.interface
+                        )?;
+                    }
+                }
+                Ok(())
+            };
+            if let Err(e) = check() {
+                eprintln!("核对 TUN 换网探测失败：{e:#}");
+            }
+        })?;
+    Ok(())
 }
 
 fn refresh_network(
     owner: u32,
     automatic: bool,
-    failed: &mut Option<NetworkCandidate>,
+    recovery: &mut NetworkRecovery,
     proxy_path: &Path,
-) -> Result<()> {
+) -> Result<bool> {
     let Some(active) = ActiveTun::load()? else {
-        *failed = None;
+        *recovery = NetworkRecovery::default();
         if proxy_path.try_exists()? && !tun::registered()? {
             release::TunProxy::load(proxy_path)?.disable(proxy_path)?;
         }
-        return Ok(());
+        return Ok(false);
     };
+    let network = ipv6::physical_uplinks()?;
+    if network.is_empty() {
+        // 拔线到 Wi-Fi 获得路由期间保留 TUN 和已持有的系统代理租约。
+        recovery.pending = None;
+        recovery.attempted = None;
+        recovery.last = Some(network);
+        ensure!(automatic, "正在等待 macOS 的物理网卡取得地址和默认路由");
+        return Ok(true);
+    }
     let proxy = release::TunProxy::load(proxy_path)?.reconcile(proxy_path, active.port, false);
-    let source = active.config.with_file_name("snapshot.json");
-    if source.try_exists()? {
-        let ipv6 = ipv6::available()?;
-        let needs_repair = !automatic && {
-            let (v4, v6) = release::route_families(&release::owned_routes()?);
-            !v4 || (ipv6 && !v6) || !tun::matches_build(&installed_build()?)?
-        };
-        if ipv6 != active.ipv6 || needs_repair {
-            let candidate = NetworkCandidate {
-                accepted_inode: source.metadata()?.ino(),
-                ipv6,
-                network: ipv6::network_identity()?,
-            };
-            if candidate.should_try(failed.as_ref(), automatic) {
-                let snapshot = serde_json::from_reader(File::open(source)?)?;
-                if let Err(e) = install_snapshot(owner, "replace", &snapshot, ipv6) {
-                    if super::service::tun_api("version").is_ok() {
-                        *failed = Some(candidate);
-                    }
-                    if let Err(p) = proxy {
-                        return Err(e.context(format!("系统代理迁移也失败（{p:#}）")));
-                    }
-                    return Err(e);
-                }
-                *failed = None;
+    let source = active.source();
+    if !source.try_exists()? {
+        return proxy.map(|_| false);
+    }
+    let candidate = NetworkCandidate {
+        accepted_inode: source.metadata()?.ino(),
+        ipv6: ipv6::available()?,
+        network,
+    };
+    let routes = release::route_families(&release::owned_routes()?);
+    let reported = service::reported_interface(&active.config)?;
+    // 老 slot 没有出口回执，保留其原有兼容行为。新版在有效出口上应有当前 PID 的回执。
+    let legacy = (reported.is_none() || !automatic) && !tun::matches_build(&installed_build()?)?;
+    let changed = recovery
+        .last
+        .as_ref()
+        .is_some_and(|n| *n != candidate.network);
+    let repair = !candidate.ready(active.ipv6, routes, reported.as_deref(), legacy)
+        || (legacy && (!automatic || changed));
+    match recovery.action(&candidate, repair, automatic, Instant::now()) {
+        NetworkAction::Keep => {}
+        NetworkAction::Verify => verify_handoff(&source, owner, &candidate.network[0])?,
+        NetworkAction::Wait => return proxy.map(|_| true),
+        NetworkAction::Replace => {
+            if automatic && candidate.network != ipv6::physical_uplinks()? {
+                return proxy.map(|_| true);
             }
-        } else {
-            *failed = None;
+            let snapshot = serde_json::from_reader(File::open(source)?)?;
+            if let Err(e) = install_snapshot(owner, "replace", &snapshot, candidate.ipv6) {
+                if service::tun_api("version").is_ok() {
+                    recovery.attempted = Some(candidate);
+                }
+                if let Err(p) = proxy {
+                    return Err(e.context(format!("系统代理迁移也失败（{p:#}）")));
+                }
+                return Err(e);
+            }
+            // 候选已通过就绪检查。短暂等待再核对一次，可以接住替换期间的下一次切网。
+            recovery.last = Some(candidate.network);
+            recovery.attempted = None;
+            return proxy.map(|_| automatic);
         }
     }
-    proxy
+    proxy.map(|_| false)
 }
 
 fn execute(
     request: Request<Snapshot>,
     owner: u32,
-    failed: &mut Option<NetworkCandidate>,
+    recovery: &mut NetworkRecovery,
 ) -> Result<String> {
     let root = Path::new(ROOT);
     let receipt = Path::new("/private/var/run/io.localproxy.singbox-tun.stop-routes.json");
@@ -537,7 +730,7 @@ fn execute(
                 None
             };
             let result = install_snapshot(owner, "replace", candidate, ipv6::available()?)?;
-            *failed = None;
+            *recovery = NetworkRecovery::default();
             let proxy = set_active_proxy(&proxy_path, candidate.profile.system_proxy);
             if let Err(err) = proxy {
                 if let Some((s, ipv6)) = previous {
@@ -558,13 +751,17 @@ fn execute(
             return Ok(result);
         }
         Request::RefreshNetwork | Request::CheckNetwork => {
-            refresh_network(
+            let retry = refresh_network(
                 owner,
                 matches!(request, Request::CheckNetwork),
-                failed,
+                recovery,
                 &proxy_path,
             )?;
-            return Ok(String::new());
+            return Ok(if retry {
+                "pending".into()
+            } else {
+                String::new()
+            });
         }
         Request::NetworkState => {
             let state = ActiveTun::load()?
@@ -596,7 +793,7 @@ fn execute(
                 "replace"
             };
             let result = install_snapshot(owner, action, s, ipv6::available()?)?;
-            *failed = None;
+            *recovery = NetworkRecovery::default();
             return Ok(result);
         }
         Request::Suspend => "suspend",
@@ -715,47 +912,13 @@ fn install_snapshot(owner: u32, action: &str, snapshot: &Snapshot, ipv6: bool) -
     output(&mut cmd)
 }
 
-fn handle(
-    socket: &mut UnixStream,
-    owner: u32,
-    failed: &mut Option<NetworkCandidate>,
-) -> Result<String> {
+fn handle(socket: &mut UnixStream, owner: u32, recovery: &mut NetworkRecovery) -> Result<String> {
     let peer = peer_uid(socket)?;
     ensure!(peer == owner || peer == 0, "后台服务属于另一账户");
     let mut bytes = Vec::new();
     socket.take(LIMIT + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= LIMIT, "后台请求超过大小限制");
-    execute(serde_json::from_slice(&bytes)?, owner, failed)
-}
-
-fn watch_network() {
-    unsafe extern "C" {
-        fn notify_register_check(name: *const libc::c_char, token: *mut libc::c_int) -> u32;
-        fn notify_check(token: libc::c_int, changed: *mut libc::c_int) -> u32;
-    }
-    // Darwin 网络变更通知只用于唤起复查；丢失通知或从睡眠恢复也会定期核对。
-    let mut token = 0;
-    let registered = unsafe {
-        notify_register_check(
-            c"com.apple.system.config.network_change".as_ptr(),
-            &mut token,
-        ) == 0
-    };
-    let mut last = None;
-    loop {
-        thread::sleep(Duration::from_secs(3));
-        let mut changed = 0;
-        let notified =
-            registered && unsafe { notify_check(token, &mut changed) == 0 } && changed != 0;
-        if !notified && last.is_some_and(|t: Instant| t.elapsed() < Duration::from_secs(60)) {
-            continue;
-        }
-        last = Some(Instant::now());
-        if let Err(error) = Request::CheckNetwork.call() {
-            eprintln!("按网络变化更新 TUN 失败：{error:#}");
-            thread::sleep(Duration::from_secs(30));
-        }
-    }
+    execute(serde_json::from_slice(&bytes)?, owner, recovery)
 }
 
 pub fn serve() -> Result<()> {
@@ -777,8 +940,8 @@ pub fn serve() -> Result<()> {
     chown(SOCKET, Some(owner), None)?;
     thread::Builder::new()
         .name("tun-network".into())
-        .spawn(watch_network)?;
-    let mut failed = None;
+        .spawn(|| network_watch::watch(|| Ok(Request::CheckNetwork.call()? == "pending")))?;
+    let mut recovery = NetworkRecovery::default();
     loop {
         let (mut socket, _) = match listener.accept() {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -786,7 +949,7 @@ pub fn serve() -> Result<()> {
         };
         socket.set_read_timeout(Some(Duration::from_secs(5)))?;
         socket.set_write_timeout(Some(Duration::from_secs(5)))?;
-        let reply = handle(&mut socket, owner, &mut failed).map_err(|e| format!("{e:#}"));
+        let reply = handle(&mut socket, owner, &mut recovery).map_err(|e| format!("{e:#}"));
         let _ = serde_json::to_writer(socket, &reply);
     }
 }
@@ -839,25 +1002,101 @@ mod tests {
         for version in ["10", "11", "12", "13", "14", "15", "16", "17"] {
             assert_eq!(DnsCleanup::for_version(version), DnsCleanup::Refresh);
         }
+        for version in ["18", PROTOCOL_VERSION] {
+            assert_eq!(
+                DnsCleanup::for_version(version),
+                DnsCleanup::RefreshOrResume
+            );
+        }
+    }
+
+    #[test]
+    fn previous_helper_can_still_use_fixed_dns() -> Result<()> {
+        let mut profile: Profile = serde_json::from_str(crate::config::EXAMPLE)?;
+        assert!(accepts_profile("18", &profile));
+        profile.dns = Some(crate::config::DnsUpstream::Local {});
+        assert!(!accepts_profile("18", &profile));
+        assert!(accepts_profile(PROTOCOL_VERSION, &profile));
+        Ok(())
+    }
+
+    fn candidate(name: &str, index: u32) -> NetworkCandidate {
+        let service = "Addresses : <array> {\n 0 : 192.0.2.7\n}";
+        let uplink =
+            ipv6::Uplink::from_service("IPv4", name, index, "service", "192.0.2.1", service)
+                .unwrap();
+        NetworkCandidate {
+            accepted_inode: 81,
+            ipv6: false,
+            network: vec![uplink],
+        }
+    }
+
+    #[test]
+    fn same_family_handoff_reuses_a_migrated_kernel_and_repairs_a_stuck_one() {
+        use NetworkAction::*;
+        let wired = candidate("en8", 15);
+        let wifi = candidate("en0", 8);
+        let mut recovery = NetworkRecovery::default();
+        let t = Instant::now();
+        assert!(wired.ready(false, (true, false), Some("en8 15"), false));
+        assert_eq!(recovery.action(&wired, false, true, t), Keep);
+        assert!(!wifi.ready(false, (true, false), Some("en8 15"), false));
+        assert_eq!(recovery.action(&wifi, true, true, t), Wait);
+        assert!(wifi.ready(false, (true, false), Some("en0 8"), false));
+        assert_eq!(recovery.action(&wifi, false, true, t), Verify);
+        assert_eq!(recovery.action(&wifi, false, true, t), Keep);
+        assert!(!wifi.ready(false, (false, false), Some("en0 8"), false));
+        assert!(!wifi.ready(false, (true, false), Some("en0 5"), false));
+        assert!(!wifi.ready(false, (true, false), None, false));
+        assert!(wifi.ready(false, (true, false), None, true));
+        assert_eq!(recovery.action(&wired, true, true, t), Wait);
+        let later = t + Duration::from_secs(1);
+        assert_eq!(recovery.action(&wifi, true, true, later), Wait);
         assert_eq!(
-            DnsCleanup::for_version(PROTOCOL_VERSION),
-            DnsCleanup::RefreshOrResume
+            recovery.action(&wifi, true, true, later + Duration::from_secs(1)),
+            Wait
+        );
+        assert_eq!(
+            recovery.action(&wifi, true, true, later + Duration::from_millis(1500)),
+            Replace
         );
     }
 
     #[test]
     fn retries_a_failed_family_only_on_a_new_network_config_or_explicit_request() {
-        let candidate = |network: &str, accepted_inode, ipv6| NetworkCandidate {
-            accepted_inode,
-            ipv6,
-            network: vec![network.into()],
+        use NetworkAction::*;
+        let wifi = candidate("en0", 8);
+        let mut recovery = NetworkRecovery {
+            attempted: Some(wifi.clone()),
+            ..Default::default()
         };
-        let failed = candidate("Wi-Fi", 81, false);
-        assert!(!candidate("Wi-Fi", 81, false).should_try(Some(&failed), true));
-        assert!(candidate("Ethernet", 81, false).should_try(Some(&failed), true));
-        assert!(candidate("Wi-Fi", 82, false).should_try(Some(&failed), true));
-        assert!(candidate("Wi-Fi", 81, true).should_try(Some(&failed), true));
-        assert!(failed.should_try(Some(&failed), false));
+        let now = Instant::now();
+        assert_eq!(recovery.action(&wifi, true, true, now), Keep);
+        assert_eq!(
+            recovery.action(&candidate("en8", 15), true, true, now),
+            Wait
+        );
+        assert_eq!(
+            recovery.action(
+                &NetworkCandidate {
+                    accepted_inode: 82,
+                    ..wifi.clone()
+                },
+                true,
+                true,
+                now
+            ),
+            Wait
+        );
+        let dual = NetworkCandidate {
+            ipv6: true,
+            ..wifi.clone()
+        };
+        assert!(!dual.ready(false, (true, true), Some("en0 8"), false));
+        assert!(!dual.ready(true, (true, false), Some("en0 8"), false));
+        assert_eq!(recovery.action(&dual, true, true, now), Wait);
+        assert_eq!(recovery.action(&wifi, true, false, now), Replace);
     }
 
     #[test]
@@ -882,7 +1121,9 @@ mod tests {
         assert_eq!(peer_uid(&server)?, uid);
         if uid != 0 {
             assert_eq!(
-                handle(&mut server, 0, &mut None).unwrap_err().to_string(),
+                handle(&mut server, 0, &mut NetworkRecovery::default())
+                    .unwrap_err()
+                    .to_string(),
                 "后台服务属于另一账户"
             );
         }

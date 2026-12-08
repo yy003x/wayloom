@@ -58,6 +58,7 @@ pub enum Change {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ApplyMode {
     Apply,
+    EnableTun,
     Refresh,
     Start,
 }
@@ -552,16 +553,13 @@ impl Controller {
         next: &Snapshot,
         reuse: bool,
         has_source: bool,
+        mode: ApplyMode,
     ) -> Result<()> {
         release::migrate_tun_proxy(&self.path("tun-system-proxy.json"))?;
         if reuse {
-            // 单独切换系统代理时，已经恢复且有路由的 TUN 无需重试上次换网候选。
-            if manager::network_state()?.is_none_or(|s| !s.tun) {
-                tun::refresh_network()?;
-            }
-            return self.sync_tun_proxy(&next.profile);
+            return self.sync_reused_tun(&next.profile, mode);
         }
-        manager::prepare_tun()?;
+        manager::prepare_tun(&next.profile)?;
         let port_changed = previous.profile.mixed_port != next.profile.mixed_port;
         if port_changed {
             self.release_listener_proxy(Some(previous))?;
@@ -574,6 +572,13 @@ impl Controller {
             return Err(err);
         }
         Ok(())
+    }
+    fn sync_reused_tun(&self, profile: &Profile, mode: ApplyMode) -> Result<()> {
+        // 显式启用要重试换网；仅切换系统代理时可复用已有路由。
+        if mode == ApplyMode::EnableTun || manager::network_state()?.is_none_or(|s| !s.tun) {
+            tun::refresh_network()?;
+        }
+        self.sync_tun_proxy(profile)
     }
     fn is_enabled(&self) -> Result<bool> {
         Ok(self.path("enabled").exists() || os::loaded()? || tun::registered()?)
@@ -610,7 +615,7 @@ impl Controller {
                 let mut profile = self.profile()?;
                 profile.tun = true;
                 let mode = if self.is_enabled()? {
-                    ApplyMode::Apply
+                    ApplyMode::EnableTun
                 } else {
                     ApplyMode::Start
                 };
@@ -815,7 +820,12 @@ impl Controller {
         *value = requested;
         let setting = if *value { "开" } else { "关" };
         let changed = saved != (profile.tun, profile.system_proxy);
-        let result = self.apply_profile(profile, ApplyMode::Apply, changed)?;
+        let mode = if matches!(switch, NetworkSwitch::Tun) && requested {
+            ApplyMode::EnableTun
+        } else {
+            ApplyMode::Apply
+        };
+        let result = self.apply_profile(profile, mode, changed)?;
         Ok(format!("{name}设置为{setting}。{result}"))
     }
 
@@ -855,7 +865,7 @@ impl Controller {
                 && record.refresh_dns
                 && !self.is_enabled()?
                 && record.pending()?.is_none()
-                && manager::supports_current_tun()?;
+                && manager::supports_tun_profile(&new.profile)?;
             if !resuming_tun {
                 self.stop_service().context("上次停止尚未完成")?;
             }
@@ -863,7 +873,9 @@ impl Controller {
         let on = self.is_enabled()?;
         // 复用判断读取实际生效的配置。TUN 的只读比对在后台完成，密码不离开特权目录。
         let current_build = match old.as_ref().filter(|_| on) {
-            Some(s) if s.profile.tun => tun::current_build()? && manager::supports_current_tun()?,
+            Some(s) if s.profile.tun => {
+                tun::current_build()? && manager::supports_tun_profile(&new.profile)?
+            }
             Some(_) => os::mixed_uses_launcher()?,
             None => true,
         };
@@ -903,10 +915,7 @@ impl Controller {
             }
         {
             if new.profile.tun {
-                if manager::network_state()?.is_none_or(|s| !s.tun) {
-                    tun::refresh_network()?;
-                }
-                self.sync_tun_proxy(&new.profile)?;
+                self.sync_reused_tun(&new.profile, mode)?;
             }
             self.save_applied(new)?;
             return Ok("当前配置已生效".into());
@@ -916,7 +925,7 @@ impl Controller {
             if !on {
                 self.guard_transition(new, None)?;
             }
-            manager::prepare_tun()?;
+            manager::prepare_tun(&new.profile)?;
         }
         let replace_tun = previous_tun && new.profile.tun;
         let suspend_tun = previous_tun && !new.profile.tun;
@@ -951,6 +960,7 @@ impl Controller {
                 new,
                 same_runtime && self.api(previous, "version").is_ok(),
                 has_source,
+                mode,
             )
         } else if let Some(previous) = old.as_ref().filter(|_| suspend_tun) {
             self.switch_tun_to_mixed(previous, new)?;

@@ -80,7 +80,7 @@ pub(crate) fn refresh_network() -> Result<()> {
 }
 
 pub(crate) fn install(s: &Snapshot, replace: bool) -> Result<()> {
-    manager::prepare_tun()?;
+    manager::prepare_tun(&s.profile)?;
     let kernel = s.tun_kernel();
     let request = if replace {
         Request::Replace(&kernel)

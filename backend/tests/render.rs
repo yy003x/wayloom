@@ -61,6 +61,54 @@ fn legacy_udp_upstream_survives_saving_the_profile() {
 }
 
 #[test]
+fn network_dns_uses_the_physical_resolver_for_nodes_and_switchable_groups() {
+    let mut s = example();
+    let mut profile = serde_json::to_value(&s.profile).unwrap();
+    profile["dns"] = json!({"type":"local"});
+    profile["nodes"] = json!([{"tag":"proxy","server":"proxy.example","port":1080}]);
+    profile["groups"] = json!([{"tag":"work","outbounds":["proxy","direct"],"selected":"proxy"}]);
+    profile["final"] = json!("work");
+    profile["rules"] = json!([{"domain":["office.example"],"outbound":"work"}]);
+    profile["real_ip_domains"] = json!(["office.example"]);
+    let uplink = json!({"type":"local","tag":"uplink","prefer_go":true});
+    for tun in [false, true] {
+        profile["tun"] = json!(tun);
+        s.profile = serde_json::from_value(profile.clone()).unwrap();
+        assert_eq!(s.profile.dns_upstream(), profile["dns"]);
+        assert_eq!(
+            serde_json::to_value(&s.profile).unwrap()["dns"],
+            profile["dns"]
+        );
+        let cfg = s.render().unwrap();
+        assert_eq!(cfg["route"]["default_domain_resolver"], "uplink");
+        assert_eq!(cfg["dns"]["final"], "uplink");
+        let servers = cfg["dns"]["servers"].as_array().unwrap();
+        assert_eq!(
+            servers
+                .iter()
+                .filter(|s| s["type"] != "fakeip")
+                .collect::<Vec<_>>(),
+            [&uplink]
+        );
+        if tun {
+            let rules = cfg["dns"]["rules"].as_array().unwrap();
+            assert!(rules.iter().any(|r| r["server"] == "mapped"));
+            assert!(rules.iter().any(|r| r["server"] == "uplink"
+                && r["disable_cache"] == true
+                && r["rewrite_ttl"] == 1));
+        }
+        check_kernel(&cfg);
+    }
+    for invalid in [
+        json!({"type":"local","server":"1.1.1.1"}),
+        json!({"type":"https"}),
+    ] {
+        profile["dns"] = invalid;
+        assert!(serde_json::from_value::<Profile>(profile.clone()).is_err());
+    }
+}
+
+#[test]
 fn address_lookup_respects_network_and_remote_domain_routes() {
     let mut s = example();
     let mut doc = serde_json::to_value(&s.profile).unwrap();

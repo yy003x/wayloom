@@ -124,6 +124,34 @@ pub(super) fn process_routes(job: &str) -> Result<Vec<Route>> {
         .collect())
 }
 
+pub(super) fn running_tun_interface() -> Result<Option<(String, u32)>> {
+    if !macos::job_loaded(super::tun::JOB)? {
+        return Ok(None);
+    }
+    let job = output(Command::new("/bin/launchctl").args(["print", super::tun::JOB]))?;
+    let routes = process_routes(&job)?;
+    let Some(first) = routes.first() else {
+        return Ok(None);
+    };
+    ensure!(
+        routes
+            .iter()
+            .all(|r| r.device == first.device && r.device_index == first.device_index),
+        "受管 TUN 有多个路由接口"
+    );
+    Ok(Some((first.device.clone(), first.device_index)))
+}
+
+pub(super) fn peer_uses_interface(peer: std::net::IpAddr, interface: &str) -> Result<bool> {
+    let family = if peer.is_ipv6() { "-inet6" } else { "-inet" };
+    let route = output(Command::new("/sbin/route").args(["-n", "get", family, &peer.to_string()]))?;
+    Ok(route.lines().any(|line| {
+        line.trim()
+            .strip_prefix("interface:")
+            .is_some_and(|v| v.trim() == interface)
+    }))
+}
+
 fn utun_device(line: &str) -> Option<String> {
     let socket = line
         .strip_prefix("n[ctl com.apple.net.utun_control id ")?

@@ -98,18 +98,11 @@ impl TunChecks {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DnsUpstream {
-    #[serde(rename = "type")]
-    transport: DnsTransport,
-    server: IpAddr,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum DnsTransport {
-    Udp,
-    Https,
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum DnsUpstream {
+    Local {},
+    Udp { server: IpAddr },
+    Https { server: IpAddr },
 }
 
 mod dns_fields {
@@ -128,12 +121,9 @@ mod dns_fields {
         d: D,
     ) -> Result<Option<DnsUpstream>, D::Error> {
         let fields = Fields::deserialize(d)?;
-        Ok(fields.dns.or_else(|| {
-            fields.dns_server.map(|server| DnsUpstream {
-                transport: DnsTransport::Udp,
-                server,
-            })
-        }))
+        Ok(fields
+            .dns
+            .or_else(|| fields.dns_server.map(|server| DnsUpstream::Udp { server })))
     }
 
     pub fn serialize<S: serde::Serializer>(
@@ -356,9 +346,13 @@ impl Profile {
         false
     }
 
+    pub(crate) fn uses_network_dns(&self) -> bool {
+        matches!(self.dns, Some(DnsUpstream::Local {}))
+    }
+
     pub fn dns_upstream(&self) -> Value {
         match &self.dns {
-            Some(d) => json!({"type":d.transport,"server":d.server}),
+            Some(d) => json!(d),
             None => json!({"type":"udp","server":"1.1.1.1"}),
         }
     }
@@ -583,20 +577,32 @@ impl Snapshot {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
             "控制令牌无效"
         );
+        let mut dns_servers = Vec::new();
+        let node_resolver = if p.uses_network_dns() {
+            "uplink"
+        } else {
+            let mut upstream = p.dns_upstream();
+            upstream["tag"] = json!("upstream");
+            dns_servers.push(upstream);
+            "upstream"
+        };
         let mut selector_servers = BTreeMap::new();
-        let mut resolver = |outbound: &str| -> String {
+        let mut resolver = |outbound: &str| {
             let initial = if p.remote_outbound(outbound) {
-                "upstream"
+                node_resolver
             } else {
                 "uplink"
             };
-            if p.switches_dns(outbound) {
+            let switchable = p.switches_dns(outbound);
+            // 跟随网络的出口组复用同一解析器，仍沿用可切换出口的缓存和 TTL 规则。
+            let tag = if switchable && node_resolver != "uplink" {
                 let tag = format!("{SELECTOR_DNS}{outbound}");
                 selector_servers.insert(tag.clone(), initial);
                 tag
             } else {
                 initial.to_owned()
-            }
+            };
+            (tag, switchable)
         };
         let mut out = vec![json!({"type":"direct","tag":"direct","domain_resolver":"uplink"})];
         for n in &p.nodes {
@@ -626,10 +632,8 @@ impl Snapshot {
             json!({"type":"mixed","tag":"mixed","listen":"127.0.0.1","listen_port":p.mixed_port,"set_system_proxy":p.system_proxy}),
         ];
         let mut rules = Vec::new();
-        let mut upstream = p.dns_upstream();
-        upstream["tag"] = json!("upstream");
-        let final_dns = resolver(fallback);
-        let mut dns = json!({"servers":[upstream],"final":final_dns,"reverse_mapping":true});
+        let (final_dns, switchable_final) = resolver(fallback);
+        let mut dns = json!({"servers":dns_servers,"final":final_dns,"reverse_mapping":true});
         let mut dns_rules = Vec::new();
         let mut uses_real_ip_domains = false;
         if p.tun {
@@ -673,13 +677,13 @@ impl Snapshot {
                 } else {
                     json!(["A"])
                 };
-                let server = resolver(outbound);
+                let (server, switchable) = resolver(outbound);
                 if !p.real_ip_domains.is_empty() {
                     uses_real_ip_domains = true;
                     let mut real = json!({"type":"logical","mode":"and",
                         "rules":[address, {"rule_set":[REAL_IP_DOMAINS]}],
                         "action":"route","server":server});
-                    if server.starts_with(SELECTOR_DNS) {
+                    if switchable {
                         // 切换出口后，系统和应用也需要尽快重新查询该线路上的地址。
                         real["disable_cache"] = json!(true);
                         real["rewrite_ttl"] = json!(1);
@@ -693,7 +697,7 @@ impl Snapshot {
                 if p.mode.is_rule() {
                     // HTTPS/SVCB 等真实记录也遵循该域名的出口，以免引入另一线路的地址提示。
                     rule["action"] = json!("route");
-                    if server.starts_with(SELECTOR_DNS) {
+                    if switchable {
                         rule["disable_cache"] = json!(true);
                     }
                     rule["server"] = json!(server);
@@ -723,7 +727,7 @@ impl Snapshot {
             transport["tag"] = json!(tag);
             servers.push(transport);
         }
-        if final_dns.starts_with(SELECTOR_DNS) {
+        if switchable_final {
             dns_rules.push(json!({"action":"route","server":final_dns,"disable_cache":true}));
         }
         if !dns_rules.is_empty() {
@@ -784,7 +788,7 @@ impl Snapshot {
                     };
                     lookup["action"] = json!("resolve");
                     lookup["server"] = json!(final_dns);
-                    if final_dns.starts_with(SELECTOR_DNS) {
+                    if switchable_final {
                         lookup["disable_cache"] = json!(true);
                     }
                     rules.push(lookup);
@@ -798,7 +802,7 @@ impl Snapshot {
             rules.push(v);
         }
         let mut cfg = json!({"log":{"level":"info","timestamp":true},"dns":dns,"inbounds":inbound,"outbounds":out,
-          "route":{"auto_detect_interface":true,"default_domain_resolver":"upstream","rules":rules,"final":fallback},
+          "route":{"auto_detect_interface":true,"default_domain_resolver":node_resolver,"rules":rules,"final":fallback},
           "experimental":{"clash_api":{"external_controller":format!("127.0.0.1:{}",p.api_port),"secret":self.secret}}});
         let mut definitions = sets
             .into_iter()

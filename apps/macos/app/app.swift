@@ -334,8 +334,11 @@ struct ConnectionRow: Identifiable, Equatable {
       }
       if let dns = obj["dns_upstream"] as? [String: Any] {
         let type = dns["type"] as? String ?? "udp"
-        let server = dns["server"] as? String ?? "1.1.1.1"
-        next.dnsUpstream = "\(type.uppercased()) · \(server)"
+        if type == "local" {
+          next.dnsUpstream = "跟随当前网络"
+        } else if let server = dns["server"] as? String {
+          next.dnsUpstream = "\(type.uppercased()) · \(server)"
+        }
       }
       if let checks = obj["tun_checks"] as? [String: Any] {
         next.companyURL = checks["company_url"] as? String ?? ""

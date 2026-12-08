@@ -16,7 +16,7 @@ use std::{
             process::CommandExt,
         },
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
@@ -25,11 +25,22 @@ use std::{
 pub fn run(kernel: &Path, config: &Path) -> Result<()> {
     let mut cfg: Value = serde_json::from_reader(File::open(config)?)?;
     let dynamic = selector_dns::needed(&cfg);
+    let managed = tun::managed_config(config);
+    if managed {
+        // 异常退出可能留下旧文件，PID 再次分配时必须等待本次启动的内核回报。
+        let old = interface_path(config, std::process::id());
+        if old.try_exists()? {
+            fs::remove_file(old)?;
+        }
+    }
     let (reader, writer) = std::io::pipe()?;
     let mut logger = Command::new(std::env::current_exe()?);
     logger.arg("service-log").stdin(reader);
+    if dynamic || managed {
+        logger.arg(config);
+    }
     if dynamic {
-        logger.arg(config).stdout(Stdio::piped());
+        logger.stdout(Stdio::piped());
     }
     let mut logger = logger.spawn()?;
     let mut log = File::from(OwnedFd::from(writer));
@@ -42,7 +53,7 @@ pub fn run(kernel: &Path, config: &Path) -> Result<()> {
             inbounds.iter().any(|v| v["type"] == "tun"),
             inbounds.iter().any(|v| v["set_system_proxy"] == true),
         )?;
-        if tun::managed_config(config) {
+        if managed {
             // root 内核的连接归属由同身份进程核对，用户只通过受保护的本机套接字查询。
             Command::new(std::env::current_exe()?)
                 .arg("service-api")
@@ -79,13 +90,30 @@ pub fn run(kernel: &Path, config: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn collect_with_selector_dns(config: &Path) -> Result<()> {
-    selector_dns::start(config)?;
-    // 内核关闭日志管道时结束同一进程内的 DNS 监听，自动恢复时重新分配端口。
-    collect_log(&mut std::io::stdin().lock(), Path::new("."))
+pub fn collect_configured_log(config: &Path) -> Result<()> {
+    let cfg: Value = serde_json::from_reader(File::open(config)?)?;
+    if selector_dns::needed(&cfg) {
+        selector_dns::start(&cfg)?;
+    }
+    // 启动器 exec 为 sing-box，父 PID 在整个内核运行期间保持不变。
+    let mut uplink = tun::managed_config(config)
+        .then(|| InterfaceLog::new(config, unsafe { libc::getppid() } as u32));
+    write_log(
+        &mut std::io::stdin().lock(),
+        Path::new("."),
+        uplink.as_mut(),
+    )
 }
 
 pub fn collect_log(input: &mut impl Read, dir: &Path) -> Result<()> {
+    write_log(input, dir, None)
+}
+
+fn write_log(
+    input: &mut impl Read,
+    dir: &Path,
+    mut uplink: Option<&mut InterfaceLog>,
+) -> Result<()> {
     const LIMIT: u64 = 4 << 20;
     let path = dir.join("service.log");
     let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
@@ -95,6 +123,11 @@ pub fn collect_log(input: &mut impl Read, dir: &Path) -> Result<()> {
         let n = input.read(&mut buf)?;
         if n == 0 {
             return Ok(());
+        }
+        if let Some(uplink) = uplink.as_deref_mut()
+            && let Err(e) = uplink.observe(&buf[..n])
+        {
+            writeln!(file, "Wayloom 记录 TUN 默认网卡失败：{e:#}")?;
         }
         if size + n as u64 > LIMIT {
             fs::rename(&path, dir.join("service.previous.log"))?;
@@ -106,13 +139,90 @@ pub fn collect_log(input: &mut impl Read, dir: &Path) -> Result<()> {
     }
 }
 
-pub(crate) fn api(job: &str, port: u16, secret: &str, endpoint: &str) -> Result<Value> {
+fn interface_path(config: &Path, pid: u32) -> PathBuf {
+    config.with_file_name(format!("default-interface-{pid}"))
+}
+
+// 仅保存当前内核报告的出口。按 PID 隔离，普通流量日志轮转或旧进程退出都不会覆盖新值。
+struct InterfaceLog {
+    path: PathBuf,
+    line: Vec<u8>,
+}
+
+impl InterfaceLog {
+    fn new(config: &Path, pid: u32) -> Self {
+        Self {
+            path: interface_path(config, pid),
+            line: Vec::new(),
+        }
+    }
+
+    fn observe(&mut self, bytes: &[u8]) -> Result<()> {
+        for part in bytes.split_inclusive(|b| *b == b'\n') {
+            let take = part.len().min(256 - self.line.len());
+            self.line.extend_from_slice(&part[..take]);
+            if part.ends_with(b"\n") {
+                let interface = self.line.strip_suffix(b"\n").and_then(kernel_interface);
+                self.line.clear();
+                if let Some(value) = interface {
+                    crate::private_write(&self.path, value.as_bytes())?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for InterfaceLog {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn kernel_interface(line: &[u8]) -> Option<String> {
+    // 日志格式由安装包中的内核固定，只识别 network 组件自身的消息。
+    let line = std::str::from_utf8(line).ok()?.trim_end();
+    let mut fields = line.splitn(4, ' ');
+    let (zone, date, time, message) = (
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+    );
+    if zone.len() != 5 || date.len() != 10 || time.len() != 8 {
+        return None;
+    }
+    if message == "ERROR network: missing default interface" {
+        return Some(String::new());
+    }
+    let value = message.strip_prefix("INFO network: updated default interface ")?;
+    let (name, index) = value.split_once(", index ")?;
+    let index: u32 = index.split(',').next()?.parse().ok()?;
+    Some(format!("{name} {index}"))
+}
+
+pub(super) fn reported_interface(config: &Path) -> Result<Option<String>> {
+    let Some(pid) = job_pid(tun::JOB)? else {
+        return Ok(None);
+    };
+    match fs::read_to_string(interface_path(config, pid)) {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn job_pid(job: &str) -> Result<Option<u32>> {
     let job_info = output(Command::new("/bin/launchctl").args(["print", job]))?;
-    let pid: u32 = job_info
+    Ok(job_info
         .lines()
         .find_map(|line| line.trim().strip_prefix("pid = "))
-        .context("受管服务没有运行中的 PID")?
-        .parse()?;
+        .map(str::parse)
+        .transpose()?)
+}
+
+pub(crate) fn api(job: &str, port: u16, secret: &str, endpoint: &str) -> Result<Value> {
+    let pid = job_pid(job)?.context("受管服务没有运行中的 PID")?;
     api_for_pid(pid, port, secret, endpoint)
 }
 
@@ -196,6 +306,12 @@ pub fn ready(job: &str, config: &Path) -> Result<()> {
                 .any(|ip| ip.as_str().is_some_and(|ip| ip.contains(':')));
             let (v4, v6) = super::release::route_families(&super::release::owned_routes()?);
             ensure!(v4 && (!expects_v6 || v6), "请求的 TUN 公网路由尚未就绪");
+            let uplinks = super::ipv6::physical_uplinks()?;
+            let reported = reported_interface(config)?;
+            ensure!(
+                super::ipv6::matches_default(&uplinks, reported.as_deref(), false),
+                "TUN 内核尚未切换到系统当前的物理出口"
+            );
         }
         if let Some(inbound) = inbounds.iter().find(|v| v["set_system_proxy"] == true) {
             let port: u16 = inbound["listen_port"]
@@ -259,6 +375,33 @@ pub(crate) fn tun_api(endpoint: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_only_the_running_kernels_last_interface_across_log_chunks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cfg = dir.path().join("runtime.json");
+        let t = "+0800 2026-12-08 12:34:56 ";
+        let mut old = InterfaceLog::new(&cfg, 101);
+        let mut current = InterfaceLog::new(&cfg, 102);
+        let update = format!("{t}INFO network: updated default interface en0, index 8\n");
+        old.observe(
+            format!("{t}INFO network: updated default interface en8, index 15\n").as_bytes(),
+        )?;
+        for part in update.as_bytes().chunks(7) {
+            current.observe(part)?;
+        }
+        current.observe(
+            format!(
+                "{t}INFO [1234] outbound/direct: network: updated default interface en8, index 15\n"
+            )
+            .as_bytes(),
+        )?;
+        drop(old);
+        assert_eq!(fs::read_to_string(&current.path)?, "en0 8");
+        current.observe(format!("{t}ERROR network: missing default interface\n").as_bytes())?;
+        assert_eq!(fs::read_to_string(&current.path)?, "");
+        Ok(())
+    }
 
     #[test]
     fn rotates_a_continuous_stream_before_exit() -> Result<()> {

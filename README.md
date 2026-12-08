@@ -468,7 +468,14 @@ make build local-dmg              # 本机测试 DMG
 make build dmg                    # 生成 dist/wayloom-arm64.dmg
 ```
 
-三个构建入口均使用打包机钥匙串中与 `packaging/macos/local-signing.sha1` 匹配的证书及私钥，沿用既有 App 和控制程序的签名身份。安装端无需导入证书。GitHub DMG 构建无需 Developer ID 或 Apple 公证。
+`app` 和 `local-dmg` 使用 ad-hoc 签名。本机打包、安装和 Wayloom 凭据管理都无需登录钥匙串。
+
+公开发行时，发布者将 `rcodesign` 加入 `PATH`，用 `WAYLOOM_SIGNING_P12` 指定包含项目签名证书和私钥的 PKCS#12 文件，用 `WAYLOOM_SIGNING_PASSWORD_FILE` 指定仅发布者可读的单行口令文件。两个文件放在仓库外。打包脚本核对项目固定的证书指纹，直接从文件签署可执行文件、App 和 DMG，并关闭联网时间戳。签名工具已验证版本为 `apple-codesign 0.29.0`。[rcodesign 签名文档](https://gregoryszorc.com/docs/apple-codesign/stable/apple_codesign_rcodesign_signing.html)
+
+```sh
+WAYLOOM_SIGNING_P12=/private/path/wayloom.p12 \
+WAYLOOM_SIGNING_PASSWORD_FILE=/private/path/wayloom.pass make build dmg
+```
 
 分发包从仓库内 Dockerfile 构建飞连生产镜像，自动获取与内核匹配的 sing-box 源码、配方和补丁，校验后放入 DMG。也可用 `SING_BOX_SOURCE_DIR` 指定已有的源码材料。打包脚本核对可执行文件的架构、最低系统版本和签名，并校验磁盘映像。
 

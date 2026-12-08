@@ -8,6 +8,33 @@ trap 'rm -rf "$stage"' EXIT
 tag=local-proxy/corplink:local
 if [[ $2 == dmg ]]; then
     # 公开分发只使用当前源码构建的 runtime 镜像，不读取或重新标记用户的容器。
+    client_config=${DOCKER_CONFIG:-$HOME/.docker}
+    if [[ $client_config != /* ]]; then client_config="$PWD/$client_config"; fi
+    export BUILDX_CONFIG="${BUILDX_CONFIG:-$client_config/buildx}"
+    export DOCKER_CONFIG="$stage/docker"
+    mkdir "$DOCKER_CONFIG"
+    for dir in contexts cli-plugins; do
+        if [[ -d $client_config/$dir ]]; then ln -s "$client_config/$dir" "$DOCKER_CONFIG/$dir"; fi
+    done
+    # 保留构建所需的插件、代理及 Docker Hub 文件凭据。空配置会触发 Docker 查找系统凭据助手。
+    python3 - "$client_config/config.json" "$DOCKER_CONFIG/config.json" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+source, target = map(Path, sys.argv[1:])
+original = json.loads(source.read_bytes()) if source.is_file() else {}
+config = {key: original[key] for key in ("cliPluginsExtraDirs", "proxies") if key in original}
+hub = "https://index.docker.io/v1/"
+config["auths"] = {key: value for key, value in (original.get("auths") or {}).items()
+                   if key in (hub, "docker.io", "index.docker.io", "registry-1.docker.io")}
+if not config["auths"]:
+    config["auths"][hub] = {}
+os.umask(0o077)
+with target.open("x") as output:
+    json.dump(config, output)
+PY
     builder=(docker --context "$context" buildx)
     if ! "${builder[@]}" version >/dev/null 2>&1; then
         builder=("$(brew --prefix)/lib/docker/cli-plugins/docker-buildx")

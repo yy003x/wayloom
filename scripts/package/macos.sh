@@ -3,18 +3,12 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
 source "$root/scripts/dev-env.sh"
+source "$root/scripts/package/signing.sh"
 fail() { echo "$*" >&2; exit 1; }
 [[ $(uname -sm) == 'Darwin arm64' ]] || fail '首版需要 Apple Silicon Mac。'
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 mode=${1:-app}
-identity=$(cat packaging/macos/local-signing.sha1)
-sign=(--sign "$identity" --timestamp=none)
-case $mode in
-    app|local-dmg|dmg) ;;
-    *) fail '用法：macos.sh app|local-dmg|dmg' ;;
-esac
-/usr/bin/security find-identity -p codesigning | awk -v cert="$identity" '$2==cert {found=1} END {exit !found}' ||
-    fail "钥匙串缺少 Wayloom 的固定签名身份 $identity（需要证书及私钥）。"
+prepare_signing "$mode" "$root/packaging/macos/local-signing.sha1"
 stage=$(mktemp -d "$TMPDIR/package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 prefix=$(/bin/bash scripts/package/bottle.sh sing-box "$stage/bottles")
@@ -55,22 +49,7 @@ xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -mo
     -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker packaging/macos/health-info.plist \
     -o "$bundle/Helpers/wayloom-health"
 python3 "$root/scripts/package/bundle.py" "$bundle" "$mode" "$stage"
-for bin in "$bundle"/Helpers/*; do
-    id=${bin##*/}
-    # 控制程序沿用旧签名标识，以便访问既有钥匙串项目。
-    if [[ $id == wayloom ]]; then id=local-proxy; fi
-    codesign --force "${sign[@]}" --identifier "io.localproxy.$id" "$bin"
-done
-# 后台记录的是签名后的两个可执行文件。界面只需比较这个随 App 签名的值。
-helper_hash=$(/usr/bin/shasum -a 256 < "$bundle/Helpers/wayloom")
-kernel_hash=$(/usr/bin/shasum -a 256 < "$bundle/Helpers/sing-box")
-plutil -insert WayloomTUNBuild -string "${helper_hash%% *} ${kernel_hash%% *}" "$bundle/Info.plist"
-for bin in "$bundle"/Resources/corplink/bin/{colima,limactl,docker,docker-compose}; do
-    # limactl 用原有的 virtualization entitlement 调用 macOS Virtualization.framework。
-    codesign --force "${sign[@]}" --preserve-metadata=entitlements --identifier "io.localproxy.${bin##*/}" "$bin"
-done
-codesign --force "${sign[@]}" "$app"
-codesign --verify --strict --deep "$app"
+sign_app "$app" "$stage"
 if [[ $mode == app ]]; then
     output="$LOCAL_PROXY_WORK_DIR/Wayloom.app"
     if [[ -e $output ]]; then mv "$output" "$stage/previous.app"; fi
@@ -90,9 +69,7 @@ mv "$app" "$stage/payload/"
 ln -s /Applications "$stage/payload/Applications"
 dmg="$stage/$name"
 hdiutil create -quiet -format UDZO -volname Wayloom -srcfolder "$stage/payload" "$dmg"
-codesign --force "${sign[@]}" --identifier io.localproxy.dmg "$dmg"
-codesign --verify --strict "$dmg"
-hdiutil verify -quiet "$dmg"
+sign_dmg "$dmg"
 mkdir -p "$out"
 mv "$dmg" "$out/$name"
 echo "$out/$name"

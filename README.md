@@ -153,15 +153,20 @@ Wayloom 直接从个人 JSON 读取节点密码、UUID 和订阅地址。供内�
 
 在 Apple Silicon Mac 上准备 Xcode、Homebrew 和 Rust 1.89 或更高版本。App 和 Make 共用 Rust 控制程序。Make 优先使用已安装的 Wayloom，也可在没有安装 App 时从源码构建 CLI。
 
+飞连日常运行的 Colima 实例默认只有 1 GiB 内存。编译容器里的 Rust 代码会与正在使用的飞连争用内存，可能导致内网连接中断。下面的命令创建独立的构建实例，通过 `CORPLINK_BUILD_CONTEXT` 让容器测试和打包使用它。
+
 ```sh
 make deps
+colima start wayloom-build --activate=false --ssh-config=false --cpus 2 --memory 4 --disk 20
+export CORPLINK_BUILD_CONTEXT=colima-wayloom-build
 make lint
 make test all
-make corplink build
+docker --context "$CORPLINK_BUILD_CONTEXT" build --target runtime \
+  -t local-proxy/corplink:local providers/corplink
 make build app
 ```
 
-`make build app` 和 `make build local-dmg` 输出本机 ad-hoc 签名产物，命令会打印完整路径。Rust、Swift 和测试的缓存放在按用户和工作区区分的临时目录。`make test tun` 使用隔离的 launchd 服务。`make test live URL=…` 会短暂停止本机飞连容器，检查真实守护恢复。
+`make build app` 和 `make build local-dmg` 输出本机 ad-hoc 签名产物，命令会打印完整路径。完成构建后可用 `colima stop wayloom-build` 释放虚拟机内存。Rust、Swift 和测试的缓存放在按用户和工作区区分的临时目录。`make test tun` 使用隔离的 launchd 服务。`make test live URL=…` 会短暂停止本机飞连容器，检查真实守护恢复。
 
 公开包由 `make build dmg` 生成到 `dist/wayloom-arm64.dmg`。发布者需在 `PATH` 中提供 `rcodesign`，并通过 `WAYLOOM_SIGNING_P12` 和 `WAYLOOM_SIGNING_PASSWORD_FILE` 指定仓库外的 PKCS#12 证书及口令文件。脚本校验证书指纹、各可执行文件的架构和最低系统版本、App 和 DMG 签名以及磁盘映像。可用 `SING_BOX_SOURCE_DIR` 指定与固定内核对应的源码材料。
 

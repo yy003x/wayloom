@@ -28,14 +28,6 @@ jq -e '.force_protocol=="tcp" and .route_mode=="split" and .platform=="lark"' co
 sandbox=$(mktemp -d)
 trap 'rm -rf "$sandbox"' EXIT
 export CORPLINK_DATA_DIR="$sandbox/config" CORPLINK_STATE_DIR="$sandbox/state"
-# 从旧运行目录导入一次。清除缓存后，守护与显式镜像选择仍可用。
-mkdir "$sandbox/old-control"
-touch "$sandbox/old-control/enabled" "$sandbox/old-control/colima-paused" "$sandbox/old-control/service.lock"
-echo 'manual sha256:previous' >"$sandbox/old-control/image-selection"
-/bin/bash scripts/corplink/storage.sh "$sandbox/old-control" "$sandbox/saved-control"
-rm -r "$sandbox/old-control"
-[[ -f $sandbox/saved-control/enabled && -f $sandbox/saved-control/colima-paused &&
-    $(cat "$sandbox/saved-control/image-selection") == 'manual sha256:previous' ]]
 /bin/bash -eu <<'CHECK_INTENT'
     source scripts/corplink/common.sh
     if desired; then exit 1; fi

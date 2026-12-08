@@ -50,12 +50,6 @@ impl Node {
             self.password.is_none() || self.requires_secret(),
             "带密码的代理需要用户名"
         );
-        ensure!(
-            self.credential
-                .as_ref()
-                .is_none_or(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit())),
-            "节点凭据引用无效"
-        );
         if let Some(o) = &self.options {
             ensure!(
                 matches!(o.transport.as_str(), "" | "tcp" | "ws" | "grpc"),

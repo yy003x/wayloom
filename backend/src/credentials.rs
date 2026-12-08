@@ -47,7 +47,7 @@ impl Node {
     }
 
     fn password_revision(&self, secret: &str, value: &str) -> Result<String> {
-        // 生效记录只保存校验值，算法兼容旧版应用时写入的凭据引用。
+        // 生效记录只保存校验值，用于识别尚未应用的密码修改。
         let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())?;
         mac.update(self.endpoint_key()?.as_bytes());
         mac.update(value.as_bytes());
@@ -60,11 +60,8 @@ impl Controller {
         let mut profile = self.profile()?;
         for node in &mut profile.nodes {
             node.password = None;
-            node.credential = None;
         }
-        if let Some(source) = &mut profile.subscription {
-            source.url = None;
-        }
+        profile.subscription = None;
         Ok(profile)
     }
 
@@ -106,7 +103,6 @@ impl Controller {
         );
         ensure!(value.is_none_or(|v| !v.is_empty()), "请填写节点密码或 UUID");
         node.password = value.map(str::to_owned);
-        node.credential = None;
         // 允许逐个补填密码。运行中的服务在用户应用完整配置时一起更新。
         private_write(
             self.profile_location(),
@@ -146,7 +142,7 @@ impl Controller {
                 .as_deref()
                 .filter(|v| !v.is_empty())
                 .with_context(|| format!("请在「节点密码」为 {} 填写密码或 UUID", n.tag))?;
-            if let Some(revision) = &n.credential {
+            if let Some(revision) = active.password_revisions.get(&n.tag) {
                 ensure!(
                     &n.password_revision(&active.secret, value)? == revision,
                     "节点 {} 的密码已更改，请应用个人配置",
@@ -167,6 +163,7 @@ impl Controller {
 
     pub(super) fn save_applied(&self, s: &Snapshot) -> Result<()> {
         let mut profile = s.profile.clone();
+        let mut revisions = s.password_revisions.clone();
         for node in &mut profile.nodes {
             if let Some(value) = node
                 .password
@@ -174,7 +171,7 @@ impl Controller {
                 .as_ref()
                 .or_else(|| s.passwords.get(&node.tag))
             {
-                node.credential = Some(node.password_revision(&s.secret, value)?);
+                revisions.insert(node.tag.clone(), node.password_revision(&s.secret, value)?);
             }
         }
         if let Some(source) = &mut profile.subscription {
@@ -182,7 +179,9 @@ impl Controller {
         }
         private_write(
             &self.path("applied.json"),
-            &serde_json::to_vec(&serde_json::json!({"profile":profile}))?,
+            &serde_json::to_vec(
+                &serde_json::json!({"profile":profile,"password_revisions":revisions}),
+            )?,
         )
     }
 
@@ -206,7 +205,7 @@ mod tests {
         let c = Controller::in_directory(dir.path());
         let mut p = crate::imports::empty_profile()?;
         p.nodes = serde_json::from_value(json!([{"tag":"p","server":"localhost","port":1080,
-            "username":"user","credential":"f".repeat(64)}]))?;
+            "username":"user"}]))?;
         private_write(&c.profile_path, &serde_json::to_vec(&p)?)?;
         private_write(&c.path("token"), b"0123456789abcdef0123456789abcdef")?;
         let account = p.nodes[0].endpoint_key()?;

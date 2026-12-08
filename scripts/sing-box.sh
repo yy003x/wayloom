@@ -8,13 +8,6 @@ if [[ ${LOCAL_PROXY_PROFILE_FILE+x} && ${2:-} != apply ]]; then
     exit 2
 fi
 select_proxy_cli run
-if [[ ${1:-} == sing-box && ${2:-} == start ]]; then
-    version=$("$cli" --version) || { echo '无法确认启动行为，请更新 Wayloom App。' >&2; exit 1; }
-    if ! supports_saved_start "$version"; then
-        echo '请先更新到 Wayloom 1.1.0 或以上，再按已保存的 TUN 和系统代理设置启动。' >&2
-        exit 1
-    fi
-fi
 if [[ ${1:-} == sing-box && ${2:-} == password ]]; then
     [[ -n ${NODE:-} ]] || { echo '用法：make sing-box password NODE=节点名' >&2; exit 1; }
     account=$("$cli" credential-account "$NODE")

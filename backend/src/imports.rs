@@ -22,8 +22,6 @@ pub struct Subscription {
     pub nodes: Vec<String>,
     pub groups: Vec<String>,
     #[serde(default)]
-    pub separate_local_rules: bool,
-    #[serde(default)]
     pub template: Template,
 }
 
@@ -38,8 +36,6 @@ pub struct ImportRequest {
     pub source_id: Option<String>,
     #[serde(default)]
     pub credentials: BTreeMap<String, String>,
-    #[serde(default)]
-    pub keep_local: Option<Vec<String>>,
     #[serde(default)]
     pub base: Option<String>,
     #[serde(default)]
@@ -113,25 +109,21 @@ struct Candidate {
     issues: Vec<String>,
     format: &'static str,
     base: String,
-    legacy_rules: Vec<Value>,
     missing: Vec<Value>,
     supplied: usize,
 }
 
 impl Controller {
-    pub fn subscription_url(
-        &self,
-        expected: Option<&str>,
-        supplied: Option<&str>,
-    ) -> Result<String> {
+    pub fn subscription_url(&self, expected: Option<&str>) -> Result<String> {
         let source = self.profile()?.subscription.context("尚未保存订阅")?;
         ensure!(
             expected.is_none_or(|id| id == source.id),
             "订阅来源已更改，请重新下载"
         );
-        let url = supplied
-            .or(source.url.as_deref())
-            .context("请在「订阅管理」补填原 HTTPS 订阅地址")?;
+        let url = source
+            .url
+            .as_deref()
+            .context("订阅缺少 HTTPS 地址，请重新订阅")?;
         ensure!(
             valid_url(url) && format!("{:x}", Sha256::digest(url.as_bytes())) == source.id,
             "订阅地址与当前来源不匹配，请确认原地址或选择更换订阅"
@@ -202,26 +194,7 @@ impl Controller {
         p.dns = current.dns.clone();
         p.real_ip_domains.clone_from(&current.real_ip_domains);
         p.tun_checks = current.tun_checks.clone();
-        let mut legacy_rules = Vec::new();
-        let mut personal = Vec::new();
-        for rule in &current.local_rules {
-            if current
-                .subscription
-                .as_ref()
-                .is_some_and(|s| !s.separate_local_rules)
-            {
-                let key = format!("{:x}", Sha256::digest(serde_json::to_vec(rule)?));
-                legacy_rules.push(json!({"id":key,"rule":rule}));
-                if !req.keep_local.as_ref().is_some_and(|v| v.contains(&key)) {
-                    continue;
-                }
-            }
-            personal.push(rule);
-        }
-        if !legacy_rules.is_empty() && req.keep_local.is_none() {
-            issues.push("旧订阅未记录个人规则来源，请选择需要保留的规则后重新预览".into());
-        }
-        for &rule in personal.iter().rev() {
+        for rule in current.local_rules.iter().rev() {
             if !p.local_rules.contains(rule) {
                 p.local_rules.insert(0, rule.clone());
             }
@@ -230,7 +203,11 @@ impl Controller {
         let upstream_groups = p.groups.iter().map(|g| g.tag.clone()).collect();
         if !req.refresh {
             // 用户的个人规则可能早于订阅创建，例如专用的飞连出口。只携带它们引用的本地节点和组。
-            let mut refs: Vec<_> = personal.iter().map(|r| r.outbound.as_str()).collect();
+            let mut refs: Vec<_> = current
+                .local_rules
+                .iter()
+                .map(|r| r.outbound.as_str())
+                .collect();
             let mut seen = HashSet::new();
             while let Some(tag) = refs.pop() {
                 if !seen.insert(tag) {
@@ -315,7 +292,6 @@ impl Controller {
                 updated: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
                 nodes: upstream_nodes,
                 groups: upstream_groups,
-                separate_local_rules: true,
                 template: policy,
             });
         }
@@ -326,7 +302,6 @@ impl Controller {
         let mut missing = Vec::new();
         let mut supplied = 0;
         for n in &mut p.nodes {
-            n.credential = None;
             if !n.requires_secret() || n.password.as_ref().is_some_and(|v| !v.is_empty()) {
                 continue;
             }
@@ -355,7 +330,6 @@ impl Controller {
             issues,
             format: if native { "Wayloom JSON" } else { "Clash YAML" },
             base,
-            legacy_rules,
             missing,
             supplied,
         })
@@ -388,7 +362,7 @@ impl Controller {
                 .unwrap_or_else(|| tag.to_owned())
         };
         Ok(
-            json!({"format":c.format,"base":c.base,"nodes":c.profile.nodes.len(),"groups":c.profile.groups.len(),"rules":c.profile.rules.len(),"local_rules":c.profile.local_rules.len(),"fallback":label(&c.profile.fallback),"names":c.profile.nodes.iter().take(12).map(|n|label(&n.tag)).collect::<Vec<_>>(),"issues":c.issues,"missing":c.missing,"legacy_rules":c.legacy_rules}),
+            json!({"format":c.format,"base":c.base,"nodes":c.profile.nodes.len(),"groups":c.profile.groups.len(),"rules":c.profile.rules.len(),"local_rules":c.profile.local_rules.len(),"fallback":label(&c.profile.fallback),"names":c.profile.nodes.iter().take(12).map(|n|label(&n.tag)).collect::<Vec<_>>(),"issues":c.issues,"missing":c.missing}),
         )
     }
     pub fn apply_import(&self, req: ImportRequest) -> Result<String> {
@@ -447,7 +421,6 @@ mod tests {
             refresh: false,
             source_id: None,
             credentials: BTreeMap::new(),
-            keep_local: None,
             template: Template::Original,
         }
     }
@@ -516,7 +489,7 @@ rules:
         assert_eq!(first.real_ip_domains, p.real_ip_domains);
         first.groups[0].selected = "direct".into();
         private_write(&c.profile_path, &serde_json::to_vec(&first)?)?;
-        assert_eq!(c.subscription_url(None, None)?, "https://sub.example/path");
+        assert_eq!(c.subscription_url(None)?, "https://sub.example/path");
         req.refresh = true;
         req.source_id = first.subscription.as_ref().map(|s| s.id.clone());
         req.url = None;
@@ -673,7 +646,7 @@ rules:
         let mut native = empty_profile()?;
         native.nodes = serde_json::from_value(
             json!([{"tag":"entry","protocol":"http","server":"import.example",
-            "port":443,"username":"user","credential":"f".repeat(64),"options":{"tls":true}}]),
+            "port":443,"username":"user","options":{"tls":true}}]),
         )?;
         let mut req = request(&serde_json::to_string(&native)?);
         let preview = c.preview_import(&req)?;
@@ -708,53 +681,6 @@ rules:
         let changed = c.import_candidate(&request(&serde_json::to_string(&p)?))?;
         assert!(changed.profile.nodes[0].password.is_none());
         assert_eq!(changed.missing.len(), 1);
-        Ok(())
-    }
-
-    #[test]
-    fn legacy_subscription_requires_its_original_url_from_the_user() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let url = "https://example.org/private-feed";
-        let id = format!("{:x}", Sha256::digest(url.as_bytes()));
-        let mut p = empty_profile()?;
-        p.subscription = Some(serde_json::from_value(
-            json!({"id":id,"updated":1,"nodes":[],"groups":[]}),
-        )?);
-        let c = controller(dir.path(), &p)?;
-        assert!(c.subscription_url(Some(&id), None).is_err());
-        assert!(
-            c.subscription_url(Some(&id), Some("https://other.example"))
-                .is_err()
-        );
-        assert_eq!(c.subscription_url(Some(&id), Some(url))?, url);
-        Ok(())
-    }
-
-    #[test]
-    fn legacy_mixed_ownership_requires_identifying_the_actual_personal_rules() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let mut p = empty_profile()?;
-        p.subscription = Some(serde_json::from_value(
-            json!({"id":"old","updated":1,"nodes":[],"groups":[]}),
-        )?);
-        p.local_rules = serde_json::from_value(json!([
-            {"domain":["mine.test"],"outbound":"direct"},{"domain":["remote.test"],"outbound":"direct"}
-        ]))?;
-        let c = controller(dir.path(), &p)?;
-        let mut req = request("proxies: [{type: http, name: web, server: next.test, port: 80}]");
-        req.refresh = true;
-        req.source_id = Some("old".into());
-        let preview = c.preview_import(&req)?;
-        assert!(!preview["issues"].as_array().unwrap().is_empty());
-        req.keep_local = Some(vec![
-            preview["legacy_rules"][0]["id"].as_str().unwrap().into(),
-        ]);
-        req.base = Some(preview["base"].as_str().unwrap().into());
-        let next = c.import_candidate(&req)?;
-        assert!(next.issues.is_empty());
-        assert_eq!(next.profile.local_rules.len(), 1);
-        assert!(next.profile.local_rules[0] == p.local_rules[0]);
-        assert!(next.profile.subscription.unwrap().separate_local_rules);
         Ok(())
     }
 }

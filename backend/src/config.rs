@@ -20,7 +20,7 @@ pub struct Profile {
     pub system_proxy: bool,
     pub mixed_port: u16,
     pub api_port: u16,
-    #[serde(flatten, with = "dns_fields")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns: Option<DnsUpstream>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub real_ip_domains: Vec<String>,
@@ -105,39 +105,6 @@ pub enum DnsUpstream {
     Https { server: IpAddr },
 }
 
-mod dns_fields {
-    use super::*;
-
-    #[derive(Deserialize, Serialize)]
-    #[serde(deny_unknown_fields)]
-    struct Fields {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        dns: Option<DnsUpstream>,
-        #[serde(skip_serializing)]
-        dns_server: Option<IpAddr>,
-    }
-
-    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
-        d: D,
-    ) -> Result<Option<DnsUpstream>, D::Error> {
-        let fields = Fields::deserialize(d)?;
-        Ok(fields
-            .dns
-            .or_else(|| fields.dns_server.map(|server| DnsUpstream::Udp { server })))
-    }
-
-    pub fn serialize<S: serde::Serializer>(
-        dns: &Option<DnsUpstream>,
-        s: S,
-    ) -> Result<S::Ok, S::Error> {
-        Fields {
-            dns: dns.clone(),
-            dns_server: None,
-        }
-        .serialize(s)
-    }
-}
-
 impl Default for TunChecks {
     fn default() -> Self {
         Self {
@@ -145,7 +112,7 @@ impl Default for TunChecks {
             company_url: None,
             overseas_url: None,
             domestic_url: None,
-            public_url: "https://www.apple.com/library/test/success.html".into(),
+            public_url: "https://www.apple.com/robots.txt".into(),
         }
     }
 }
@@ -158,8 +125,6 @@ pub struct Node {
     pub protocol: crate::protocol::Protocol,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<crate::protocol::Options>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub credential: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
     pub server: String,
@@ -267,6 +232,8 @@ pub struct Snapshot {
     pub secret: String,
     #[serde(default)]
     pub passwords: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub password_revisions: BTreeMap<String, String>,
 }
 
 impl Snapshot {
@@ -760,7 +727,7 @@ impl Snapshot {
         let mut clash_resolved = BTreeSet::new();
         for (index, r) in active_rules.iter().enumerate() {
             sets.extend(&r.rule_set);
-            // Clash 地址规则在其匹配位置解析；未指定解析策略的旧配置继续保留远端域名。
+            // Clash 地址规则在其匹配位置解析；未指定解析策略时保留远端域名。
             let require_lookup = r.no_resolve == Some(false);
             if r.has_address_condition()
                 && r.no_resolve != Some(true)

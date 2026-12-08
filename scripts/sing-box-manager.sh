@@ -41,16 +41,9 @@ unload() {
 old=$(readlink current || :)
 case "$old" in ''|release.*) ;; *) fail '后台服务的版本目录异常' ;; esac
 case "$old" in */*) fail '后台服务的版本路径异常' ;; esac
-restore_legacy_dns() {
-    # 管理员入口持有 TUN 锁，直至整个安装或卸载结束。
-    if [ -f network-dns.json ]; then
-        "$1" service-dns restore
-    fi
-}
 if [ "$op" = uninstall ]; then
     [ ! -e /Library/LaunchDaemons/io.localproxy.singbox-tun.plist ] && ! launchctl print system/io.localproxy.singbox-tun >/dev/null 2>&1 || fail '请先关闭 TUN 再卸载后台服务'
     [ ! -e tun-system-proxy.json ] || fail '后台仍持有系统代理租约，请先停止代理并完成清理'
-    restore_legacy_dns current/local-proxy
     if "$loaded"; then unload; fi
     rm -f "$plist" "$socket" current owner
     if [ -n "$old" ]; then rm -rf "$old"; fi
@@ -88,9 +81,8 @@ rollback() {
     exit "$rc"
 }
 trap rollback EXIT
-restore_legacy_dns "$stage/local-proxy"
 publish "${stage##*/}"
-# 候选服务须以 root 身份在固定套接字应答，才可释放旧版本。
+# 候选服务须以 root 身份在固定套接字应答，才可清理已替换的构建目录。
 i=0
 until "$stage/local-proxy" service-manager-ready >/dev/null 2>&1; do
     [ "$i" -lt 60 ] || fail '后台服务未就绪'

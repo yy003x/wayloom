@@ -3,9 +3,6 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 source "$root/scripts/dev-env.sh"
-source "$root/scripts/sing-box-cli.sh"
-if supports_saved_start 'wayloom 1.0.0'; then exit 1; fi
-supports_saved_start 'wayloom 1.1.0'
 # shellcheck source=scripts/sing-box-job.sh
 source "$root/scripts/sing-box-job.sh"
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
@@ -27,11 +24,6 @@ trap cleanup EXIT
 kernel=$(brew --prefix sing-box)/bin/sing-box
 cargo build --locked -p wayloom
 controller="$CARGO_TARGET_DIR/debug/wayloom"
-# 仅保留旧源码安装的 CLI，临时构建目录已经清空时仍能查询状态。
-old_cli="$tmp/user/Library/Application Support/local-proxy/bin/local-proxy"
-mkdir -p "${old_cli%/*}"
-ln -s "$controller" "$old_cli"
-[[ $(source_status_cli "$tmp/user" "$tmp/empty-build") == "$old_cli" ]]
 controller_hash=$(openssl dgst -sha256 < "$controller")
 cp "$root/launchd/io.localproxy.singbox-tun.plist" "$tmp/template.plist"
 plutil -replace Label -string "$label" "$tmp/template.plist"
@@ -88,7 +80,7 @@ jq -e '.version | contains("sing-box")' "$tmp/version" > /dev/null
 active_config() { plutil -extract ProgramArguments.3 raw "$plist"; }
 original_config=$(active_config)
 test "$(stat -f %Lp "$original_config")" = 600
-# 用本机真实 HTTP 服务验收候选，再让同一服务返回 404，验证旧配置可以恢复。
+# 用本机真实 HTTP 服务验收候选，再让同一服务返回 404，验证能恢复已验收的配置。
 python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$tmp" >"$tmp/http.log" 2>&1 &
 http_pid=$!
 for ((i=0; i<50; i++)); do
@@ -99,7 +91,7 @@ done
 [[ -n $http_port ]] || fail '隔离 HTTP 服务未监听'
 ok="http://127.0.0.1:$http_port/config.json"
 candidate=("$uid" "$kernel" "$kernel_hash" "$tmp/config.json" "$config_hash" "$definition" "$controller" "$controller_hash")
-# 探测期间正式启动项和它引用的旧配置都必须仍然可读。
+# 探测期间正式启动项及其当前引用的配置都必须可读。
 "${job[@]}" replace "${candidate[@]}" 公司内网 "http://127.0.0.1:$http_port/${plist##*/}?company" \
     国外 "http://127.0.0.1:$http_port/${original_config#"$tmp"/}?overseas" 国内 "$ok?domestic" 其他 "$ok?fallback"
 for category in company overseas domestic fallback; do

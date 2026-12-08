@@ -320,7 +320,7 @@ pub fn ready(job: &str, config: &Path) -> Result<()> {
             let uplinks = super::ipv6::physical_uplinks()?;
             let reported = reported_interface(config)?;
             ensure!(
-                super::ipv6::matches_default(&uplinks, reported.as_deref(), false),
+                super::ipv6::matches_default(&uplinks, reported.as_deref()),
                 "TUN 内核尚未切换到系统当前的物理出口"
             );
         }

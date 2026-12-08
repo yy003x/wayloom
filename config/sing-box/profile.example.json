@@ -4,7 +4,7 @@
   "mixed_port": 2080,
   "api_port": 2081,
   "tun_checks": {
-    "public_url": "https://www.apple.com/library/test/success.html"
+    "public_url": "https://www.apple.com/robots.txt"
   },
   "nodes": [],
   "rules": [],

@@ -16,7 +16,7 @@ pub(crate) fn managed_config(path: &Path) -> bool {
     path.strip_prefix(root).is_ok_and(|p| {
         matches!(
             p.to_str(),
-            Some("runtime.json" | "slot-a/runtime.json" | "slot-b/runtime.json")
+            Some("slot-a/runtime.json" | "slot-b/runtime.json")
         )
     })
 }
@@ -46,7 +46,7 @@ pub(super) fn installed_config() -> Result<Option<PathBuf>> {
 }
 
 pub(crate) fn loaded() -> Result<bool> {
-    Ok(job_loaded(JOB)? || job_loaded("system/io.localproxy.tun")?)
+    job_loaded(JOB)
 }
 
 pub(crate) fn registered() -> Result<bool> {
@@ -80,7 +80,7 @@ pub(crate) fn refresh_network() -> Result<()> {
 }
 
 pub(crate) fn install(s: &Snapshot, replace: bool) -> Result<()> {
-    manager::prepare_tun(&s.profile)?;
+    manager::prepare_tun()?;
     let kernel = s.tun_kernel();
     let request = if replace {
         Request::Replace(&kernel)
@@ -95,10 +95,6 @@ pub(crate) fn stop() -> Result<()> {
     if registered()? {
         manager::ensure_installed()?;
         Request::Stop.call()?;
-    }
-    if job_loaded("system/io.localproxy.tun")? {
-        manager::ensure_installed()?;
-        Request::LegacyStop.call()?;
     }
     Ok(())
 }
@@ -118,9 +114,5 @@ pub(crate) fn logs() -> Result<String> {
     if !manager::is_installed()? {
         return Ok("TUN 后台尚未安装，暂无可读取的系统日志".into());
     }
-    if !registered()? && job_loaded("system/io.localproxy.tun")? {
-        Request::LegacyLogs.call()
-    } else {
-        Request::Logs.call()
-    }
+    Request::Logs.call()
 }

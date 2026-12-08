@@ -313,8 +313,6 @@ struct ConnectionRow: Identifiable, Equatable {
   }
 
   func updateHelperOnLaunch() async {
-    do { _ = try await call(["migrate-mixed-launcher"]) }
-    catch { self.error = "迁移本地代理启动项失败。\(error.localizedDescription)" }
     await readHelperStatus()
     guard !busy, let build = Bundle.main.object(forInfoDictionaryKey: "WayloomTUNBuild") as? String else { return }
     do {

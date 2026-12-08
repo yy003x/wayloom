@@ -496,42 +496,6 @@ impl TunProxy {
         self.acquiring = false;
         self.save(path)
     }
-
-    pub(super) fn adopt(&mut self, path: &Path, service: String, port: u16) -> Result<()> {
-        ensure!(dns::physical_service(&service)?, "旧租约的网络服务无效");
-        let mut old = ProxyLease::new(service.clone(), port);
-        old.kinds = old.current(&service)?;
-        if old.kinds.is_empty() {
-            return Ok(());
-        }
-        if let Some(held) = &self.lease {
-            ensure!(
-                held.service == old.service && held.port == port,
-                "现有后台租约与旧租约不符"
-            );
-            return Ok(());
-        }
-        self.lease = Some(old);
-        self.enabled = true;
-        self.save(path)
-    }
-}
-
-pub(crate) fn migrate_tun_proxy(path: &Path) -> Result<()> {
-    let old: ProxyLease = match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
-    };
-    let id = old
-        .service
-        .as_deref()
-        .context("无法确认旧系统代理所属网络服务")?;
-    if !old.current(id)?.is_empty() {
-        manager::adopt_proxy(id, old.port)?;
-    }
-    fs::remove_file(path)?;
-    Ok(())
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -539,24 +503,10 @@ pub(crate) struct NetworkRelease {
     routes: Vec<Route>,
     proxy: Option<ProxyLease>,
     #[serde(default)]
-    pub(crate) suspended: bool,
-    #[serde(default)]
     pub(crate) refresh_dns: bool,
 }
 
 impl NetworkRelease {
-    pub(crate) fn from_saved(bytes: &[u8]) -> Result<Self> {
-        let saved: serde_json::Value = serde_json::from_slice(bytes)?;
-        let had_tun = saved["refresh_dns"].as_bool();
-        let mut record: Self = serde_json::from_value(saved)?;
-        // 旧版在没有受管 TUN 时会明确写入 false，却可能依据 applied.json 登记别人的路由。
-        // 更早的记录没有该字段，此时仍保留原有归属证据。
-        if had_tun == Some(false) {
-            record.routes.clear();
-        }
-        Ok(record)
-    }
-
     pub(crate) fn capture(tun: bool, proxy_port: Option<u16>, refresh_dns: bool) -> Result<Self> {
         let routes = if tun { owned_routes()? } else { Vec::new() };
         let mut proxy = None;
@@ -577,7 +527,6 @@ impl NetworkRelease {
             routes,
             proxy,
             refresh_dns,
-            suspended: false,
         })
     }
 
@@ -657,7 +606,7 @@ impl NetworkRelease {
     fn retry(&self) -> Result<()> {
         self.release_proxy()?;
         if !self.remaining_routes()?.is_empty() {
-            manager::repair_routes(self.suspended)?;
+            manager::repair_routes()?;
         }
         Ok(())
     }
@@ -666,25 +615,6 @@ impl NetworkRelease {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn stale_tun_snapshot_does_not_keep_foreign_routes_pending() {
-        let mut saved = serde_json::json!({
-            "routes": [{"device":"utun7","device_index":7,"destination":"default",
-                        "gateway":TUN_V4,"host":false}],
-            "proxy":{"service":"previous-service","port":2080,"kinds":[]}
-        });
-        let read = |saved: &serde_json::Value| {
-            NetworkRelease::from_saved(&serde_json::to_vec(saved).unwrap()).unwrap()
-        };
-        assert_eq!(read(&saved).routes.len(), 1);
-        saved["refresh_dns"] = true.into();
-        assert_eq!(read(&saved).routes.len(), 1);
-        saved["refresh_dns"] = false.into();
-        let record = read(&saved);
-        assert!(record.routes.is_empty());
-        assert!(record.proxy.is_some());
-    }
 
     #[test]
     fn identifies_both_families_and_excludes_foreign_and_scoped_routes() {

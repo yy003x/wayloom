@@ -61,8 +61,6 @@ fn run() -> Result<()> {
             println!("wayloom {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        ["migrate-corplink-storage"] => return wayloom_backend::migrate_corplink(),
-        ["service-dns", "restore"] => return wayloom_backend::dns::restore_legacy(),
         ["service-manager"] => return manager::serve(),
         ["service-manager-ready"] => return manager::ready(),
         ["sing-box", "helper-status"] => {
@@ -101,9 +99,6 @@ fn run() -> Result<()> {
     }
     let c = Controller::open()?;
     match cmd.as_slice() {
-        ["migrate-mixed-launcher"] => {
-            c.action("migrate-mixed-launcher", None)?;
-        }
         ["service-change"] => println!(
             "{}",
             c.run_change(serde_json::from_reader(stdin().lock())?)?
@@ -160,7 +155,6 @@ fn run() -> Result<()> {
                 refresh: false,
                 source_id: None,
                 credentials: Default::default(),
-                keep_local: None,
                 template: Template::Original
             })?
         ),
@@ -172,7 +166,6 @@ fn run() -> Result<()> {
                 refresh: false,
                 source_id: None,
                 credentials: Default::default(),
-                keep_local: None,
                 base: None,
                 template: Template::Original,
             };
@@ -181,21 +174,14 @@ fn run() -> Result<()> {
         ["subscription-fetch"] => {
             let input = read_input(16 * 1024)?;
             let url = if input.trim().is_empty() {
-                c.subscription_url(None, None)?
+                c.subscription_url(None)?
             } else {
                 input.trim().to_owned()
             };
             print!("{}", subscription(&url)?);
         }
         ["subscription-fetch", "--refresh", id] => {
-            print!("{}", subscription(&c.subscription_url(Some(id), None)?)?);
-        }
-        ["subscription-fetch", "--refresh", id, "--url-stdin"] => {
-            let supplied = read_input(16 * 1024)?;
-            print!(
-                "{}",
-                subscription(&c.subscription_url(Some(id), Some(supplied.trim()))?)?
-            );
+            print!("{}", subscription(&c.subscription_url(Some(id))?)?);
         }
         [op @ ("import-preview" | "import-apply")] => {
             let req = serde_json::from_str(&read_input(26 << 20)?)?;
@@ -223,15 +209,11 @@ fn run() -> Result<()> {
                 .get(*tag)
                 .context("请先添加使用密码的节点")?
         ),
-        ["panel-profile"] => println!("{}", serde_json::to_string(&c.profile_text()?)?),
         ["panel-state"] => println!("{}", c.panel_state()?),
         ["credential-save", tag, account] => {
             c.update_password(tag, account, Some(&read_input(4 << 20)?))?
         }
         ["credential-delete", tag, account] => c.update_password(tag, account, None)?,
-        ["credential-accounts"] => {
-            println!("{}", serde_json::to_string(&c.credential_accounts()?)?)
-        }
         ["profile-path"] => println!("{}", c.profile_location().display()),
         ["use-profile-file", path] => ensure!(
             std::path::Path::new(path) == c.profile_location(),

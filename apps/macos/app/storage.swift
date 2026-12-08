@@ -40,17 +40,7 @@ enum PanelFile {
       else { throw CocoaError(.fileReadCorruptFile) }
       return values
     } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
-      let defaults = UserDefaults.standard
-      let legacy = defaults.persistentDomain(forName: "io.localproxy.app") ?? [:]
-      let values = legacy.filter { key, _ in
-        switch self {
-        case .preferences: key == "subscriptionDailyRefresh"
-        case .activity: key == "WayloomTUNUpdateAttempt" || key.hasPrefix("subscriptionAttempt.")
-        }
-      }
-      try save(values)
-      for key in values.keys { defaults.removeObject(forKey: key) }
-      return values
+      return [:]
     }
   }
 

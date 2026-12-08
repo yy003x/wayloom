@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum TUNServiceStatus: String, Decodable {
-  case missing, ready, update, reload, incompatible, loading, unavailable
+  case missing, ready, update, reload, loading, unavailable
 
   var title: String {
     switch self {
@@ -9,7 +9,6 @@ enum TUNServiceStatus: String, Decodable {
     case .ready: "已就绪"
     case .update: "服务待更新"
     case .reload: "运行中的 TUN 待更新"
-    case .incompatible: "服务协议不兼容，请检查 Wayloom 版本"
     case .loading: "读取中"
     case .unavailable: "无法读取"
     }
@@ -17,7 +16,7 @@ enum TUNServiceStatus: String, Decodable {
 
   var installed: Bool {
     switch self {
-    case .ready, .update, .reload, .incompatible: true
+    case .ready, .update, .reload: true
     default: false
     }
   }

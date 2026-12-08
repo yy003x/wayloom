@@ -33,10 +33,6 @@ struct ProfileDraft: Identifiable, Codable {
     case finalOutbound = "final"
   }
 
-  private enum LegacyKeys: String, CodingKey {
-    case dnsServer = "dns_server"
-  }
-
   init() {}
 
   init(text: String) throws {
@@ -58,13 +54,6 @@ struct ProfileDraft: Identifiable, Codable {
     apiPort = try container.decodeIfPresent(Int.self, forKey: .apiPort) ?? 2081
     dns = try container.decodeIfPresent(DNSDraft.self, forKey: .dns)
     realIPDomains = try container.decodeIfPresent([String].self, forKey: .realIPDomains) ?? []
-    if dns == nil {
-      // 兼容旧字段 dns_server；保存时统一写成 dns 结构。
-      let legacy = try decoder.container(keyedBy: LegacyKeys.self)
-      if let server = try legacy.decodeIfPresent(String.self, forKey: .dnsServer) {
-        dns = DNSDraft(type: "udp", server: server)
-      }
-    }
     tunChecks = try container.decodeIfPresent(TunChecksDraft.self, forKey: .tunChecks)
       ?? TunChecksDraft()
     nodes = try container.decodeIfPresent([NodeDraft].self, forKey: .nodes) ?? []
@@ -117,7 +106,7 @@ struct TunChecksDraft: Codable {
   var companyURL: String? = nil
   var overseasURL: String? = nil
   var domesticURL: String? = nil
-  var publicURL = "https://www.apple.com/library/test/success.html"
+  var publicURL = "https://www.apple.com/robots.txt"
 
   enum CodingKeys: String, CodingKey {
     case required
@@ -137,7 +126,7 @@ struct TunChecksDraft: Codable {
     domesticURL = try container.decodeIfPresent(String.self, forKey: .domesticURL)
     publicURL =
       try container.decodeIfPresent(String.self, forKey: .publicURL)
-      ?? "https://www.apple.com/library/test/success.html"
+      ?? "https://www.apple.com/robots.txt"
   }
 }
 
@@ -445,19 +434,19 @@ struct ConfigEditorSheet: View {
           .font(.caption)
           .foregroundStyle(.secondary)
         editorField("公司内网", hint: "可留空") {
-          TextField("https://git.example.com/", text: checkBinding(\.companyURL))
+          TextField("https://git.example.com/robots.txt", text: checkBinding(\.companyURL))
             .textFieldStyle(.roundedBorder)
         }
         editorField("国外", hint: "可留空") {
-          TextField("https://www.google.com/generate_204", text: checkBinding(\.overseasURL))
+          TextField("https://www.google.com/robots.txt", text: checkBinding(\.overseasURL))
             .textFieldStyle(.roundedBorder)
         }
         editorField("国内", hint: "可留空") {
-          TextField("https://www.baidu.com/", text: checkBinding(\.domesticURL))
+          TextField("https://www.baidu.com/robots.txt", text: checkBinding(\.domesticURL))
             .textFieldStyle(.roundedBorder)
         }
         editorField("公网探测", hint: "「本机直连」延迟使用此网址") {
-          TextField("https://www.apple.com/library/test/success.html", text: $draft.tunChecks.publicURL)
+          TextField("https://www.apple.com/robots.txt", text: $draft.tunChecks.publicURL)
             .textFieldStyle(.roundedBorder)
         }
         HStack {

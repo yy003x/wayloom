@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = Path(sys.argv[2]) if len(sys.argv) > 2 else Path.home() / ".config/wayloom/bin/local-proxy"
+CLI = Path(sys.argv[2]) if len(sys.argv) > 2 else Path.home() / ".config/wayloom/bin/wayloom"
 
 
 def controller(*args):
@@ -86,7 +86,7 @@ def main():
         if sys.argv[1] == "trace":
             return False
     checks = state.get("tun_checks") or controller("profile").get("tun_checks") or {}
-    public_url = checks.get("public_url", "https://www.apple.com/library/test/success.html")
+    public_url = checks.get("public_url", "https://www.apple.com/robots.txt")
     rule_mode = state.get("mode", "rule") == "rule"
     company_url = checks.get("company_url") if rule_mode else None
     url = os.environ.get("CORPLINK_CHECK_URL") or company_url or public_url

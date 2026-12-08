@@ -25,7 +25,7 @@ import Foundation
     let missing = GitHubRelease(tag_name: stable.tag_name, draft: false, prerelease: false,
                                 assets: [stable.assets[0]])
     precondition(missing.download == nil)
-    for state in [TUNServiceStatus.missing, .ready, .loading, .unavailable, .incompatible] {
+    for state in [TUNServiceStatus.missing, .ready, .loading, .unavailable] {
       precondition(!state.shouldUpdateOnLaunch(build: "new", lastAttempt: nil))
     }
     for state in [TUNServiceStatus.update, .reload] {

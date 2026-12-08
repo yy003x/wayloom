@@ -58,6 +58,7 @@ fn local_http_and_socks_clients_use_the_configured_shadowsocks_exit() -> Result<
         )?,
         secret: "0123456789abcdef0123456789abcdef".into(),
         passwords: Default::default(),
+        password_revisions: Default::default(),
     };
     template_rules(&mut snapshot.profile, Template::China)?;
     let mut runtime = snapshot.render_in(dir.path())?;
@@ -225,6 +226,7 @@ fn address_rule_controls_a_domain_sent_to_the_mixed_port() -> Result<()> {
             )?,
             secret: "0123456789abcdef0123456789abcdef".into(),
             passwords: Default::default(),
+            password_revisions: Default::default(),
         };
         let mut cfg = s.render_in(dir.path())?;
         cfg["dns"]["servers"][0] = json!({"type":"hosts","tag":"upstream",
@@ -290,6 +292,7 @@ fn live_clash_selection_changes_the_resolver_for_the_same_question() -> Result<(
         }))?,
         secret: "0123456789abcdef0123456789abcdef".into(),
         passwords: Default::default(),
+        password_revisions: Default::default(),
     };
     let mut config = snapshot.render()?;
     // 用回环 UDP 入口读取客户端实际收到的 TTL。

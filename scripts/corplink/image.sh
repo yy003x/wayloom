@@ -22,17 +22,12 @@ record_image_selection() {
 
 start_bundle_image() {
     local bundle=$1 id=$2 repo=$3 service=$4 query_state=${5:-auth_state}
-    local expected current actual running selection=
+    local expected current actual selection=
     expected=$(cat "$bundle/image.id") || return
     [[ $expected =~ ^sha256:[[:xdigit:]]{64}$ ]] || { echo '随包镜像 ID 无效。' >&2; return 1; }
     current=$(dc image ls --no-trunc -q "$repo:local") || return
     if [[ -f $settings/image-selection ]]; then
         selection=$(cat "$settings/image-selection") || return
-    fi
-    if [[ -n $current && $current != "$expected" && -n $id && -z $selection ]]; then
-        running=$(dc inspect -f '{{.Image}}' "$id") || return
-        # 旧安装还没有来源记录；已准备好、尚未启动的本地镜像属于用户选择。
-        if [[ $running != "$current" ]]; then selection="manual $current"; fi
     fi
     if [[ -n $current && ( $selection == "manual $current" ||
           ( $selection == 'bundle '* && $selection != "bundle $current" && $current != "$expected" ) ) ]]; then

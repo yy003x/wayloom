@@ -19,19 +19,10 @@ case "$1" in
         touch "$settings/stopped"
         case $(profile_state) in Stopped|Absent) echo '已记录停止意图。'; exit 0 ;; esac
         stop_managed_if_running
-        old=$(legacy_id)
-        if [[ -n $old ]]; then
-            disable_legacy_restart "$old"
-            dc stop "$old" >/dev/null
-        fi
         echo '飞连代理已停止。' ;;
     start|init)
         [[ ! -f $settings/colima-paused ]] || fail 'Colima 已主动停止，请先执行 make colima start。'
         dc info >/dev/null || fail 'Colima 未运行，请先执行 make colima start。'
-        old=$(legacy_id)
-        if [[ -n $old && $(dc inspect -f '{{.State.Running}}' "$old") == true ]]; then
-            fail '旧代理仍在运行，请先执行 make corplink stop，再执行 make corplink start。'
-        fi
         mkdir -p "$CORPLINK_DATA_DIR"
         if [[ -n ${PROBE_URLS:-} ]]; then
             tmp_probe=$(mktemp "$settings/.probe.XXXXXX")
@@ -48,16 +39,6 @@ case "$1" in
             mv "$tmp" "$conf"
         fi
         if [[ ! -f $conf ]]; then echo '请执行 make corplink auth 完成首次配置。'; exit 0; fi
-        if [[ -n $old && ! -d $settings/before-migration ]]; then
-            # 在新客户端首次写入前保存旧格式的配置和 cookie，保留原容器用于回退。
-            tmpdir=$(mktemp -d "$settings/.backup.XXXXXX")
-            cp -p "$conf" "$tmpdir/"
-            for f in "$CORPLINK_DATA_DIR"/*cookies.json; do
-                if [[ -f $f ]]; then cp -p "$f" "$tmpdir/"; fi
-            done
-            mv "$tmpdir" "$settings/before-migration"
-        fi
-        if [[ -n $old ]]; then disable_legacy_restart "$old"; fi
         id=$(managed_id)
         if [[ -f $root/image.id ]]; then
             start_bundle_image "$root" "$id" local-proxy/corplink corplink

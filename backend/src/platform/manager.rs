@@ -3,7 +3,7 @@ use super::{
     macos::{job_loaded, kernel, output},
     network_watch, release, service, tun,
 };
-use crate::{Profile, Snapshot};
+use crate::Snapshot;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -35,7 +35,7 @@ const JOB_SCRIPT: &str = concat!(
     include_str!("../../../scripts/sing-box-tun.sh")
 );
 const LIMIT: u64 = 8 << 20;
-const PROTOCOL_VERSION: &str = "19";
+const PROTOCOL_VERSION: &str = "20";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -45,20 +45,17 @@ pub(super) enum Request<T> {
     Start(T),
     Replace(T),
     MatchRuntime(T),
-    ReplaceWithProxy { candidate: T, legacy: Option<T> },
+    ReplaceWithProxy(T),
     RefreshNetwork,
     CheckNetwork,
     NetworkState,
     SetSystemProxy(bool),
-    AdoptSystemProxy { service: String, port: u16 },
     Suspend,
     Resume,
     Stop,
     RepairRoutes,
     RefreshDns,
     Logs,
-    LegacyStop,
-    LegacyLogs,
 }
 
 fn peer_uid(socket: &UnixStream) -> Result<u32> {
@@ -140,7 +137,6 @@ pub(crate) fn install_for_app() -> Result<()> {
 pub(crate) fn update_if_installed() -> Result<bool> {
     match helper_status(None)? {
         HelperStatus::Missing => return Ok(false),
-        HelperStatus::Incompatible => bail!("TUN 服务协议不兼容，请检查 Wayloom 版本"),
         _ => installer("update")?,
     }
     Ok(true)
@@ -188,105 +184,33 @@ pub fn ready() -> Result<()> {
     Request::Build.call().map(|_| ())
 }
 
-pub(crate) fn prepare_tun(profile: &Profile) -> Result<()> {
+pub(crate) fn prepare_tun() -> Result<()> {
     ensure_installed()?;
     // 只有显式安装或升级才请求授权，普通启停只通过已批准的套接字执行。
     ensure!(
-        supports_tun_profile(profile).context("请在「本地代理」检查 TUN 后台")?,
+        current_protocol().context("请在「本地代理」检查 TUN 后台")?,
         "请在「本地代理」更新 TUN 后台后应用配置"
     );
     Ok(())
 }
 
-fn accepts_profile(version: &str, profile: &Profile) -> bool {
-    // 18 版后台可以继续使用手动上游，但无法读取跟随网络的配置快照。
-    version == PROTOCOL_VERSION || (version == "18" && !profile.uses_network_dns())
-}
-
-pub(crate) fn supports_tun_profile(profile: &Profile) -> Result<bool> {
-    Ok(is_installed()? && accepts_profile(&Request::ProtocolVersion.call()?, profile))
+pub(crate) fn current_protocol() -> Result<bool> {
+    Ok(is_installed()? && Request::ProtocolVersion.call()? == PROTOCOL_VERSION)
 }
 
 pub(crate) fn running_tun_supports_proxies() -> Result<bool> {
-    let running = service::tun_api("version")?;
-    if let Some(supported) = running["wayloom_proxies"].as_bool() {
-        return Ok(supported);
-    }
-    // 早期的 19 版已支持 p，但没有声明能力。仅在运行 slot 与该后台匹配时采信其协议。
-    Ok(Request::ProtocolVersion.call()? == PROTOCOL_VERSION
-        && tun::matches_build(&Request::Build.call()?)?)
+    Ok(service::tun_api("version")?["wayloom_proxies"] == true)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum DnsCleanup {
-    UpdateHelper,
-    Refresh,
-    RefreshOrResume,
-}
-
-impl DnsCleanup {
-    fn for_version(version: &str) -> Self {
-        match version {
-            "18" | PROTOCOL_VERSION => Self::RefreshOrResume,
-            "10" | "11" | "12" | "13" | "14" | "15" | "16" | "17" => Self::Refresh,
-            _ => Self::UpdateHelper,
-        }
-    }
-}
-
-pub(crate) fn dns_cleanup() -> Result<DnsCleanup> {
-    if !is_installed()? {
-        return Ok(DnsCleanup::UpdateHelper);
-    }
-    Ok(DnsCleanup::for_version(&Request::ProtocolVersion.call()?))
-}
-
-pub(crate) fn supports_network_control() -> Result<bool> {
-    // 旧后台仍负责已接管的路由和系统代理，升级前也要能释放它们。
-    Ok(is_installed()?
-        && matches!(
-            Request::ProtocolVersion.call()?.as_str(),
-            "13" | "14" | "15" | "16" | "17" | "18" | PROTOCOL_VERSION
-        ))
-}
-
-pub(crate) fn legacy_kernel_sets_proxy() -> Result<bool> {
-    Ok(matches!(
-        Request::ProtocolVersion.call()?.as_str(),
-        "8" | "9" | "10" | "11"
-    ))
-}
-
-pub(crate) fn adopt_proxy(service: &str, port: u16) -> Result<()> {
-    ensure_installed()?;
-    ensure!(
-        supports_network_control()?,
-        "请在「本地代理」更新 TUN 后台以接管系统代理"
-    );
-    Request::AdoptSystemProxy {
-        service: service.into(),
-        port,
-    }
-    .call()?;
-    Ok(())
-}
-
-pub(super) fn repair_routes(suspended: bool) -> Result<()> {
-    let version = Request::ProtocolVersion.call()?;
-    ensure!(
-        matches!(
-            version.as_str(),
-            "11" | "12" | "13" | "14" | "15" | "16" | "17" | "18" | PROTOCOL_VERSION
-        ) || (version == "10" && !suspended),
-        "请在「本地代理」更新 TUN 后台后重试清理"
-    );
+pub(super) fn repair_routes() -> Result<()> {
+    ensure!(current_protocol()?, "请在「设置」更新 TUN 后台后重试清理");
     Request::RepairRoutes.call().map(|_| ())
 }
 
 pub(crate) fn refresh_dns() -> Result<()> {
     ensure!(
-        dns_cleanup()? != DnsCleanup::UpdateHelper,
-        "TUN 已退出，请在「本地代理」更新 TUN 后台后重试清理 DNS 缓存"
+        current_protocol()?,
+        "请在「设置」更新 TUN 后台后重试清理 DNS 缓存"
     );
     Request::RefreshDns.call().map(|_| ())
 }
@@ -298,7 +222,6 @@ pub enum HelperStatus {
     Ready,
     Update,
     Reload,
-    Incompatible,
 }
 
 impl HelperStatus {
@@ -306,9 +229,8 @@ impl HelperStatus {
         match self {
             Self::Missing => "待安装",
             Self::Ready => "已就绪",
-            Self::Update => "可更新（支持按域名返回真实 IP）",
+            Self::Update => "待更新",
             Self::Reload => "运行中的 TUN 待更新",
-            Self::Incompatible => "版本不匹配",
         }
     }
 }
@@ -321,13 +243,8 @@ pub fn helper_status(expected_build: Option<&str>) -> Result<HelperStatus> {
     if !is_installed()? {
         return Ok(HelperStatus::Missing);
     }
-    let version = Request::ProtocolVersion.call()?;
-    match version.as_str() {
-        PROTOCOL_VERSION => {}
-        "8" | "9" | "10" | "11" | "12" | "13" | "14" | "15" | "16" | "17" | "18" => {
-            return Ok(HelperStatus::Update);
-        }
-        _ => return Ok(HelperStatus::Incompatible),
+    if !current_protocol()? {
+        return Ok(HelperStatus::Update);
     }
     if let Some(build) = expected_build {
         let installed = Request::Build.call()?;
@@ -355,7 +272,6 @@ struct ActiveTun {
     config: PathBuf,
     ipv6: bool,
     port: u16,
-    native_proxy: bool,
 }
 
 impl ActiveTun {
@@ -390,12 +306,7 @@ impl ActiveTun {
         let ipv6 = addresses
             .iter()
             .any(|a| a.as_str().is_some_and(|s| s.contains(':')));
-        Ok(Self {
-            config,
-            ipv6,
-            port,
-            native_proxy: mixed["set_system_proxy"] == true,
-        })
+        Ok(Self { config, ipv6, port })
     }
 }
 
@@ -409,21 +320,16 @@ pub(crate) fn network_state() -> Result<Option<NetworkState>> {
     Ok(serde_json::from_str(&Request::NetworkState.call()?)?)
 }
 
-pub(crate) fn match_runtime(next: &Snapshot) -> Result<(bool, bool)> {
+pub(crate) fn match_runtime(next: &Snapshot) -> Result<bool> {
     Ok(serde_json::from_str(
         &Request::MatchRuntime(&next.tun_source()).call()?,
     )?)
 }
 
-pub(crate) fn replace_with_proxy(next: &Snapshot, legacy: Option<&Snapshot>) -> Result<()> {
-    let source = next.tun_source();
-    let previous = legacy.map(Snapshot::tun_source);
-    Request::ReplaceWithProxy {
-        candidate: &source,
-        legacy: previous.as_ref(),
-    }
-    .call()?;
-    Ok(())
+pub(crate) fn replace_with_proxy(next: &Snapshot) -> Result<()> {
+    Request::ReplaceWithProxy(&next.tun_source())
+        .call()
+        .map(|_| ())
 }
 
 pub(crate) fn set_system_proxy(enabled: bool) -> Result<()> {
@@ -434,10 +340,6 @@ pub(crate) fn set_system_proxy(enabled: bool) -> Result<()> {
 fn detach_proxy(path: &Path, active: Option<&ActiveTun>) -> Result<()> {
     release::TunProxy::load(path)?.disable(path)?;
     if let Some(a) = active {
-        if a.native_proxy {
-            // 更早的 sing-box 自己设置系统代理，使用已安装配置中的端口完成交接。
-            release::NetworkRelease::capture(false, Some(a.port), false)?.release_proxy()?;
-        }
         release::ensure_proxy_detached(a.port)?;
     }
     Ok(())
@@ -461,17 +363,11 @@ struct NetworkCandidate {
 }
 
 impl NetworkCandidate {
-    fn ready(
-        &self,
-        active_ipv6: bool,
-        routes: (bool, bool),
-        reported: Option<&str>,
-        legacy: bool,
-    ) -> bool {
+    fn ready(&self, active_ipv6: bool, routes: (bool, bool), reported: Option<&str>) -> bool {
         active_ipv6 == self.ipv6
             && routes.0
             && (!self.ipv6 || routes.1)
-            && ipv6::matches_default(&self.network, reported, legacy)
+            && ipv6::matches_default(&self.network, reported)
     }
 }
 
@@ -665,14 +561,9 @@ fn refresh_network(
     };
     let routes = release::route_families(&release::owned_routes()?);
     let reported = service::reported_interface(&active.config)?;
-    // 老 slot 没有出口回执，保留其原有兼容行为。新版在有效出口上应有当前 PID 的回执。
-    let legacy = (reported.is_none() || !automatic) && !tun::matches_build(&installed_build()?)?;
-    let changed = recovery
-        .last
-        .as_ref()
-        .is_some_and(|n| *n != candidate.network);
-    let repair = !candidate.ready(active.ipv6, routes, reported.as_deref(), legacy)
-        || (legacy && (!automatic || changed));
+    // 后台完成更新时，活动内核也必须使用同一构建并重新验收。
+    let repair = !candidate.ready(active.ipv6, routes, reported.as_deref())
+        || ((!automatic || reported.is_none()) && !tun::matches_build(&installed_build()?)?);
     match recovery.action(&candidate, repair, automatic, Instant::now()) {
         NetworkAction::Keep => {}
         NetworkAction::Verify => verify_handoff(&source, owner, &candidate.network[0])?,
@@ -713,32 +604,19 @@ fn execute(
         Request::ProtocolVersion => return Ok(PROTOCOL_VERSION.into()),
         Request::MatchRuntime(candidate) => {
             let Some(active) = ActiveTun::load()? else {
-                return Ok("[false,false]".into());
+                return Ok("false".into());
             };
-            return Ok(serde_json::to_string(&(
-                active.matches(candidate)?,
-                active.source().try_exists()?,
-            ))?);
+            return Ok(active.matches(candidate)?.to_string());
         }
-        Request::ReplaceWithProxy { candidate, legacy } => {
+        Request::ReplaceWithProxy(candidate) => {
             let running = tun::loaded()?;
             let active = tun::installed_config()?
                 .map(ActiveTun::from_config)
                 .transpose()?;
             let previous = if let Some(a) = &active {
-                let s = if a.source().try_exists()? {
-                    serde_json::from_reader(File::open(a.source())?)?
-                } else {
-                    let mut s = legacy.clone().context("缺少旧版 TUN 配置")?;
-                    let runtime: serde_json::Value =
-                        serde_json::from_reader(File::open(&a.config)?)?;
-                    s.recover_runtime_passwords(&runtime)?;
-                    ensure!(
-                        s.tun_kernel().render_with_tun_ipv6(a.ipv6)? == runtime,
-                        "旧 TUN 的运行配置与回滚来源不一致，请停止旧 TUN 后再启动"
-                    );
-                    s
-                };
+                let s: Snapshot = serde_json::from_reader(
+                    File::open(a.source()).context("无法读取已验收的 TUN 配置")?,
+                )?;
                 Some((s, a.ipv6))
             } else {
                 None
@@ -789,13 +667,6 @@ fn execute(
                 .transpose()?;
             return Ok(serde_json::to_string(&state)?);
         }
-        Request::AdoptSystemProxy { service, port } => {
-            let active =
-                ActiveTun::load()?.context("请先确认旧版系统代理设置，后台尚无活动 TUN")?;
-            ensure!(active.port == *port, "旧租约端口与活动 TUN 不符");
-            release::TunProxy::load(&proxy_path)?.adopt(&proxy_path, service.clone(), *port)?;
-            return Ok(String::new());
-        }
         Request::SetSystemProxy(enabled) => {
             set_active_proxy(&proxy_path, *enabled)?;
             return Ok(String::new());
@@ -819,13 +690,8 @@ fn execute(
             return Ok(String::new());
         }
         Request::Logs => "logs",
-        Request::LegacyStop => "legacy-stop",
-        Request::LegacyLogs => "legacy-logs",
         Request::RefreshDns => {
-            ensure!(
-                !job_loaded(tun::JOB)? && !job_loaded("system/io.localproxy.tun")?,
-                "TUN 仍在运行"
-            );
+            ensure!(!job_loaded(tun::JOB)?, "TUN 仍在运行");
             // 让系统解析器丢弃已失效的 Fake-IP，保留各网络服务原来的 DNS 服务器和搜索域。
             output(Command::new("/usr/bin/killall").args([
                 "-HUP",
@@ -979,7 +845,6 @@ mod tests {
             config: dir.path().join("runtime.json"),
             port: 2080,
             ipv6: false,
-            native_proxy: false,
         };
         let mut p = crate::imports::empty_profile()?;
         p.tun = true;
@@ -993,6 +858,7 @@ mod tests {
         let mut next = Snapshot {
             profile: p,
             secret: "0123456789abcdef0123456789abcdef".into(),
+            password_revisions: Default::default(),
             passwords: std::collections::BTreeMap::from([("work".into(), "first".into())]),
         };
         let accepted = next.tun_kernel().render_with_tun_ipv6(false)?;
@@ -1007,30 +873,6 @@ mod tests {
         next.profile.nodes.clear();
         next.passwords.clear();
         assert!(!active.matches(&next)?);
-        Ok(())
-    }
-
-    #[test]
-    fn cleanup_checks_the_operation_supported_by_the_installed_helper() {
-        assert_eq!(DnsCleanup::for_version("9"), DnsCleanup::UpdateHelper);
-        for version in ["10", "11", "12", "13", "14", "15", "16", "17"] {
-            assert_eq!(DnsCleanup::for_version(version), DnsCleanup::Refresh);
-        }
-        for version in ["18", PROTOCOL_VERSION] {
-            assert_eq!(
-                DnsCleanup::for_version(version),
-                DnsCleanup::RefreshOrResume
-            );
-        }
-    }
-
-    #[test]
-    fn previous_helper_can_still_use_fixed_dns() -> Result<()> {
-        let mut profile: Profile = serde_json::from_str(crate::config::EXAMPLE)?;
-        assert!(accepts_profile("18", &profile));
-        profile.dns = Some(crate::config::DnsUpstream::Local {});
-        assert!(!accepts_profile("18", &profile));
-        assert!(accepts_profile(PROTOCOL_VERSION, &profile));
         Ok(())
     }
 
@@ -1053,17 +895,16 @@ mod tests {
         let wifi = candidate("en0", 8);
         let mut recovery = NetworkRecovery::default();
         let t = Instant::now();
-        assert!(wired.ready(false, (true, false), Some("en8 15"), false));
+        assert!(wired.ready(false, (true, false), Some("en8 15")));
         assert_eq!(recovery.action(&wired, false, true, t), Keep);
-        assert!(!wifi.ready(false, (true, false), Some("en8 15"), false));
+        assert!(!wifi.ready(false, (true, false), Some("en8 15")));
         assert_eq!(recovery.action(&wifi, true, true, t), Wait);
-        assert!(wifi.ready(false, (true, false), Some("en0 8"), false));
+        assert!(wifi.ready(false, (true, false), Some("en0 8")));
         assert_eq!(recovery.action(&wifi, false, true, t), Verify);
         assert_eq!(recovery.action(&wifi, false, true, t), Keep);
-        assert!(!wifi.ready(false, (false, false), Some("en0 8"), false));
-        assert!(!wifi.ready(false, (true, false), Some("en0 5"), false));
-        assert!(!wifi.ready(false, (true, false), None, false));
-        assert!(wifi.ready(false, (true, false), None, true));
+        assert!(!wifi.ready(false, (false, false), Some("en0 8")));
+        assert!(!wifi.ready(false, (true, false), Some("en0 5")));
+        assert!(!wifi.ready(false, (true, false), None));
         assert_eq!(recovery.action(&wired, true, true, t), Wait);
         let later = t + Duration::from_secs(1);
         assert_eq!(recovery.action(&wifi, true, true, later), Wait);
@@ -1107,8 +948,8 @@ mod tests {
             ipv6: true,
             ..wifi.clone()
         };
-        assert!(!dual.ready(false, (true, true), Some("en0 8"), false));
-        assert!(!dual.ready(true, (true, false), Some("en0 8"), false));
+        assert!(!dual.ready(false, (true, true), Some("en0 8")));
+        assert!(!dual.ready(true, (true, false), Some("en0 8")));
         assert_eq!(recovery.action(&dual, true, true, now), Wait);
         assert_eq!(recovery.action(&wifi, true, false, now), Replace);
     }

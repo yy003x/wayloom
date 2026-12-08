@@ -61,14 +61,14 @@ impl Uplink {
     }
 }
 
-pub(super) fn matches_default(uplinks: &[Uplink], reported: Option<&str>, legacy: bool) -> bool {
+pub(super) fn matches_default(uplinks: &[Uplink], reported: Option<&str>) -> bool {
     // Darwin 上的 sing-box 按 IPv4 默认路由选网卡。两族主服务不同要以 IPv4 为准。
     // 纯 IPv6 网络没有这条 IPv4 回执，仍通过物理 IPv6 出口和 TUN 路由判断就绪。
     uplinks
         .iter()
         .find(|link| link.addresses.iter().any(std::net::IpAddr::is_ipv4))
         .map_or(!uplinks.is_empty(), |link| {
-            reported.map_or(legacy, |iface| link.matches(iface))
+            reported.is_some_and(|iface| link.matches(iface))
         })
 }
 
@@ -186,12 +186,12 @@ mod tests {
             "Addresses : <array> {\n 0 : 2001:db8::1\n}",
         )
         .unwrap();
-        assert!(matches_default(std::slice::from_ref(&v6), None, false));
-        assert!(!matches_default(&[], None, false));
-        assert!(!matches_default(&[], Some("en8 15"), true));
+        assert!(matches_default(std::slice::from_ref(&v6), None));
+        assert!(!matches_default(&[], None));
+        assert!(!matches_default(&[], Some("en8 15")));
         let split = [current.clone(), v6];
-        assert!(!matches_default(&split, Some("en8 15"), false));
-        assert!(matches_default(&split, Some("en0 8"), false));
+        assert!(!matches_default(&split, Some("en8 15")));
+        assert!(matches_default(&split, Some("en0 8")));
         assert_ne!(Some(current), read("192.0.2.2", service));
     }
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 stack=scripts/corplink/stack.sh
-for app in /Applications/Wayloom.app "$HOME/Applications/Wayloom.app" /Applications/local-proxy.app "$HOME/Applications/local-proxy.app"; do
+for app in /Applications/Wayloom.app "$HOME/Applications/Wayloom.app"; do
     bundled="$app/Contents/Resources/corplink/scripts/corplink/stack.sh"
     if [[ -f $bundled ]]; then stack=$bundled; break; fi
 done

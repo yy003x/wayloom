@@ -1,7 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-source "$root/scripts/corplink/storage.sh"
+export CORPLINK_DATA_DIR="${CORPLINK_DATA_DIR:-$HOME/.config/wayloom/corplink}"
+control="${CORPLINK_STATE_DIR:-$HOME/.cache/wayloom/corplink}"
+settings="${CORPLINK_STATE_DIR:-$HOME/.config/wayloom/corplink-state}"
 name=local-proxy-corplink
 auth_url=http://127.0.0.1:18080
 umask 077
@@ -40,27 +42,4 @@ stop_managed_if_running() {
     local id
     id=$(managed_id)
     if [[ -n $id && $(dc inspect -f '{{.State.Running}}' "$id") == true ]]; then dc stop "$id" >/dev/null; fi
-}
-legacy_id() {
-    local id
-    id=$(dc ps -aq --filter 'name=^/local-proxy$') || return
-    if [[ -n $id ]]; then
-        local previous_dir=$CORPLINK_DATA_DIR
-        if [[ $legacy_data -ef $CORPLINK_DATA_DIR ]]; then
-            previous_dir=$legacy_data
-        fi
-        dc inspect "$id" | jq -r --arg dir "$CORPLINK_DATA_DIR" --arg previous "$previous_dir" '.[0] |
-            select(.Config.Image == "goooyi/corplink-rs:0.5.5-patched" and
-            any(.Mounts[]; (.Source == $dir or .Source == $previous) and .Destination == "/data") and
-            .HostConfig.PortBindings["1080/tcp"] == [{HostIp:"127.0.0.1",HostPort:"1080"}]) | .Id'
-    fi
-}
-disable_legacy_restart() {
-    local id=$1 record="$settings/legacy-restart-$1.json" tmp
-    if [[ ! -f $record ]]; then
-        tmp=$(mktemp "$settings/.restart.XXXXXX")
-        dc inspect -f '{{json .HostConfig.RestartPolicy}}' "$id" >"$tmp"
-        mv "$tmp" "$record"
-    fi
-    dc update --restart=no "$id" >/dev/null
 }

@@ -12,6 +12,7 @@ fn example() -> Snapshot {
             .unwrap(),
         secret: "0123456789abcdef0123456789abcdef".into(),
         passwords: BTreeMap::new(),
+        password_revisions: BTreeMap::new(),
     }
 }
 #[test]
@@ -46,18 +47,6 @@ fn mixed_and_tun_are_accepted_by_installed_kernel() {
         assert_eq!(rules.iter().any(|r| r["action"] == "hijack-dns"), tun);
         check_kernel(&value);
     }
-}
-
-#[test]
-fn legacy_udp_upstream_survives_saving_the_profile() {
-    let mut doc = serde_json::to_value(example().profile).unwrap();
-    doc["dns_server"] = json!("fd00::53");
-    let p: Profile = serde_json::from_value(doc).unwrap();
-    let saved = serde_json::to_value(&p).unwrap();
-    assert!(saved.get("dns_server").is_none());
-    assert_eq!(saved["dns"], json!({"type":"udp","server":"fd00::53"}));
-    let reopened: Profile = serde_json::from_value(saved).unwrap();
-    assert_eq!(reopened.dns_upstream(), p.dns_upstream());
 }
 
 #[test]
@@ -348,7 +337,6 @@ fn check_kernel(value: &serde_json::Value) {
 fn portable_profile_keeps_nodes_groups_and_uses_the_configured_dns_upstream() {
     let mut s = example();
     let mut doc = serde_json::to_value(&s.profile).unwrap();
-    doc["dns_server"] = json!("198.51.100.1");
     doc["dns"] = json!({"type":"https","server":"1.1.1.1"});
     doc["nodes"] = json!([{"tag":"office","server":"192.0.2.10","port":1080,"username":"sample","password":"test-only"}]);
     doc["groups"] = json!([{"tag":"work","outbounds":["office","direct"],"selected":"office"}]);
@@ -356,7 +344,6 @@ fn portable_profile_keeps_nodes_groups_and_uses_the_configured_dns_upstream() {
     doc["tun"] = json!(true);
     s.profile = serde_json::from_value(doc.clone()).unwrap();
     let portable = serde_json::to_value(&s.profile).unwrap();
-    assert!(portable.get("dns_server").is_none());
     assert_eq!(portable["groups"], doc["groups"]);
     assert_eq!(portable["nodes"], doc["nodes"]);
     let cfg = s.render().unwrap();

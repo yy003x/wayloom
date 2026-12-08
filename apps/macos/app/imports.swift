@@ -29,7 +29,6 @@ struct SubscriptionInfo: Codable {
   let nodes: [String]
   let groups: [String]
   var template: String?
-  var separate_local_rules: Bool?
   var date: Date { Date(timeIntervalSince1970: TimeInterval(updated)) }
 }
 
@@ -53,7 +52,6 @@ private struct ImportPayload: Encodable {
   var base: String?
   var source_id: String?
   var credentials: [String: String] = [:]
-  var keep_local: [String]?
   func json() throws -> String { String(decoding: try JSONEncoder().encode(self), as: UTF8.self) }
 }
 
@@ -63,20 +61,10 @@ private struct ImportPreview: Decodable {
     let port: Int
     let `protocol`: String
   }
-  struct LegacyRule: Decodable, Identifiable {
-    let id: String
-    let rule: RuleDraft
-    var summary: String {
-      let matches = rule.domains + rule.suffixes + rule.keywords + rule.cidrs + rule.ruleSets
-      return (matches + [rule.network].compactMap { $0 }).joined(separator: "、") + " → " +
-        (rule.action == "reject" ? "拒绝" : rule.outbound)
-    }
-  }
   let base, format, fallback: String
   let nodes, groups, rules, local_rules: Int
   let issues, names: [String]
   let missing: [Endpoint]
-  let legacy_rules: [LegacyRule]
 }
 
 private func previewImport(_ request: ImportPayload) async throws -> (ImportPayload, ImportPreview) {
@@ -102,8 +90,7 @@ private func prepareImport(file: URL?, url: String, refresh: Bool, source: Strin
   } else {
     if refresh {
       guard let source else { throw URLError(.resourceUnavailable) }
-      text = try await call(["subscription-fetch", "--refresh", source] + (url.isEmpty ? [] : ["--url-stdin"]),
-                            url.isEmpty ? nil : url)
+      text = try await call(["subscription-fetch", "--refresh", source])
     } else {
       text = try await call(["subscription-fetch"], url)
     }
@@ -133,7 +120,7 @@ extension Model {
     do {
       let (payload, preview) = try await prepareImport(file: nil, url: "", refresh: true, source: source.id, template: "original")
       guard preview.issues.isEmpty else {
-        error = "订阅更新需要确认，请打开「订阅管理」查看兼容性问题。"
+        error = "订阅更新需要确认，请打开「订阅管理」查看导入预览。"
         return
       }
       guard !settingsChanged, !editingConfiguration else { return }
@@ -155,7 +142,6 @@ struct ImportSheet: View {
   @State private var working = false
   @State private var problem = ""
   @State private var credentials: [String: String] = [:]
-  @State private var retained: Set<String> = []
 
   init(m: Model, file: URL?) {
     self.m = m
@@ -178,8 +164,8 @@ struct ImportSheet: View {
           Toggle("每天自动更新（Wayloom 运行时）", isOn: Binding(
             get: { m.subscriptionDailyRefresh }, set: m.setSubscriptionDailyRefresh))
         }
-        if !refresh || m.subscription?.url == nil {
-          SecureField(refresh ? "补填原 HTTPS 订阅地址" : "HTTPS 订阅地址", text: $url).textFieldStyle(.roundedBorder)
+        if !refresh {
+          SecureField("HTTPS 订阅地址", text: $url).textFieldStyle(.roundedBorder)
         }
       }
       if !refresh { RuleTemplatePicker(value: $policy, original: "使用导入规则（仅节点时采用基础模板）") }
@@ -193,17 +179,9 @@ struct ImportSheet: View {
         if !preview.names.isEmpty {
           Text(preview.names.joined(separator: "、")).lineLimit(3).foregroundStyle(.secondary)
         }
-        if !preview.missing.isEmpty || !preview.legacy_rules.isEmpty {
+        if !preview.missing.isEmpty {
           ScrollView {
             VStack(alignment: .leading) {
-              if !preview.legacy_rules.isEmpty {
-                Text("勾选要保留的个人规则，其余将随旧订阅移除。").font(.callout)
-              }
-              ForEach(preview.legacy_rules) { entry in
-                Toggle(entry.summary, isOn: Binding(get: { retained.contains(entry.id) }, set: {
-                  if $0 { retained.insert(entry.id) } else { retained.remove(entry.id) }
-                }))
-              }
               ForEach(preview.missing, id: \.account) { node in
                 Text("\(node.tag) · \(node.username.isEmpty ? "" : node.username + "@")\(node.server):\(node.port)")
                 SecureField(node.protocol == "vless" ? "UUID" : "密码", text: Binding(
@@ -223,11 +201,10 @@ struct ImportSheet: View {
         Spacer()
         Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
         Button(working ? "处理中…" : "预览") { preview() }
-          .disabled(working || (file == nil && (!refresh || m.subscription?.url == nil) && url.isEmpty))
+          .disabled(working || (file == nil && !refresh && url.isEmpty))
         Button("应用配置") { apply() }
           .buttonStyle(ProminentActionStyle())
-          .disabled(working || m.busy || result?.1.issues.isEmpty != true ||
-                    (result?.1.legacy_rules.isEmpty == false && Set(result?.0.keep_local ?? []) != retained))
+          .disabled(working || m.busy || result?.1.issues.isEmpty != true)
       }
     }
     .disabled(working).padding(24).frame(width: 540)
@@ -236,17 +213,16 @@ struct ImportSheet: View {
     .task { if file != nil { preview() } }
   }
 
-  private func invalidate() { result = nil; problem = ""; credentials = [:]; retained = [] }
+  private func invalidate() { result = nil; problem = ""; credentials = [:] }
   private func preview() {
     problem = ""
     working = true
     Task {
       defer { working = false }
       do {
-        if let (request, previous) = result {
+        if let (request, _) = result {
           var payload = request
           payload.credentials.merge(credentials.filter { !$0.value.isEmpty }) { _, value in value }
-          if !previous.legacy_rules.isEmpty { payload.keep_local = Array(retained) }
           result = try await previewImport(payload)
         } else {
           result = try await prepareImport(file: file, url: url, refresh: refresh, source: m.subscription?.id, template: policy)

@@ -164,7 +164,6 @@ fn node(raw: &Value, t: String, label: &str) -> Result<Node> {
         server: string(raw, "server").into(),
         port,
         username: string(raw, "username").into(),
-        credential: None,
         password: raw[key].as_str().map(str::to_owned),
     })
 }

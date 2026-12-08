@@ -25,7 +25,6 @@ use std::{
     thread,
     time::Duration,
 };
-pub use storage::migrate_corplink;
 
 pub fn private_write(path: &Path, data: &[u8]) -> Result<()> {
     let mut f = tempfile::NamedTempFile::new_in(path.parent().context("缺少父目录")?)?;
@@ -177,7 +176,7 @@ impl Controller {
     }
     fn path(&self, n: &str) -> PathBuf {
         match n {
-            "runtime.json" | "token" | "applied.json" => self.state_dir.join(n),
+            "runtime.json" | "token" | "applied.json" | "control.lock" => self.state_dir.join(n),
             _ => self.dir.join(n),
         }
     }
@@ -228,14 +227,11 @@ impl Controller {
             }
         }
     }
-    fn unresolved_snapshot(&self, mut p: Profile) -> Result<Snapshot> {
-        // 个人配置以 password 为准，旧文件中的 credential 仅在读取生效快照时有意义。
-        for n in &mut p.nodes {
-            n.credential = None;
-        }
+    fn unresolved_snapshot(&self, p: Profile) -> Result<Snapshot> {
         Ok(Snapshot {
             profile: p,
             passwords: BTreeMap::new(),
+            password_revisions: BTreeMap::new(),
             secret: fs::read_to_string(self.path("token"))?,
         })
     }
@@ -285,7 +281,7 @@ impl Controller {
     }
     fn stop_record(&self) -> Result<Option<NetworkRelease>> {
         match fs::read(self.path("stop-network.json")) {
-            Ok(bytes) => Ok(Some(NetworkRelease::from_saved(&bytes)?)),
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -327,23 +323,22 @@ impl Controller {
         let mut needs_helper_update = false;
         let cleanup_detail = if let Some(record) = &record {
             match record.pending() {
-                Ok(None) if !tracked && record.refresh_dns => Some(match manager::dns_cleanup() {
-                    Ok(manager::DnsCleanup::RefreshOrResume) => {
-                        can_resume_tun = true;
-                        "等待刷新系统 DNS 缓存".into()
-                    }
-                    Ok(manager::DnsCleanup::Refresh) => {
-                        "等待刷新系统 DNS 缓存，可直接重试清理".into()
-                    }
-                    Ok(manager::DnsCleanup::UpdateHelper) => {
-                        needs_helper_update = true;
-                        "请更新 TUN 后台后重试清理或恢复 TUN".into()
-                    }
-                    Err(e) => {
-                        needs_helper_update = true;
-                        format!("无法连接 TUN 后台（{e:#}），请修复后台后重试")
-                    }
-                }),
+                Ok(None) if !tracked && record.refresh_dns => {
+                    Some(match manager::current_protocol() {
+                        Ok(true) => {
+                            can_resume_tun = true;
+                            "等待刷新系统 DNS 缓存".into()
+                        }
+                        Ok(false) => {
+                            needs_helper_update = true;
+                            "请更新 TUN 后台后重试清理或恢复 TUN".into()
+                        }
+                        Err(e) => {
+                            needs_helper_update = true;
+                            format!("无法连接 TUN 后台（{e:#}），请修复后台后重试")
+                        }
+                    })
+                }
                 Ok(reason) => reason,
                 Err(e) => Some(format!("无法确认网络是否释放：{e:#}")),
             }
@@ -489,21 +484,12 @@ impl Controller {
         Ok(())
     }
     fn sync_tun_proxy(&self, p: &Profile) -> Result<()> {
-        release::migrate_tun_proxy(&self.path("tun-system-proxy.json"))?;
         manager::set_system_proxy(p.system_proxy)
     }
 
-    // 返回需要由旧版内核在退出时释放的端口。新后台在监听还存活时释放并核对租约。
-    fn release_listener_proxy(&self, active: Option<&Snapshot>) -> Result<Option<u16>> {
-        release::migrate_tun_proxy(&self.path("tun-system-proxy.json"))?;
-        let registered = tun::registered()?;
-        if registered && manager::supports_network_control()? {
+    fn release_listener_proxy(&self, active: Option<&Snapshot>) -> Result<()> {
+        if tun::registered()? {
             manager::set_system_proxy(false)?;
-        } else if registered
-            && let Some(s) = active.filter(|s| s.profile.tun && s.profile.system_proxy)
-            && manager::legacy_kernel_sets_proxy()?
-        {
-            return Ok(Some(s.profile.mixed_port));
         }
         if let Some(s) = active
             && self.is_enabled()?
@@ -525,7 +511,7 @@ impl Controller {
             }
             release::ensure_proxy_detached(port)?;
         }
-        Ok(None)
+        Ok(())
     }
 
     fn replace_tun(
@@ -533,19 +519,17 @@ impl Controller {
         previous: &Snapshot,
         next: &Snapshot,
         reuse: bool,
-        has_source: bool,
         mode: ApplyMode,
     ) -> Result<()> {
-        release::migrate_tun_proxy(&self.path("tun-system-proxy.json"))?;
         if reuse {
             return self.sync_reused_tun(&next.profile, mode);
         }
-        manager::prepare_tun(&next.profile)?;
+        manager::prepare_tun()?;
         let port_changed = previous.profile.mixed_port != next.profile.mixed_port;
         if port_changed {
             self.release_listener_proxy(Some(previous))?;
         }
-        if let Err(err) = manager::replace_with_proxy(next, (!has_source).then_some(previous)) {
+        if let Err(err) = manager::replace_with_proxy(next) {
             if previous.profile.system_proxy || !port_changed {
                 self.sync_tun_proxy(&previous.profile)
                     .with_context(|| format!("切换 TUN 失败（{err:#}），恢复原系统代理也失败"))?;
@@ -621,11 +605,6 @@ impl Controller {
     fn apply_action(&self, op: &str, edit: Option<&str>) -> Result<String> {
         match op {
             "stop" => return self.stop_service(),
-            "migrate-mixed-launcher" => {
-                os::upgrade_mixed_launcher(&self.dir, &self.state_dir)?;
-                return Ok(String::new());
-            }
-            "start" | "panel-start" => os::upgrade_mixed_launcher(&self.dir, &self.state_dir)?,
             "panel-sync-helper" => return self.sync_installed_helper(),
             "panel-tun-on" => {
                 manager::install_for_app()?;
@@ -658,17 +637,11 @@ impl Controller {
         }
         // 在配置锁内核对实时状态。同步 App 时不能开启已停止的 TUN 或写入启动偏好。
         if self.stop_record()?.is_none() && tun::loaded()? && !tun::current_build()? {
-            release::migrate_tun_proxy(&self.path("tun-system-proxy.json"))?;
             tun::refresh_network()?;
-            if !tun::current_build()? {
-                // 早期后台没有保存可供新内核重载的快照，使用上次生效的配置迁移。
-                let active = self.last()?.context("缺少上次生效的 TUN 配置")?;
-                ensure!(active.profile.tun, "上次生效的配置与当前 TUN 不符");
-                let mut candidate = active.clone();
-                self.load_profile_passwords(&mut candidate, None)?;
-                self.check_snapshot(&candidate)?;
-                self.activate_profile(&candidate, ApplyMode::Apply, Some(active))?;
-            }
+            ensure!(
+                tun::current_build()?,
+                "运行中的 TUN 尚未同步，请在「设置」重试"
+            );
         }
         Ok("TUN 服务已就绪".into())
     }
@@ -677,13 +650,13 @@ impl Controller {
         let record_path = self.path("stop-network.json");
         let saved = self.stop_record()?;
         let retry = saved.is_some();
-        let port = self.release_listener_proxy(self.last()?.as_ref())?;
+        self.release_listener_proxy(self.last()?.as_ref())?;
         let record = match saved {
             Some(record) => record,
             None => {
                 let loaded_tun = tun::loaded()?;
                 let record =
-                    NetworkRelease::capture(loaded_tun, port, loaded_tun || tun::registered()?)?;
+                    NetworkRelease::capture(loaded_tun, None, loaded_tun || tun::registered()?)?;
                 // 先保存本次接管的范围，App 退出或命令中断后仍能继续清理。
                 private_write(&record_path, &serde_json::to_vec(&record)?)?;
                 record
@@ -706,9 +679,8 @@ impl Controller {
                 "当前网络服务已有其他系统代理，请解除冲突后再关闭 TUN"
             );
         }
-        let port = self.release_listener_proxy(Some(previous))?;
-        let mut record = NetworkRelease::capture(os::job_loaded(tun::JOB)?, port, true)?;
-        record.suspended = true;
+        self.release_listener_proxy(Some(previous))?;
+        let record = NetworkRelease::capture(os::job_loaded(tun::JOB)?, None, true)?;
         let path = self.path("stop-network.json");
         private_write(&path, &serde_json::to_vec(&record)?)?;
         let switch = (|| -> Result<()> {
@@ -726,7 +698,7 @@ impl Controller {
         if let Err(err) = switch {
             tun::resume()
                 .with_context(|| format!("切换 mixed 失败（{err:#}），恢复原 TUN 也失败"))?;
-            if previous.profile.system_proxy && port.is_none() {
+            if previous.profile.system_proxy {
                 self.sync_tun_proxy(&previous.profile)
                     .with_context(|| format!("切换 mixed 失败（{err:#}），恢复系统代理也失败"))?;
             }
@@ -754,8 +726,7 @@ impl Controller {
             && let Some(mut active) = self.last()?
         {
             // 后台单队列内读取完整状态。正在替换的 TUN 会先完成验收或恢复。
-            let state = if active.profile.tun && manager::supports_network_control()? {
-                release::migrate_tun_proxy(&self.path("tun-system-proxy.json"))?;
+            let state = if active.profile.tun {
                 manager::network_state()?
             } else {
                 None
@@ -848,7 +819,7 @@ impl Controller {
                 && record.refresh_dns
                 && !self.is_enabled()?
                 && record.pending()?.is_none()
-                && manager::supports_tun_profile(&new.profile)?;
+                && manager::current_protocol()?;
             if !resuming_tun {
                 self.stop_service().context("上次停止尚未完成")?;
             }
@@ -856,25 +827,18 @@ impl Controller {
         let on = self.is_enabled()?;
         // 复用判断读取实际生效的配置。TUN 的只读比对在后台完成，密码不离开特权目录。
         let current_build = match old.as_ref().filter(|_| on) {
-            Some(s) if s.profile.tun => {
-                tun::current_build()? && manager::supports_tun_profile(&new.profile)?
-            }
+            Some(s) if s.profile.tun => tun::current_build()? && manager::current_protocol()?,
             Some(_) => os::mixed_uses_launcher(&self.path("runtime.json"))?,
             None => true,
         };
-        let (same_runtime, has_source) = match old.as_ref().filter(|_| on && current_build) {
+        let same_runtime = match old.as_ref().filter(|_| on && current_build) {
             Some(s) if s.profile.tun && new.profile.tun => {
-                let (same, source) = manager::match_runtime(new)?;
-                (
-                    same && serde_json::to_value(&s.profile.tun_checks)?
-                        == serde_json::to_value(&new.profile.tun_checks)?,
-                    source,
-                )
+                manager::match_runtime(new)?
+                    && serde_json::to_value(&s.profile.tun_checks)?
+                        == serde_json::to_value(&new.profile.tun_checks)?
             }
-            Some(s) if !s.profile.tun && !new.profile.tun => {
-                (self.mixed_runtime_matches(new)?, false)
-            }
-            _ => (false, false),
+            Some(s) if !s.profile.tun && !new.profile.tun => self.mixed_runtime_matches(new)?,
+            _ => false,
         };
         if mode == ApplyMode::Refresh
             && same_runtime
@@ -908,7 +872,7 @@ impl Controller {
             if !on {
                 self.guard_transition(new, None)?;
             }
-            manager::prepare_tun(&new.profile)?;
+            manager::prepare_tun()?;
         }
         let replace_tun = previous_tun && new.profile.tun;
         let suspend_tun = previous_tun && !new.profile.tun;
@@ -921,28 +885,19 @@ impl Controller {
                     self.path("runtime.json"),
                 )?)?)?;
             }
-            // 旧版 TUN 无法通过新控制套接字自证。停用已核验身份的旧任务后，
-            // start_snapshot 会按此时真正存在的路由和系统代理检查冲突。
-            if mode == ApplyMode::Start || current_build || !previous_tun {
-                self.guard_transition(new, old.as_ref())?;
-            }
+            self.guard_transition(new, old.as_ref())?;
             if !suspend_tun {
                 self.stop_snapshot(old.as_ref())?;
             }
         }
         let should_run = on || mode == ApplyMode::Start;
         let activated = if replace_tun {
-            // 已注册的旧版本可能没有控制套接字。旧任务身份由安装器核对，
-            // 候选内核仍在旧任务停用后按实际路由检查冲突。
-            if current_build || old.as_ref().is_some_and(|s| self.api(s, "version").is_ok()) {
-                self.guard_transition(new, old.as_ref())?;
-            }
+            self.guard_transition(new, old.as_ref())?;
             let previous = old.as_ref().context("缺少当前 TUN 配置")?;
             self.replace_tun(
                 previous,
                 new,
                 same_runtime && self.api(previous, "version").is_ok(),
-                has_source,
                 mode,
             )
         } else if let Some(previous) = old.as_ref().filter(|_| suspend_tun) {
@@ -984,108 +939,24 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::MetadataExt;
 
     #[test]
-    fn upgrade_keeps_the_selected_profile_and_live_state() -> Result<()> {
+    fn personal_profile_is_private_and_independent_of_service_state() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let home = dir.path();
-        let legacy = home.join("Library/Application Support/local-proxy");
-        let default = home.join(".config/local-proxy/profile.json");
-        let external = dir.path().join("external.json");
-        fs::create_dir_all(&legacy)?;
-        fs::create_dir_all(default.parent().unwrap())?;
-        private_write(&default, b"old unused profile")?;
-        private_write(&external, config::EXAMPLE.as_bytes())?;
-        private_write(
-            &legacy.join("profile-location.json"),
-            &serde_json::to_vec(&external)?,
-        )?;
-        private_write(&legacy.join("token"), b"existing-token")?;
-        let old_lock = File::create(legacy.join("control.lock"))?;
-        let c = storage::open(home)?;
-        assert_eq!(
-            c.profile_location(),
-            home.join(".config/wayloom/profile.json")
-        );
-        assert_eq!(c.dir, home.join(".cache/wayloom/sing-box"));
-        assert_eq!(fs::read_link(&legacy)?, c.dir);
-        assert_eq!(fs::read(c.path("token"))?, b"existing-token");
-        assert_eq!(
-            old_lock.metadata()?.ino(),
-            fs::metadata(c.path("control.lock"))?.ino()
-        );
+        let c = storage::open(dir.path())?;
         assert_eq!(c.profile_text()?, config::EXAMPLE);
         assert_eq!(fs::metadata(c.profile_location())?.mode() & 0o777, 0o600);
-        let lock = c.lock()?;
         let mut p = c.profile()?;
-        p.mixed_port += 4;
-        let failed = c.with_saved_profile(Some(&p), || -> Result<()> {
-            assert_eq!(c.profile()?.mixed_port, p.mixed_port);
-            bail!("取消候选")
-        });
-        assert!(failed.is_err());
+        p.mixed_port += 1;
+        let candidate = c.with_saved_profile(Some(&p), || -> Result<()> { bail!("取消候选") });
+        assert!(candidate.is_err());
         assert_eq!(c.profile_text()?, config::EXAMPLE);
         c.with_saved_profile(Some(&p), || Ok(()))?;
-        assert_eq!(c.profile()?.mixed_port, p.mixed_port);
-        assert_eq!(fs::read_to_string(&external)?, config::EXAMPLE);
-        assert_eq!(fs::read_to_string(&default)?, "old unused profile");
-        drop(lock);
-        assert_eq!(storage::open(home)?.profile()?.mixed_port, p.mixed_port);
-        if unsafe { libc::geteuid() } != 0 {
-            let parent = c.profile_location().parent().unwrap();
-            fs::set_permissions(parent, fs::Permissions::from_mode(0o500))?;
-            let attempted = std::cell::Cell::new(false);
-            p.mixed_port += 1;
-            let failed = c.with_saved_profile(Some(&p), || {
-                attempted.set(true);
-                Ok(())
-            });
-            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
-            assert!(failed.is_err() && !attempted.get());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn existing_new_profile_wins_and_missing_legacy_target_is_reported() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let home = dir.path();
-        let old = home.join("Library/Application Support/local-proxy");
-        fs::create_dir_all(&old)?;
-        private_write(
-            &old.join("profile-location.json"),
-            &serde_json::to_vec(&home.join("missing"))?,
-        )?;
-        let canonical = home.join(".config/wayloom/profile.json");
-        let snapshot = json!({"profile":serde_json::from_str::<Value>(config::EXAMPLE)?});
-        private_write(&old.join("applied.json"), &serde_json::to_vec(&snapshot)?)?;
-        let c = storage::open(home)?;
-        assert!(
-            c.profile_text()
-                .unwrap_err()
-                .to_string()
-                .contains("无法迁移原配置")
+        assert_eq!(
+            storage::open(dir.path())?.profile()?.mixed_port,
+            p.mixed_port
         );
-        assert!(c.last()?.is_some());
-        assert!(c.stop_record()?.is_none());
-        assert!(!canonical.exists());
-        private_write(&home.join("missing"), b"remounted profile")?;
-        assert_eq!(storage::open(home)?.profile_text()?, "remounted profile");
-        private_write(&canonical, b"already configured")?;
-        assert_eq!(storage::open(home)?.profile_text()?, "already configured");
-        let pointer: PathBuf =
-            serde_json::from_slice(&fs::read(old.join("profile-location.json"))?)?;
-        assert_eq!(pointer, home.join("missing"));
-        // 已部署的 Build 24 可能留下指向新版文件的指针。
-        private_write(
-            &old.join("profile-location.json"),
-            &serde_json::to_vec(&canonical)?,
-        )?;
-        assert_eq!(storage::open(home)?.profile_text()?, "already configured");
-        assert!(!old.join("profile-location.json").exists());
-        fs::remove_file(canonical)?;
-        assert_eq!(storage::open(home)?.profile_text()?, config::EXAMPLE);
         Ok(())
     }
 
@@ -1116,6 +987,7 @@ mod tests {
             profile: serde_json::from_value(doc)?,
             secret: "0123456789abcdef0123456789abcdef".into(),
             passwords: BTreeMap::new(),
+            password_revisions: BTreeMap::new(),
         };
         let mut config = active.render()?;
         private_write(
@@ -1146,6 +1018,7 @@ mod tests {
             profile: serde_json::from_str(config::EXAMPLE)?,
             secret: "0123456789abcdef0123456789abcdef".into(),
             passwords: BTreeMap::new(),
+            password_revisions: BTreeMap::new(),
         };
         s.profile.tun = true;
         s.profile.mode = config::RoutingMode::Global;
@@ -1185,6 +1058,7 @@ mod tests {
             profile: serde_json::from_str(config::EXAMPLE)?,
             secret: "0123456789abcdef0123456789abcdef".into(),
             passwords: BTreeMap::new(),
+            password_revisions: BTreeMap::new(),
         };
         s.profile.tun = true;
         s.profile.mode = config::RoutingMode::Global;
@@ -1308,6 +1182,7 @@ mod tests {
             profile: serde_json::from_str(config::EXAMPLE)?,
             secret: "0123456789abcdef0123456789abcdef".into(),
             passwords: BTreeMap::new(),
+            password_revisions: BTreeMap::new(),
         };
         s.profile.tun = true;
         s.profile.system_proxy = false;

@@ -42,7 +42,7 @@ manage_job() (
         [ ! -L "$plist" ] && [ "$(plutil -extract Label raw "$plist")" = "$label" ] || fail "已存在其他服务的 plist"
         program=$(plutil -extract ProgramArguments.0 raw "$plist")
         case "$program" in
-            "$dir/sing-box"|"$dir/local-proxy"|"$dir/slot-a/local-proxy"|"$dir/slot-b/local-proxy") previous=${program%/*} ;;
+            "$dir/slot-a/local-proxy"|"$dir/slot-b/local-proxy") previous=${program%/*} ;;
             *) fail "系统任务路径不符" ;;
         esac
     fi
@@ -58,7 +58,7 @@ manage_job() (
     if job=$(launchctl print "$domain/$label" 2>&1); then
         program=$(printf '%s\n' "$job" | sed -n 's/^[[:space:]]*program = //p' | head -1)
         case "$program" in
-            "$dir/sing-box"|"$dir/local-proxy"|"$dir/slot-a/local-proxy"|"$dir/slot-b/local-proxy") ;;
+            "$dir/slot-a/local-proxy"|"$dir/slot-b/local-proxy") ;;
             *) fail "活动服务路径不符" ;;
         esac
         [ "$op" != start ] || fail "独立 TUN 服务已经加载"
@@ -69,7 +69,7 @@ manage_job() (
     fi
     if [ "$op" = stop ]; then
         if "$loaded"; then unload || fail "等待 TUN 服务停止失败"; fi
-        rm -f "$plist" runtime.json
+        rm -f "$plist"
         rm -rf slot-a slot-b
         exit 0
     fi
@@ -139,8 +139,6 @@ manage_job() (
         rc=$?; trap - EXIT
         if launchctl print "$domain/$label" >/dev/null 2>&1; then unload || fail "候选 TUN 卸载失败，备份位于 $stage"; fi
         if [ -n "$previous" ]; then
-            # 协议 12 的旧启动器会在回滚时重新渲染，标记让它使用原先验收的配置。
-            if [ -f "$previous/snapshot.json" ]; then : > "$previous/use-checked-runtime-once"; fi
             launchctl bootstrap "$domain" "$plist" && ready "$previous" || fail "原 TUN 恢复失败，已保留启动项"
             echo '已恢复上一次 TUN 配置及内核。' >&2
         fi
@@ -192,7 +190,6 @@ manage_job() (
     mv -f "$next_plist" "$plist"
     trap cleanup EXIT
     case "$previous" in
-        "$dir") rm -f runtime.json local-proxy sing-box ;;
         "$dir/slot-a"|"$dir/slot-b") rm -rf "$previous" ;;
     esac
 )

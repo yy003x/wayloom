@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -37,38 +37,4 @@ pub(crate) fn definition(tag: &str, cache_root: Option<&Path>) -> Result<Value> 
         crate::private_write(&path, contents)?;
     }
     Ok(json!({"type":"local","tag":tag,"format":"binary","path":path}))
-}
-
-pub(crate) fn persist_mixed_rules(runtime: &mut Value, state: &Path) -> Result<()> {
-    let Some(rules) = runtime["route"]["rule_set"].as_array_mut() else {
-        return Ok(());
-    };
-    for rule in rules {
-        let tag = rule["tag"].as_str().unwrap_or_default();
-        if rule["type"] != "local" || !matches!(tag, "geosite-builtin-cn" | "geoip-builtin-cn") {
-            continue;
-        }
-        let old = Path::new(rule["path"].as_str().context("已验收的规则缺少文件路径")?);
-        let version = old
-            .parent()
-            .and_then(Path::file_name)
-            .context("规则版本目录无效")?;
-        let dir = state.join("rules").join(version);
-        let dest = dir.join(format!("{tag}.srs"));
-        if !dest.try_exists()? {
-            if old.try_exists()? {
-                fs::create_dir_all(&dir)?;
-                crate::private_write(&dest, &fs::read(old)?)?;
-            } else {
-                let bundled = definition(tag, Some(state))?;
-                ensure!(
-                    bundled["path"].as_str().map(Path::new) == Some(&dest),
-                    "无法恢复已验收的规则版本 {}",
-                    old.display()
-                );
-            }
-        }
-        rule["path"] = json!(dest);
-    }
-    Ok(())
 }

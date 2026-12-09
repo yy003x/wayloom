@@ -38,19 +38,28 @@ struct ExitLatency: Decodable {
   let node: String
   let delayMs: Int
   let reused: Bool
+  let httpStatus: Int
 }
 
 @MainActor final class ExitSpeedTests: ObservableObject {
   static let concurrency = 4
+  static let defaultGroupURL = "https://www.apple.com/robots.txt"
+
+  struct ProfileVersion: Hashable, Identifiable {
+    let revision: String
+    let id = UUID()
+  }
 
   struct Key: Hashable {
     let kind: ExitTestKind
     let tag: String
+    var group: String? = nil
   }
 
-  private struct Job {
-    let key: Key
-    let node: NodeSummary?
+  private struct Job: Hashable {
+    let profile: ProfileVersion
+    let kind: ExitTestKind
+    let tag: String
     let url: String
   }
 
@@ -62,7 +71,7 @@ struct ExitLatency: Decodable {
   enum Phase { case queued, running }
 
   struct Sample {
-    let node: NodeSummary?
+    let profile: ProfileVersion
     let url: String
     let date: Date
     let result: Result<Measurement, Error>
@@ -71,10 +80,38 @@ struct ExitLatency: Decodable {
   @Published var kind = ExitTestKind.latency
   @Published var latencyURL = ""
   @Published var configURL = ""
+  @Published private(set) var groupURLs: [String: String] = [:]
+  @Published private(set) var profile: ProfileVersion?
   @Published private(set) var activity: [Key: Phase] = [:]
-  @Published private(set) var samples: [Key: Sample] = [:]
+  @Published private var samples: [Key: Sample] = [:]
   private var pending: ArraySlice<Job> = []
-  private var runningCount = 0
+  private var running: Set<Job> = []
+  private var recipients: [Job: [Key]] = [:]
+  private var subscriptionID: String?
+  private let reloadProfile: () async -> Void
+
+  init(reloadProfile: @escaping () async -> Void) { self.reloadProfile = reloadProfile }
+
+  func useProfile(_ revision: String?, subscriptionID: String? = nil, groups: [ProxyGroup] = []) {
+    guard revision != profile?.revision || self.subscriptionID != subscriptionID else { return }
+    if subscriptionID == nil || subscriptionID != self.subscriptionID {
+      groupURLs.removeAll()
+    } else {
+      let tags = Set(groups.map(\.tag))
+      groupURLs = groupURLs.filter { tags.contains($0.key) }
+    }
+    self.subscriptionID = subscriptionID
+    resetMeasurements(to: revision.map { ProfileVersion(revision: $0) })
+  }
+
+  private func resetMeasurements(to version: ProfileVersion?) {
+    // 已派发的任务在结束前仍占用并发名额，但不再向当前界面返回结果。
+    profile = version
+    pending = []
+    recipients.removeAll()
+    samples.removeAll()
+    activity.removeAll()
+  }
 
   var target: String {
     (kind == .latency ? latencyURL : configURL).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -82,51 +119,100 @@ struct ExitLatency: Decodable {
 
   func key(for node: NodeSummary?) -> Key { Key(kind: kind, tag: node?.tag ?? "direct") }
 
-  func enqueue(_ nodes: [NodeSummary?]) {
-    let url = target
+  func sample(for key: Key, url: String) -> Sample? {
+    guard let sample = samples[key], sample.profile == profile, sample.url == url else { return nil }
+    return sample
+  }
+
+  func enqueue(_ nodes: [NodeSummary?], profile: ProfileVersion?) {
+    enqueue(nodes, kind: kind, url: target, group: nil, profile: profile)
+  }
+
+  func target(for group: String) -> String {
+    groupURLs[group] ?? Self.defaultGroupURL
+  }
+
+  func setGroupURL(_ text: String, for group: String, profile expected: ProfileVersion) async throws {
+    let url = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !url.isEmpty { _ = try await call(["validate-latency-url"], url) }
+    guard profile == expected, !isTesting(group: group) else {
+      throw NSError(domain: "wayloom", code: 1, userInfo: [
+        NSLocalizedDescriptionKey: "配置或测速状态已变化，请重新打开网址设置。"])
+    }
+    groupURLs[group] = url.isEmpty ? nil : url
+  }
+
+  func isTesting(group: String) -> Bool { activity.keys.contains { $0.group == group } }
+
+  func enqueueGroup(_ group: String, nodes: [NodeSummary?], profile: ProfileVersion?) {
+    guard !isTesting(group: group) else { return }
+    enqueue(nodes, kind: .latency, url: target(for: group), group: group, profile: profile)
+  }
+
+  private func enqueue(_ nodes: [NodeSummary?], kind: ExitTestKind, url: String, group: String?,
+                       profile: ProfileVersion?) {
+    guard let profile, profile == self.profile else { return }
     for node in nodes {
-      let key = key(for: node)
+      let job = Job(profile: profile, kind: kind, tag: node?.tag ?? "direct", url: url)
+      let key = Key(kind: kind, tag: job.tag, group: group)
       guard activity[key] == nil else { continue }
-      activity[key] = .queued
-      pending.append(Job(key: key, node: node, url: url))
+      // 两个组同时测同一节点和网址时复用请求，结果只发给实际点过的组。
+      if recipients[job] == nil { pending.append(job) }
+      recipients[job, default: []].append(key)
+      activity[key] = running.contains(job) ? .running : .queued
     }
     startPending()
   }
 
   private func startPending() {
-    while runningCount < Self.concurrency, let job = pending.popFirst() {
-      runningCount += 1
-      activity[job.key] = .running
+    while running.count < Self.concurrency, let job = pending.popFirst() {
+      running.insert(job)
+      for key in recipients[job] ?? [] { activity[key] = .running }
       Task { await measure(job) }
     }
   }
 
   private func measure(_ job: Job) async {
+    defer { running.remove(job); startPending() }
+    guard job.profile == profile else { return }
+    struct Request: Encodable {
+      let kind, tag, revision: String
+      let url: String?
+    }
     let result: Result<Measurement, Error>
     do {
-      let latency = job.key.kind == .latency
-      let args = [latency ? "latency-test" : "speed-test", job.key.tag]
-        + (job.url.isEmpty ? [] : [latency ? "--url" : "--config-url", job.url])
-      let data = Data(try await call(args).utf8)
+      let request = Request(kind: job.kind == .latency ? "latency" : "bandwidth", tag: job.tag,
+                            revision: job.profile.revision, url: job.url.isEmpty ? nil : job.url)
+      let payload = try JSONEncoder().encode(request)
+      let response = try await call(["panel-exit-test"], String(decoding: payload, as: UTF8.self))
+      guard job.profile == profile else { return }
+      if response == "null" {
+        resetMeasurements(to: nil)
+        await reloadProfile()
+        return
+      }
+      let data = Data(response.utf8)
       let decoder = JSONDecoder()
       decoder.keyDecodingStrategy = .convertFromSnakeCase
-      switch job.key.kind {
+      switch job.kind {
       case .latency:
         let report = try decoder.decode(ExitLatency.self, from: data)
-        guard report.node == job.key.tag else { throw URLError(.cannotParseResponse) }
+        guard report.node == job.tag else { throw URLError(.cannotParseResponse) }
         result = .success(.latency(report))
       case .bandwidth:
         let report = try decoder.decode(ExitSpeedReport.self, from: data)
-        guard report.node == job.key.tag else { throw URLError(.cannotParseResponse) }
+        guard report.node == job.tag else { throw URLError(.cannotParseResponse) }
         result = .success(.bandwidth(report))
       }
     } catch {
       result = .failure(error)
     }
-    samples[job.key] = Sample(node: job.node, url: job.url, date: .now, result: result)
-    activity[job.key] = nil
-    runningCount -= 1
-    startPending()
+    guard job.profile == profile else { return }
+    let sample = Sample(profile: job.profile, url: job.url, date: .now, result: result)
+    for key in recipients.removeValue(forKey: job) ?? [] {
+      samples[key] = sample
+      activity[key] = nil
+    }
   }
 }
 
@@ -139,16 +225,17 @@ struct SpeedTestPage: View {
   private var nodes: [NodeSummary?] { [nil] + publicNodes.map(Optional.some) }
   private var columnCount: Int { latency ? 3 : 5 }
   private var active: [ExitSpeedTests.Phase] {
-    tests.activity.compactMap { $0.key.kind == tests.kind ? $0.value : nil }
+    tests.activity.compactMap { $0.key.group == nil && $0.key.kind == tests.kind ? $0.value : nil }
   }
 
   var body: some View {
+    let profile = tests.profile
     ScrollView {
       VStack(alignment: .leading, spacing: 20) {
         PageHeader(title: "出口测速", subtitle: "通过本机直连或指定节点测量网络表现") {
-          Button("全部\(tests.kind.action)") { tests.enqueue(nodes) }
+          Button("全部\(tests.kind.action)") { tests.enqueue(nodes, profile: profile) }
             .buttonStyle(ProminentActionStyle())
-            .disabled(!m.loaded || nodes.allSatisfy { tests.activity[tests.key(for: $0)] != nil })
+            .disabled(tests.profile == nil || nodes.allSatisfy { tests.activity[tests.key(for: $0)] != nil })
         }
 
         HStack {
@@ -220,9 +307,9 @@ struct SpeedTestPage: View {
   }
 
   @ViewBuilder private func speedRow(_ node: NodeSummary?) -> some View {
+    let profile = tests.profile
     let key = tests.key(for: node)
-    let latest = tests.samples[key]
-    let sample = latest?.node == node && latest?.url == tests.target ? latest : nil
+    let sample = tests.sample(for: key, url: tests.target)
     let phase = tests.activity[key]
     let result = phase == nil ? sample?.result : nil
     Divider()
@@ -251,7 +338,7 @@ struct SpeedTestPage: View {
         Text("—")
         Text("—")
       }
-      Button { tests.enqueue([node]) } label: {
+      Button { tests.enqueue([node], profile: profile) } label: {
         if phase == .running {
           ProgressView().controlSize(.small).frame(minWidth: 36)
         } else {
@@ -259,7 +346,7 @@ struct SpeedTestPage: View {
         }
       }
       .buttonStyle(QuietActionStyle())
-      .disabled(phase != nil)
+      .disabled(phase != nil || tests.profile == nil)
       .accessibilityLabel("\(m.displayName(key.tag))\(tests.kind.action)")
     }
     if case .failure(let error) = result {

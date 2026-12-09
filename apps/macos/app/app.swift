@@ -103,7 +103,7 @@ struct LiveStatus {
   var systemProxyText: String { systemProxy.map { $0 ? "已开启" : "已关闭" } ?? "状态未知" }
 }
 
-struct NodeSummary: Identifiable, Equatable {
+struct NodeSummary: Identifiable, Hashable {
   let tag: String
   let label: String
   let server: String
@@ -129,6 +129,19 @@ struct ProxyGroup: Identifiable, Equatable {
   let selected: String
   let automatic: Bool
   var id: String { tag }
+
+  func latencyNodes(groups: [String: ProxyGroup], nodes: [String: NodeSummary]) -> [NodeSummary?] {
+    var visited: Set<String> = [tag]
+    var members: [NodeSummary?] = []
+    func visit(_ tag: String) {
+      guard visited.insert(tag).inserted else { return }
+      if tag == "direct" { members.append(nil) }
+      else if let node = nodes[tag] { members.append(node) }
+      else if let group = groups[tag] { group.outbounds.forEach(visit) }
+    }
+    outbounds.forEach(visit)
+    return members
+  }
 }
 
 struct RuleEntry: Identifiable, Equatable {
@@ -190,6 +203,11 @@ struct ConnectionRow: Identifiable, Equatable {
 @MainActor final class Model: ObservableObject {
   @Published var service = LiveStatus()
   @Published private(set) var profile = ""
+  private var profileRead = 0
+  private(set) lazy var speedTests = ExitSpeedTests { [weak self] in
+    self?.notice = "测速期间个人配置已变化，请按新配置重新测速。"
+    await self?.load(clearError: false, keepingModeEdits: true)
+  }
   private var saved = (mode: "rule", selected: "direct")
   @Published var error = ""
   @Published var notice = ""
@@ -387,16 +405,20 @@ struct ConnectionRow: Identifiable, Equatable {
   }
 
   func load(clearError: Bool = true, keepingModeEdits: Bool = false) async {
+    profileRead += 1
+    let read = profileRead
     do {
       struct PanelState: Decodable {
-        let path, text: String
+        let path, text, revision: String
         let accounts: [String: String]
         let issue: String?
       }
       let output = try await call(["panel-state"])
+      guard read == profileRead else { return }
       let state = try JSONDecoder().decode(PanelState.self, from: Data(output.utf8))
       profileURL = URL(fileURLWithPath: state.path)
       if let issue = state.issue {
+        speedTests.useProfile(nil)
         profile = state.text; rawLoaded = true; loaded = false
         nodes = []; groups = []; ruleSections = []
         self.error = "配置读取失败：\(issue)"
@@ -404,6 +426,7 @@ struct ConnectionRow: Identifiable, Equatable {
       }
       let edits = keepingModeEdits ? changedSettings : [:]
       try applyProfile(state.text, accounts: state.accounts)
+      speedTests.useProfile(state.revision, subscriptionID: subscription?.id, groups: groups)
       if let value = edits["mode"] as? String, let pending = RoutingMode(rawValue: value) { mode = pending }
       if let value = edits["selected"] as? String, tags.contains(value) { selected = value }
       for (tag, value) in edits["group_selections"] as? [String: String] ?? [:] {
@@ -411,6 +434,8 @@ struct ConnectionRow: Identifiable, Equatable {
       }
       if clearError { error = "" }
     } catch {
+      guard read == profileRead else { return }
+      speedTests.useProfile(nil)
       self.error = error.localizedDescription
     }
   }

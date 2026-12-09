@@ -15,6 +15,7 @@ use platform::{
     tun,
 };
 use serde_json::{Value, json};
+pub use speedtest::{PanelExitTest, validate_latency_url};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -26,6 +27,11 @@ use std::{
     time::{Duration, Instant},
 };
 use storage::Record;
+
+fn profile_revision(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
 
 fn private_temp(path: &Path, data: &[u8]) -> Result<tempfile::NamedTempFile> {
     let mut f = tempfile::NamedTempFile::new_in(path.parent().context("缺少父目录")?)?;

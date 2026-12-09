@@ -85,7 +85,8 @@ impl Controller {
             Err(e) => (BTreeMap::new(), Some(e.to_string())),
         };
         Ok(
-            serde_json::json!({"text":text,"path":self.profile_location(),"accounts":accounts,"issue":issue}),
+            serde_json::json!({"text":text,"path":self.profile_location(),"accounts":accounts,
+            "revision":crate::profile_revision(&text),"issue":issue}),
         )
     }
 

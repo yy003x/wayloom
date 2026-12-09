@@ -34,7 +34,6 @@ struct Panel: View {
   @ObservedObject var m: Model
   @ObservedObject var updates: UpdateChecker
   @StateObject private var corplink = CorpLinkModel()
-  @StateObject private var speedTests = ExitSpeedTests()
   @StateObject private var healthTests = WebsiteHealthTests()
   @State private var page: PanelPage = .localProxy
   @State private var visualDraft: ProfileDraft?
@@ -56,7 +55,7 @@ struct Panel: View {
         case .localProxy:
           LocalProxyPage(m: m, updates: updates, healthTests: healthTests, go: { page = $0 }, openVisual: openVisual)
         case .modes:
-          ModesPage(m: m)
+          ModesPage(m: m, tests: m.speedTests)
         case .config:
           ConfigPage(
             m: m, search: $configSearch, openVisual: openVisual, openRaw: openRaw,
@@ -66,7 +65,7 @@ struct Panel: View {
         case .corplink:
           CorpLinkView(model: corplink, m: m)
         case .speedTest:
-          SpeedTestPage(m: m, tests: speedTests)
+          SpeedTestPage(m: m, tests: m.speedTests)
         case .connections:
           ConnectionsPage(m: m)
         case .logs:
@@ -690,6 +689,7 @@ struct StatusHero: View {
 
 struct ModesPage: View {
   @ObservedObject var m: Model
+  let tests: ExitSpeedTests
 
   var body: some View {
     VStack(spacing: 0) {
@@ -710,14 +710,13 @@ struct ModesPage: View {
             }
           }
 
-          if m.mode != .direct {
-            selectionCard
-          } else {
+          if m.mode == .direct {
             Label("直连模式不会使用任何上游节点，规则保持保存但不会执行。", systemImage: "bolt.horizontal")
               .font(.callout)
               .foregroundStyle(.secondary)
               .card()
           }
+          if m.mode != .direct || !m.groups.isEmpty { selectionCard }
 
           summaryCard
         }
@@ -729,11 +728,13 @@ struct ModesPage: View {
   }
 
   private var selectionCard: some View {
-    VStack(alignment: .leading, spacing: 14) {
+    let groups = Dictionary(m.groups.map { ($0.tag, $0) }, uniquingKeysWith: { _, new in new })
+    let nodes = Dictionary(m.nodes.map { ($0.tag, $0) }, uniquingKeysWith: { _, new in new })
+    return VStack(alignment: .leading, spacing: 14) {
       CardTitle(
-        title: "出口选择", subtitle: "全局出口与 selected 规则使用的节点",
+        title: "出口选择", subtitle: "选择节点，比较各出口组成员的延迟",
         icon: "arrow.up.right.circle", tint: Brand.sky)
-      if m.mode == .global || m.rulesUseSelection {
+      if m.mode == .global || (m.mode == .rule && m.rulesUseSelection) {
         HStack {
           Text(m.mode == .global ? "全局出口" : "selected 规则出口")
             .font(.callout)
@@ -750,39 +751,7 @@ struct ModesPage: View {
       }
       ForEach(m.groups) { group in
         Divider().opacity(0.45)
-        HStack(alignment: .top, spacing: 12) {
-          VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-              Image(systemName: "square.stack.3d.up.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Brand.violet)
-              Text(m.displayName(group.tag)).font(.callout).fontWeight(.medium)
-            }
-            HStack(spacing: 5) {
-              ForEach(group.outbounds, id: \.self) { tag in
-                Chip(
-                  text: m.displayName(tag),
-                  tint: !group.automatic && tag == (m.choices[group.tag] ?? group.selected) ? Brand.mint : .secondary)
-              }
-            }
-          }
-          Spacer(minLength: 12)
-          if group.automatic { Text("自动测速选择").font(.callout).foregroundStyle(.secondary) } else {
-          Picker(
-            "",
-            selection: Binding(
-              get: { m.choices[group.tag] ?? group.selected },
-              set: { m.choices[group.tag] = $0 })
-          ) {
-            ForEach(group.outbounds, id: \.self) { tag in
-              Text(m.displayName(tag)).tag(tag)
-            }
-          }
-          .labelsHidden()
-          .pickerStyle(.menu)
-          .frame(maxWidth: 220)
-          }
-        }
+        ExitGroupRow(m: m, tests: tests, group: group, nodes: group.latencyNodes(groups: groups, nodes: nodes))
       }
       if m.mode != .global && !m.rulesUseSelection && m.groups.isEmpty {
         Text("当前规则和默认出口没有引用 selected，因此不需要额外选择出口。")
@@ -842,6 +811,135 @@ struct ModesPage: View {
     .padding(.vertical, 12)
     .background(.regularMaterial)
     .overlay(alignment: .top) { Divider().opacity(0.4) }
+  }
+}
+
+private struct ExitGroupRow: View {
+  @ObservedObject var m: Model
+  @ObservedObject var tests: ExitSpeedTests
+  let group: ProxyGroup
+  let nodes: [NodeSummary?]
+  @State private var editingProfile: ExitSpeedTests.ProfileVersion?
+  @State private var draftURL = ""
+  @State private var urlError = ""
+  @State private var savingURL = false
+
+  private var selected: String { m.choices[group.tag] ?? group.selected }
+  private var target: String { tests.target(for: group.tag) }
+
+  var body: some View {
+    let profile = tests.profile
+    let testing = tests.isTesting(group: group.tag)
+    let labels = Dictionary(uniqueKeysWithValues: nodes.map { ($0?.tag ?? "direct", memberLabel($0)) })
+    let hasSubgroup = group.outbounds.contains { labels[$0] == nil }
+    return VStack(alignment: .leading, spacing: 7) {
+      HStack(spacing: 10) {
+        Label(m.displayName(group.tag), systemImage: "square.stack.3d.up.fill")
+          .font(.callout.weight(.medium))
+        Spacer()
+        Button(testing ? "测速中…" : "测延迟") {
+          tests.enqueueGroup(group.tag, nodes: nodes, profile: profile)
+        }
+        .buttonStyle(QuietActionStyle())
+        .fixedSize()
+        .disabled(testing || nodes.isEmpty || tests.profile == nil)
+        .accessibilityLabel("\(m.displayName(group.tag))测延迟")
+        .help("测试 \(target)。右键可设置本组网址。")
+        .contextMenu {
+          Button("设置测试网址…") {
+            draftURL = tests.groupURLs[group.tag] ?? ""
+            urlError = ""
+            editingProfile = profile
+          }
+          .disabled(testing)
+        }
+        .popover(item: $editingProfile) { profile in
+          VStack(alignment: .leading, spacing: 10) {
+            Text("\(m.displayName(group.tag)) 测试网址").font(.headline)
+            TextField(ExitSpeedTests.defaultGroupURL, text: $draftURL)
+              .textFieldStyle(.roundedBorder)
+              .disabled(savingURL)
+              .onChange(of: draftURL) { urlError = "" }
+            if !urlError.isEmpty {
+              Text(urlError).font(.caption).foregroundStyle(Brand.rose)
+            }
+            Button("确定") {
+              let text = draftURL
+              savingURL = true
+              Task {
+                defer { savingURL = false }
+                do {
+                  try await tests.setGroupURL(text, for: group.tag, profile: profile)
+                  if editingProfile == profile { editingProfile = nil }
+                } catch {
+                  if editingProfile == profile { urlError = error.localizedDescription }
+                }
+              }
+            }
+            .disabled(savingURL)
+            .keyboardShortcut(.defaultAction)
+          }
+          .padding().frame(width: 340)
+        }
+        if group.automatic {
+          Text("自动测速选择").font(.callout).foregroundStyle(.secondary)
+        } else if m.mode != .direct {
+          Picker(m.displayName(group.tag), selection: Binding(
+            get: { selected }, set: { m.choices[group.tag] = $0 })
+          ) {
+            ForEach(group.outbounds, id: \.self) { tag in
+              Text(labels[tag]?.title ?? m.displayName(tag)).tag(tag)
+            }
+          }
+          .labelsHidden().pickerStyle(.menu).frame(maxWidth: 240)
+        }
+      }
+      ScrollView(.horizontal) {
+        HStack(spacing: 5) {
+          ForEach(group.outbounds, id: \.self) { tag in
+            let isSelected = !group.automatic && tag == selected
+            Chip(text: hasSubgroup ? m.displayName(tag) : labels[tag]?.title ?? m.displayName(tag),
+                 tint: isSelected ? Brand.mint : .secondary)
+              .accessibilityAddTraits(isSelected ? .isSelected : [])
+              .help(labels[tag]?.detail ?? (hasSubgroup ? m.displayName(tag) : target))
+          }
+        }
+      }
+      if hasSubgroup && !nodes.isEmpty {
+        ScrollView(.horizontal) {
+          HStack(spacing: 5) {
+            Text("节点延迟").font(.caption).foregroundStyle(.secondary)
+            ForEach(nodes, id: \.self) { node in
+              if let label = labels[node?.tag ?? "direct"] {
+                Chip(text: label.title).help(label.detail ?? target)
+              }
+            }
+          }
+        }
+      }
+    }
+    .onChange(of: tests.profile) { editingProfile = nil }
+  }
+
+  private func memberLabel(_ node: NodeSummary?) -> (title: String, detail: String?) {
+    let tag = node?.tag ?? "direct"
+    let name = m.displayName(tag)
+    let key = ExitSpeedTests.Key(kind: .latency, tag: tag, group: group.tag)
+    if let phase = tests.activity[key] {
+      return ("\(name) · \(phase == .queued ? "排队中" : "测试中")", nil)
+    }
+    guard let sample = tests.sample(for: key, url: target) else { return (name, nil) }
+    switch sample.result {
+    case .success(.latency(let delay)):
+      let valid = target == ExitSpeedTests.defaultGroupURL ? delay.httpStatus == 200 : (200..<300).contains(delay.httpStatus)
+      guard valid else { return ("\(name) · HTTP \(delay.httpStatus)", nil) }
+      return ("\(name) · \(delay.delayMs) ms\(delay.reused ? "" : "（含建连）")", nil)
+    case .failure(let error):
+      let detail = error.localizedDescription
+      let timedOut = detail.contains("超时") || detail.contains("超过 10 秒") || detail.localizedCaseInsensitiveContains("timed out")
+      return ("\(name) · \(timedOut ? "超时" : "失败")", detail)
+    case .success(.bandwidth): return (name, nil)
+    }
   }
 }
 

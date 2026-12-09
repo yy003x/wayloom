@@ -63,7 +63,7 @@ fn connect_outbound(
     Ok(ProbeChild(command.spawn()?))
 }
 
-fn dial_address(url: &str) -> Result<String> {
+pub(super) fn dial_address(url: &str) -> Result<String> {
     let (scheme, rest) = url.split_once("://").context("延迟测试需要 HTTP(S) 地址")?;
     let port = match scheme {
         "http" => 80,
@@ -281,13 +281,13 @@ impl Transfer {
 
 impl Controller {
     pub fn latency_test(&self, tag: &str, target: Option<&str>) -> Result<Value> {
-        let transfer = via_outbound(
-            self.speed_test_config(tag)?,
-            tag,
-            target.unwrap_or(DEFAULT_URL),
-        )?;
+        Self::measure_latency(self.speed_test_config(tag)?, tag, target)
+    }
+
+    pub(super) fn measure_latency(config: Value, tag: &str, target: Option<&str>) -> Result<Value> {
+        let transfer = via_outbound(config, tag, target.unwrap_or(DEFAULT_URL))?;
         let (delay, reused) = transfer.latency();
-        Ok(json!({"node":tag,"delay_ms":delay,"reused":reused}))
+        Ok(json!({"node":tag,"delay_ms":delay,"reused":reused,"http_status":transfer.status}))
     }
 
     pub fn website_latency(&self, inlet: &str, url: &str) -> Result<Value> {
@@ -389,8 +389,16 @@ mod tests {
             dial_address("https://example.org:8443/?x=1")?,
             "example.org:8443"
         );
-        assert!(dial_address("https://foo@bar/").is_err());
-        assert!(dial_address("file:///tmp/").is_err());
+        for invalid in [
+            "example.org/robots.txt",
+            "https://",
+            "https://foo@bar/",
+            "https://example.org:65536/",
+            "http://[broken]/",
+            "file:///tmp/",
+        ] {
+            assert!(crate::validate_latency_url(invalid).is_err(), "{invalid}");
+        }
         Ok(())
     }
 }

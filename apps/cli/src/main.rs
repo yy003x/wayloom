@@ -61,6 +61,9 @@ fn run() -> Result<()> {
             println!("wayloom {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        ["validate-latency-url"] => {
+            return wayloom_backend::validate_latency_url(&read_input(16 << 10)?);
+        }
         ["service-manager"] => return manager::serve(),
         ["service-manager-ready"] => return manager::ready(),
         ["sing-box", "helper-status"] => {
@@ -213,6 +216,10 @@ fn run() -> Result<()> {
                 .context("请先添加使用密码的节点")?
         ),
         ["panel-state"] => println!("{}", c.panel_state()?),
+        ["panel-exit-test"] => {
+            let test = serde_json::from_str(&read_input(1 << 20)?)?;
+            println!("{}", serde_json::to_string(&c.panel_exit_test(test)?)?);
+        }
         ["credential-save", tag, account] => {
             c.update_password(tag, account, Some(&read_input(4 << 20)?))?
         }

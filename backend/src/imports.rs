@@ -156,7 +156,7 @@ impl Controller {
     fn import_candidate(&self, req: &ImportRequest) -> Result<Candidate> {
         ensure!(req.data.len() <= 4 << 20, "导入文件超过 4 MiB");
         let text = self.profile_text()?;
-        let base = format!("{:x}", Sha256::digest(text.as_bytes()));
+        let base = crate::profile_revision(&text);
         ensure!(
             req.base.as_ref().is_none_or(|expected| expected == &base),
             "本地配置已变化，请重新预览"

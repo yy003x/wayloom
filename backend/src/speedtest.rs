@@ -3,7 +3,7 @@ mod latency;
 
 use crate::{Controller, Snapshot, config::RoutingMode, platform::macos};
 use anyhow::{Context, Result, bail, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     io::{Read, Seek},
@@ -12,7 +12,53 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ExitTestKind {
+    Latency,
+    Bandwidth,
+}
+
+#[derive(Deserialize)]
+pub struct PanelExitTest {
+    kind: ExitTestKind,
+    tag: String,
+    url: Option<String>,
+    revision: String,
+}
+
+pub fn validate_latency_url(url: &str) -> Result<()> {
+    latency::dial_address(url).map(|_| ())
+}
+
 impl Controller {
+    pub fn panel_exit_test(&self, test: PanelExitTest) -> Result<Option<Value>> {
+        let text = {
+            let _lock = self.lock()?;
+            self.profile_text()?
+        };
+        if crate::profile_revision(&text) != test.revision {
+            return Ok(None);
+        }
+        // 用核对过的同一份内容构建出口，测速期间允许用户继续切换订阅或修改密码。
+        let snapshot = self.unresolved_snapshot(serde_json::from_str(&text)?)?;
+        let result = self
+            .node_probe_config(snapshot, &test.tag)
+            .and_then(|config| match test.kind {
+                ExitTestKind::Latency => {
+                    Self::measure_latency(config, &test.tag, test.url.as_deref())
+                }
+                ExitTestKind::Bandwidth => {
+                    Self::measure_bandwidth(config, &test.tag, test.url.as_deref())
+                }
+            });
+        let _lock = self.lock()?;
+        if crate::profile_revision(&self.profile_text()?) != test.revision {
+            return Ok(None);
+        }
+        result.map(Some)
+    }
+
     fn speed_test_config(&self, tag: &str) -> Result<Value> {
         self.node_probe_config(self.unresolved_snapshot(self.profile()?)?, tag)
     }
@@ -44,6 +90,10 @@ impl Controller {
     }
 
     pub fn speed_test(&self, tag: &str, config_url: Option<&str>) -> Result<Value> {
+        Self::measure_bandwidth(self.speed_test_config(tag)?, tag, config_url)
+    }
+
+    fn measure_bandwidth(config: Value, tag: &str, config_url: Option<&str>) -> Result<Value> {
         let mut command = Command::new(macos::kernel()?);
         command.args([
             "tools",
@@ -70,7 +120,6 @@ impl Controller {
             );
             command.args(["--config-url", url]);
         }
-        let config = self.speed_test_config(tag)?;
         let mut input = tempfile::tempfile()?;
         serde_json::to_writer(&input, &config)?;
         input.rewind()?;
@@ -159,6 +208,32 @@ mod tests {
     use super::*;
     use crate::config::EXAMPLE;
     use std::fs;
+
+    #[test]
+    fn queued_panel_test_rejects_a_changed_password_or_same_tag_replacement() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let c = Controller::in_directory(dir.path());
+        let mut profile: Value = serde_json::from_str(EXAMPLE)?;
+        profile["nodes"] = json!([{"tag":"node","server":"127.0.0.1","port":1080,
+            "username":"test","password":"first"}]);
+        fs::write(&c.profile_path, serde_json::to_vec(&profile)?)?;
+        let request = || -> Result<PanelExitTest> {
+            Ok(serde_json::from_value(
+                json!({"kind":"latency","tag":"node",
+                "revision":c.panel_state()?["revision"],"url":"http://127.0.0.1/"}),
+            )?)
+        };
+        let pending = request()?;
+        profile["nodes"][0]["password"] = json!("second");
+        fs::write(&c.profile_path, serde_json::to_vec(&profile)?)?;
+        assert!(c.panel_exit_test(pending)?.is_none());
+
+        let pending = request()?;
+        profile["nodes"][0]["port"] = json!(1081);
+        fs::write(&c.profile_path, serde_json::to_vec(&profile)?)?;
+        assert!(c.panel_exit_test(pending)?.is_none());
+        Ok(())
+    }
 
     #[test]
     fn probe_uses_only_the_requested_node_while_tun_and_other_groups_are_configured() -> Result<()>

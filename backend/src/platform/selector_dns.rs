@@ -1,4 +1,4 @@
-use super::service::{api_for_pid, ensure_peer, outbound_chain};
+use super::service::{api_for_pid, ensure_peer};
 use crate::config::SELECTOR_DNS;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -85,6 +85,7 @@ struct Router {
     api_port: u16,
     secret: String,
     ports: Ports,
+    nodes: HashSet<String>,
     clients: AtomicUsize,
 }
 
@@ -98,10 +99,7 @@ impl Router {
         socket.read_exact(&mut reply)?;
         ensure!(reply == [5, 2], "内部 DNS 监听未要求认证");
         // 握手后核对内核已接受的套接字，再传递凭据和查询，不依赖普通账户查询其他进程。
-        ensure_peer(
-            self.kernel_pid,
-            &format!("n{}->{}", socket.peer_addr()?, socket.local_addr()?),
-        )?;
+        ensure_peer(self.kernel_pid, &socket)?;
         let mut auth = vec![1, 7];
         auth.extend_from_slice(b"wayloom");
         auth.push(self.secret.len().try_into()?);
@@ -130,10 +128,7 @@ impl Router {
     fn serve(&self, mut client: TcpStream, group: &str) -> Result<()> {
         client.set_read_timeout(Some(Duration::from_secs(15)))?;
         client.set_write_timeout(Some(Duration::from_secs(3)))?;
-        ensure_peer(
-            self.kernel_pid,
-            &format!("n{}->{}", client.peer_addr()?, client.local_addr()?),
-        )?;
+        ensure_peer(self.kernel_pid, &client)?;
         loop {
             let mut size = [0; 2];
             if let Err(e) = client.read_exact(&mut size) {
@@ -149,9 +144,20 @@ impl Router {
             ensure!(query.len() >= 12, "无效的 DNS 消息长度");
             client.read_exact(&mut query)?;
             // 一个查询读取一份活动组快照，包括 selected 指向另一组的情况。
-            let state = api_for_pid(self.kernel_pid, self.api_port, &self.secret, "proxies")?;
-            let chain = outbound_chain(&state, group)?;
-            let port = if chain.last() == Some(&"direct") {
+            let state = api_for_pid(self.kernel_pid, self.api_port, &self.secret, "group")?;
+            let groups = state["proxies"].as_array().context("控制端未返回出口组")?;
+            let mut current = group;
+            let mut seen = HashSet::new();
+            while !self.nodes.contains(current) {
+                ensure!(seen.insert(current), "出口组选择形成循环");
+                current = groups
+                    .iter()
+                    .find(|g| g["name"] == current)
+                    .and_then(|g| g["now"].as_str())
+                    .filter(|s| !s.is_empty())
+                    .with_context(|| format!("缺少出口组 {current} 的运行时选择"))?;
+            }
+            let port = if current == "direct" {
                 self.ports.uplink
             } else {
                 self.ports.upstream
@@ -215,6 +221,13 @@ pub(super) fn start(cfg: &Value) -> Result<()> {
         api_port,
         secret: api["secret"].as_str().context("缺少控制令牌")?.to_owned(),
         ports,
+        nodes: cfg["outbounds"]
+            .as_array()
+            .context("缺少出口配置")?
+            .iter()
+            .filter(|out| out["type"] != "selector" && out["type"] != "urltest")
+            .filter_map(|out| out["tag"].as_str().map(str::to_owned))
+            .collect(),
         clients: AtomicUsize::new(0),
     });
     for (group, listener) in listeners {

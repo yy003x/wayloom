@@ -241,11 +241,10 @@ pub(super) fn api_for_pid(pid: u32, port: u16, secret: &str, endpoint: &str) -> 
     let socket = TcpStream::connect(("127.0.0.1", port))?;
     socket.set_read_timeout(Some(Duration::from_secs(2)))?;
     socket.set_write_timeout(Some(Duration::from_secs(1)))?;
-    let peer = format!("n127.0.0.1:{port}->{}", socket.local_addr()?);
     // 只查询受管 PID 打开的连接。先发无凭据的请求行，让内核完成 accept。
     let mut socket = socket;
     write!(socket, "GET /{endpoint} HTTP/1.0\r\n")?;
-    ensure_peer(pid, &peer)?;
+    ensure_peer(pid, &socket)?;
     write!(
         socket,
         "Host: 127.0.0.1:{port}\r\nAuthorization: Bearer {secret}\r\nConnection: close\r\n\r\n"
@@ -263,7 +262,34 @@ pub(super) fn api_for_pid(pid: u32, port: u16, secret: &str, endpoint: &str) -> 
     Ok(serde_json::from_slice(&data[split + 4..])?)
 }
 
-pub(super) fn ensure_peer(pid: u32, peer: &str) -> Result<()> {
+#[cfg(target_os = "macos")]
+pub(super) fn ensure_peer(pid: u32, socket: &TcpStream) -> Result<()> {
+    unsafe extern "C" {
+        fn wayloom_has_tcp_peer(pid: libc::pid_t, local: u16, remote: u16) -> libc::c_int;
+    }
+    let (peer, local) = (socket.peer_addr()?, socket.local_addr()?);
+    ensure!(
+        peer.ip() == std::net::Ipv4Addr::LOCALHOST && local.ip() == std::net::Ipv4Addr::LOCALHOST,
+        "控制连接必须使用本机回环地址"
+    );
+    // TCP 握手可能早于服务端 accept，等待该连接实际出现在目标 PID 的描述符表中。
+    let deadline = std::time::Instant::now() + Duration::from_millis(150);
+    loop {
+        match unsafe { wayloom_has_tcp_peer(pid.try_into()?, peer.port(), local.port()) } {
+            1 => return Ok(()),
+            n if n < 0 => {
+                return Err(std::io::Error::from_raw_os_error(-n))
+                    .context("无法查询受管进程的套接字");
+            }
+            _ if std::time::Instant::now() >= deadline => anyhow::bail!("控制连接不属于受管服务"),
+            _ => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn ensure_peer(pid: u32, socket: &TcpStream) -> Result<()> {
+    let peer = format!("n{}->{}", socket.peer_addr()?, socket.local_addr()?);
     let sockets = output(Command::new("/usr/sbin/lsof").args([
         "-nP",
         "-a",
@@ -420,6 +446,17 @@ pub(crate) fn outbound_chain<'a>(state: &'a Value, mut tag: &'a str) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_check_requires_an_established_socket_owned_by_the_expected_process() -> Result<()> {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        let client = TcpStream::connect(listener.local_addr()?)?;
+        let (accepted, _) = listener.accept()?;
+        ensure_peer(std::process::id(), &client)?;
+        ensure_peer(std::process::id(), &accepted)?;
+        assert!(ensure_peer(unsafe { libc::getppid() } as u32, &client).is_err());
+        Ok(())
+    }
 
     #[test]
     fn keeps_only_the_running_kernels_last_interface_across_log_chunks() -> Result<()> {

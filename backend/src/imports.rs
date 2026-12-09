@@ -1,7 +1,7 @@
 mod clash;
 use crate::{
     ApplyMode, Change, Controller, Profile,
-    config::{EXAMPLE, Rule},
+    config::{EXAMPLE, RoutingMode, Rule},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,8 @@ pub struct Subscription {
 #[serde(deny_unknown_fields)]
 pub struct ImportRequest {
     pub data: String,
+    #[serde(default)]
+    pub mode: Option<RoutingMode>,
     pub url: Option<String>,
     #[serde(default)]
     pub refresh: bool,
@@ -74,23 +76,7 @@ pub fn template_draft(p: &mut Profile, policy: Template) -> Result<()> {
             outbound: "direct".into(),
             ..Rule::default()
         },
-        Rule {
-            label: "局域网".into(),
-            ip_cidr: [
-                "127.0.0.0/8",
-                "10.0.0.0/8",
-                "172.16.0.0/12",
-                "192.168.0.0/16",
-                "169.254.0.0/16",
-                "::1/128",
-                "fc00::/7",
-                "fe80::/10",
-            ]
-            .map(String::from)
-            .into(),
-            outbound: "direct".into(),
-            ..Rule::default()
-        },
+        Rule::lan_addresses(),
     ];
     if policy == Template::China {
         p.rules.push(Rule {
@@ -113,7 +99,43 @@ struct Candidate {
     supplied: usize,
 }
 
+fn outlet_label(profile: &Profile, tag: &str) -> String {
+    if tag == "direct" {
+        return "直连".into();
+    }
+    profile
+        .nodes
+        .iter()
+        .find(|n| n.tag == tag)
+        .map(|n| &n.label)
+        .or_else(|| {
+            profile
+                .groups
+                .iter()
+                .find(|g| g.tag == tag)
+                .map(|g| &g.label)
+        })
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| tag.into())
+}
+
+fn live_selected_label(profile: &Profile, state: &Value) -> Result<String> {
+    let member = state["proxies"]["selected"]["now"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .context("当前内核未启用动态选择器")?;
+    Ok(outlet_label(profile, member))
+}
+
 impl Controller {
+    pub fn subscription_status(&self) -> Result<Value> {
+        Ok(self
+            .profile()?
+            .subscription
+            .filter(|s| s.url.is_some())
+            .map_or(Value::Null, |s| json!({"id":s.id,"updated":s.updated})))
+    }
     pub fn subscription_url(&self, expected: Option<&str>) -> Result<String> {
         let source = self.profile()?.subscription.context("尚未保存订阅")?;
         ensure!(
@@ -192,6 +214,7 @@ impl Controller {
         p.mixed_port = current.mixed_port;
         p.api_port = current.api_port;
         p.dns = current.dns.clone();
+        p.lan_probe_domains.clone_from(&current.lan_probe_domains);
         p.real_ip_domains.clone_from(&current.real_ip_domains);
         p.tun_checks = current.tun_checks.clone();
         for rule in current.local_rules.iter().rev() {
@@ -274,6 +297,11 @@ impl Controller {
                 p.selected = Some(t.clone());
             }
         }
+        if let Some(mode) = req.mode {
+            p.mode = mode;
+        } else if !req.refresh && policy != Template::Original {
+            p.mode = RoutingMode::Rule;
+        }
         let id = if let Some(url) = &req.url {
             ensure!(valid_url(url), "订阅地址必须使用 HTTPS");
             Some(format!("{:x}", Sha256::digest(url.as_bytes())))
@@ -344,25 +372,32 @@ impl Controller {
         {
             c.issues.push(format!("内核校验失败：{e}"));
         }
-        let label = |tag: &str| {
-            c.profile
-                .nodes
-                .iter()
-                .find(|n| n.tag == tag)
-                .map(|n| &n.label)
-                .or_else(|| {
-                    c.profile
-                        .groups
-                        .iter()
-                        .find(|g| g.tag == tag)
-                        .map(|g| &g.label)
-                })
-                .filter(|s| !s.is_empty())
-                .cloned()
-                .unwrap_or_else(|| tag.to_owned())
+        let fallback = c.profile.effective_fallback();
+        let mut live_member = None;
+        let mut live_note = None;
+        if fallback == "selected" {
+            // 候选与运行配置可能来自不同订阅，分别用各自的快照取得成员名称。
+            let live = self.selection_context().and_then(|context| {
+                let (active, state, _) = context.context("运行中的后台不支持读取出口选择")?;
+                live_selected_label(&active.profile, &state)
+            });
+            match live {
+                Ok(name) => live_member = Some(name),
+                Err(e) => live_note = Some(format!("{e:#}")),
+            }
+        }
+        let effective = if c.profile.mode.is_rule() {
+            c.profile.rules.len() + c.profile.local_rules.len()
+        } else {
+            0
         };
         Ok(
-            json!({"format":c.format,"base":c.base,"nodes":c.profile.nodes.len(),"groups":c.profile.groups.len(),"rules":c.profile.rules.len(),"local_rules":c.profile.local_rules.len(),"fallback":label(&c.profile.fallback),"names":c.profile.nodes.iter().take(12).map(|n|label(&n.tag)).collect::<Vec<_>>(),"issues":c.issues,"missing":c.missing}),
+            json!({"format":c.format,"base":c.base,"nodes":c.profile.nodes.len(),"groups":c.profile.groups.len(),
+            "mode":c.profile.mode,"effective_rules":effective,"rules":c.profile.rules.len(),"local_rules":c.profile.local_rules.len(),
+            "fallback":outlet_label(&c.profile,fallback),
+            "selection_default":(fallback == "selected").then(||outlet_label(&c.profile,c.profile.default_selection())),
+            "selection_live":live_member,"selection_note":live_note,
+            "names":c.profile.nodes.iter().take(12).map(|n|outlet_label(&c.profile,&n.tag)).collect::<Vec<_>>(),"issues":c.issues,"missing":c.missing}),
         )
     }
     pub fn apply_import(&self, req: ImportRequest) -> Result<String> {
@@ -416,6 +451,7 @@ mod tests {
     fn request(data: &str) -> ImportRequest {
         ImportRequest {
             data: data.into(),
+            mode: None,
             url: None,
             base: None,
             refresh: false,
@@ -529,6 +565,65 @@ rules:
     }
 
     #[test]
+    fn preview_describes_the_mode_rules_and_outlet_that_will_run() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut profile = empty_profile()?;
+        profile.nodes = serde_json::from_value(
+            json!([{"tag":"proxy", "label":"候选节点", "server":"127.0.0.1","port":12345}]),
+        )?;
+        template_rules(&mut profile, Template::Basic)?;
+        profile.mode = RoutingMode::Direct;
+        let c = controller(dir.path(), &profile)?;
+        let mut req = request(&serde_json::to_string(&profile)?);
+        let direct = c.preview_import(&req)?;
+        assert_eq!(direct["mode"], "direct");
+        assert_eq!(direct["effective_rules"], 0);
+        assert_eq!(direct["fallback"], "直连");
+        assert!(direct["selection_default"].is_null());
+        req.template = Template::China;
+        let china = c.preview_import(&req)?;
+        assert_eq!(china["issues"], json!([]));
+        assert_eq!(china["mode"], "rule");
+        assert_eq!(china["effective_rules"], 3);
+        assert_eq!(china["fallback"], "selected");
+        assert_eq!(china["selection_default"], "候选节点");
+        assert!(china["selection_live"].is_null() && china["selection_note"].is_string());
+        let state = json!({"proxies":{"selected":{"now":"direct"}}});
+        assert_eq!(live_selected_label(&profile, &state)?, "直连");
+        req.mode = Some(RoutingMode::Global);
+        let global = c.preview_import(&req)?;
+        assert_eq!(global["mode"], "global");
+        assert_eq!(global["effective_rules"], 0);
+        assert_eq!(global["fallback"], "候选节点");
+        assert!(global["selection_default"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn subscription_status_tracks_persisted_source_without_disclosing_url() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let c = controller(dir.path(), &empty_profile()?)?;
+        assert!(c.subscription_status()?.is_null());
+        let mut req = request("proxies: [{name: web, type: http, server: localhost, port: 9443}]");
+        for url in ["https://example.test/a", "https://example.test/b"] {
+            req.url = Some(url.into());
+            let mut p = c.import_candidate(&req)?.profile;
+            let s = p.subscription.as_mut().unwrap();
+            s.updated = 100;
+            s.template = Template::China;
+            p.mode = RoutingMode::Direct;
+            private_write(c.profile_location(), &serde_json::to_vec(&p)?)?;
+            let id = format!("{:x}", Sha256::digest(url.as_bytes()));
+            assert_eq!(c.subscription_status()?, json!({"id":id,"updated":100}));
+            let mut refresh = request(&req.data);
+            refresh.refresh = true;
+            refresh.source_id = Some(id);
+            assert_eq!(c.preview_import(&refresh)?["mode"], "direct");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn clash_checks_transport_options_even_when_replacing_rules() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let c = controller(dir.path(), &empty_profile()?)?;
@@ -587,16 +682,19 @@ rules:
     fn remote_personal_rules_and_old_endpoints_do_not_survive_a_source_change() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut local = empty_profile()?;
+        local.lan_probe_domains = vec!["printer.mine.test".into()];
         local.local_rules =
             serde_json::from_value(json!([{"domain":["mine.test"],"outbound":"direct"}]))?;
         let c = controller(dir.path(), &local)?;
         let mut remote = empty_profile()?;
+        remote.lan_probe_domains = vec!["provider.test".into()];
         remote.nodes = serde_json::from_value(json!([{"tag":"a","server":"a.test","port":1080}]))?;
         remote.local_rules =
             serde_json::from_value(json!([{"domain":["provider.test"],"outbound":"a"}]))?;
         let mut req = request(&serde_json::to_string(&remote)?);
         req.url = Some("https://a.test/feed".into());
         let first = c.import_candidate(&req)?.profile;
+        assert_eq!(first.lan_probe_domains, local.lan_probe_domains);
         assert!(first.local_rules == local.local_rules);
         assert!(first.rules == remote.local_rules);
         private_write(&c.profile_path, &serde_json::to_vec(&first)?)?;
@@ -606,6 +704,7 @@ rules:
         req.url = None;
         req.refresh = true;
         let refreshed = c.import_candidate(&req)?;
+        assert_eq!(refreshed.profile.lan_probe_domains, local.lan_probe_domains);
         assert!(refreshed.profile.rules.is_empty() && refreshed.issues.is_empty());
         let mut other = request("proxies: [{type: http, name: b, server: b.test, port: 80}]");
         other.url = Some("https://b.test/feed".into());

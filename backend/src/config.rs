@@ -1,3 +1,5 @@
+mod lan;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::IpAddr;
 
@@ -10,6 +12,16 @@ pub(crate) const TUN_V4: &str = "172.30.254.1";
 pub(crate) const TUN_V6: &str = "fd12:3456:789a::1";
 pub(crate) const SELECTOR_DNS: &str = "wayloom:selector:";
 const REAL_IP_DOMAINS: &str = "wayloom:real-ip-domains";
+const LAN_CIDRS: [&str; 8] = [
+    "127.0.0.0/8",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "::1/128",
+    "fc00::/7",
+    "fe80::/10",
+];
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +34,8 @@ pub struct Profile {
     pub api_port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns: Option<DnsUpstream>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_probe_domains: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub real_ip_domains: Vec<String>,
     #[serde(default)]
@@ -198,6 +212,29 @@ pub struct Rule {
 }
 
 impl Rule {
+    pub(crate) fn lan_addresses() -> Self {
+        Self {
+            label: "局域网".into(),
+            ip_cidr: LAN_CIDRS.map(String::from).into(),
+            outbound: "direct".into(),
+            ..Self::default()
+        }
+    }
+    fn is_lan_template(&self) -> bool {
+        // 旧配置及可视化编辑器可能省略或显式保存 route，也允许用户改分类名。
+        self.no_resolve.is_none()
+            && self.outbound == "direct"
+            && self.action.as_deref().unwrap_or("route") == "route"
+            && self.network.is_none()
+            && self.domain.is_empty()
+            && self.domain_keyword.is_empty()
+            && self.domain_suffix.is_empty()
+            && self.rule_set.is_empty()
+            && self.ip_cidr.len() == LAN_CIDRS.len()
+            && LAN_CIDRS
+                .iter()
+                .all(|cidr| self.ip_cidr.iter().any(|s| s == cidr))
+    }
     pub(crate) fn has_address_condition(&self) -> bool {
         !self.ip_cidr.is_empty() || self.rule_set.iter().any(|s| s.starts_with("geoip-"))
     }
@@ -275,6 +312,13 @@ fn real_ip_domain(pattern: &str) -> (&str, &str) {
 }
 
 impl Profile {
+    pub(crate) fn effective_fallback(&self) -> &str {
+        match self.mode {
+            RoutingMode::Rule => &self.fallback,
+            RoutingMode::Global => self.default_selection(),
+            RoutingMode::Direct => "direct",
+        }
+    }
     pub(crate) fn default_selection(&self) -> &str {
         self.selected
             .as_deref()
@@ -333,6 +377,17 @@ impl Profile {
         }
     }
     pub fn validate(&self) -> Result<()> {
+        for name in &self.lan_probe_domains {
+            let host = name.strip_suffix('.').unwrap_or(name);
+            ensure!(
+                domain(host)
+                    && host
+                        .split('.')
+                        .all(|s| !s.is_empty() && !s.starts_with('-') && !s.ends_with('-'))
+                    && host.parse::<IpAddr>().is_err(),
+                "局域网探测需要完整主机名：{name}"
+            );
+        }
         for pattern in &self.real_ip_domains {
             let (_, name) = real_ip_domain(pattern);
             ensure!(
@@ -540,11 +595,7 @@ impl Snapshot {
             combined = [p.local_rules.as_slice(), p.rules.as_slice()].concat();
             &combined
         };
-        let fallback = match p.mode {
-            RoutingMode::Rule => p.fallback.as_str(),
-            RoutingMode::Global => p.default_selection(),
-            RoutingMode::Direct => "direct",
-        };
+        let fallback = p.effective_fallback();
         ensure!(
             (32..=128).contains(&self.secret.len())
                 && self
@@ -611,6 +662,14 @@ impl Snapshot {
         let (final_dns, switchable_final) = resolver(fallback);
         let mut dns = json!({"servers":dns_servers,"final":final_dns,"reverse_mapping":true});
         let mut dns_rules = Vec::new();
+        let probe_names: BTreeSet<_> = p
+            .lan_probe_domains
+            .iter()
+            .map(|name| name.trim_end_matches('.').to_ascii_lowercase())
+            .collect();
+        if !probe_names.is_empty() && active_rules.iter().any(Rule::is_lan_template) {
+            dns_rules.extend(lan::dns_rules(&probe_names));
+        }
         let mut uses_real_ip_domains = false;
         if p.tun {
             let mut addresses = vec![format!("{TUN_V4}/30")];
@@ -686,7 +745,7 @@ impl Snapshot {
                 json!({"inbound":"tun","network":["tcp","udp"],"port":53,"action":"hijack-dns"}),
             );
             rules.push(json!({"inbound":"tun","action":"sniff"}));
-            rules.push(json!({"protocol":"dns","action":"hijack-dns"}));
+            rules.push(json!({"inbound":"tun","protocol":"dns","action":"hijack-dns"}));
         }
         // local 按当前出口网卡读取 macOS 解析器，使用内核拨号以免 DNS 查询回到 TUN。
         dns["servers"]
@@ -727,11 +786,16 @@ impl Snapshot {
         let mut clash_resolved = BTreeSet::new();
         for (index, r) in active_rules.iter().enumerate() {
             sets.extend(&r.rule_set);
-            // Clash 地址规则在其匹配位置解析；未指定解析策略时保留远端域名。
+            // Clash 地址规则在其匹配位置解析。可切换出口的初选成员也可能在运行时改为代理。
+            let local_lookup = r.is_lan_template();
+            if local_lookup && !probe_names.is_empty() {
+                rules.extend(lan::route_rules(&probe_names));
+            }
             let require_lookup = r.no_resolve == Some(false);
-            if r.has_address_condition()
+            if (!local_lookup || p.tun)
+                && r.has_address_condition()
                 && r.no_resolve != Some(true)
-                && (require_lookup || !p.remote_outbound(fallback))
+                && (require_lookup || (!p.remote_outbound(fallback) && !switchable_final))
             {
                 for network in ["tcp", "udp"] {
                     let applies =
@@ -744,7 +808,11 @@ impl Snapshot {
                     } else if !resolved_networks.insert(network) {
                         continue;
                     }
-                    let mut conditions = vec![json!({"network": network})];
+                    let mut transport = json!({"network": network});
+                    if local_lookup {
+                        transport["inbound"] = json!("tun");
+                    }
+                    let mut conditions = vec![transport];
                     for later in &active_rules[index..] {
                         if !require_lookup
                             && applies(later)
@@ -769,6 +837,10 @@ impl Snapshot {
                     }
                     rules.push(lookup);
                 }
+            }
+            if local_lookup {
+                rules.push(lan::direct_rule());
+                continue;
             }
             let mut v = serde_json::to_value(r)?;
             // 分类名称仅供配置面板展示，内核只接收匹配条件和动作。

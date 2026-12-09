@@ -149,6 +149,7 @@ fn run() -> Result<()> {
         ["sing-box", "import-file"] => println!(
             "{}",
             c.apply_import(ImportRequest {
+                mode: None,
                 data: read_input(4 << 20)?,
                 url: None,
                 base: None,
@@ -161,6 +162,7 @@ fn run() -> Result<()> {
         ["sing-box", "import-url"] => {
             let url = read_input(16 * 1024)?.trim().to_owned();
             let req = ImportRequest {
+                mode: None,
                 data: subscription(&url)?,
                 url: Some(url),
                 refresh: false,
@@ -171,6 +173,7 @@ fn run() -> Result<()> {
             };
             println!("{}", c.apply_import(req)?);
         }
+        ["subscription-status"] => println!("{}", c.subscription_status()?),
         ["subscription-fetch"] => {
             let input = read_input(16 * 1024)?;
             let url = if input.trim().is_empty() {
@@ -246,6 +249,9 @@ fn run() -> Result<()> {
         }
         ["connections"] | ["sing-box", "connections"] => println!("{}", c.connections()?),
         ["exit-ip-selections"] => println!("{}", c.exit_ip_selections()?),
+        ["automatic-selections"] => {
+            println!("{}", serde_json::to_string(&c.automatic_selections()?)?)
+        }
         ["exit-ip-trace", target, node, revision] => {
             c.exit_ip_trace(target, node, revision.parse()?)?
         }

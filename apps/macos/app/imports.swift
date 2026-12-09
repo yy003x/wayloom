@@ -49,6 +49,7 @@ private struct ImportPayload: Encodable {
   var url: String?
   var refresh: Bool
   var template: String
+  var mode: RoutingMode?
   var base: String?
   var source_id: String?
   var credentials: [String: String] = [:]
@@ -62,7 +63,9 @@ private struct ImportPreview: Decodable {
     let `protocol`: String
   }
   let base, format, fallback: String
-  let nodes, groups, rules, local_rules: Int
+  let selection_default, selection_live, selection_note: String?
+  let mode: RoutingMode
+  let nodes, groups, rules, local_rules, effective_rules: Int
   let issues, names: [String]
   let missing: [Endpoint]
 }
@@ -101,9 +104,16 @@ private func prepareImport(file: URL?, url: String, refresh: Bool, source: Strin
 
 extension Model {
   func refreshSubscriptionIfDue() async {
-    guard let source = subscription, source.url != nil, !busy, !settingsChanged, !editingConfiguration,
-      subscriptionDailyRefresh,
-      Date().timeIntervalSince(source.date) >= 86_400 else { return }
+    guard subscriptionDailyRefresh, !busy, !settingsChanged, !editingConfiguration else { return }
+    struct Source: Decodable { let id: String; let updated: Double }
+    let source: Source
+    do {
+      let current = try await call(["subscription-status"])
+      guard let saved = try JSONDecoder().decode(Source?.self, from: Data(current.utf8)),
+        subscriptionDailyRefresh, !busy, !settingsChanged, !editingConfiguration,
+        Date().timeIntervalSince1970 - saved.updated >= 86_400 else { return }
+      source = saved
+    } catch { self.error = "读取当前订阅失败。\(error.localizedDescription)"; return }
     let attemptKey = "subscriptionAttempt." + source.id
     do {
       let previous = try PanelFile.activity.read()[attemptKey] as? Double ?? 0
@@ -123,7 +133,7 @@ extension Model {
         error = "订阅更新需要确认，请打开「订阅管理」查看导入预览。"
         return
       }
-      guard !settingsChanged, !editingConfiguration else { return }
+      guard subscriptionDailyRefresh, !settingsChanged, !editingConfiguration else { return }
       notice = try await call(["import-apply"], payload.json())
       await load()
       await refresh()
@@ -175,7 +185,20 @@ struct ImportSheet: View {
         Divider()
         Text("\(preview.format) · \(preview.nodes) 个节点 · \(preview.groups) 个出口组")
           .font(.headline)
-        Text("\(preview.rules) 条基础规则，\(preview.local_rules) 条个人规则。默认出口 \(m.displayName(preview.fallback))。")
+        Picker("应用后的代理模式", selection: Binding(get: { preview.mode }, set: { previewMode($0) })) {
+          ForEach(RoutingMode.allCases) { Text($0.title).tag($0) }
+        }.pickerStyle(.segmented)
+        Text("\(preview.rules) 条基础规则，\(preview.local_rules) 条个人规则，当前模式生效 \(preview.effective_rules) 条。")
+        if let member = preview.selection_default {
+          Text("兜底出口跟随运行时选择。配置默认成员为「\(member)」。")
+          if let live = preview.selection_live {
+            Text("预览时运行成员为「\(live)」。")
+          } else if let note = preview.selection_note {
+            Text("运行选择不可用（\(note)）。").foregroundStyle(.secondary)
+          }
+        } else {
+          Text("兜底出口为「\(preview.fallback)」。")
+        }
         if !preview.names.isEmpty {
           Text(preview.names.joined(separator: "、")).lineLimit(3).foregroundStyle(.secondary)
         }
@@ -214,6 +237,13 @@ struct ImportSheet: View {
   }
 
   private func invalidate() { result = nil; problem = ""; credentials = [:] }
+  private func previewMode(_ mode: RoutingMode) {
+    guard var current = result else { return }
+    current.0.mode = mode
+    result = current
+    preview()
+  }
+
   private func preview() {
     problem = ""
     working = true

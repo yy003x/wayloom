@@ -89,12 +89,9 @@ struct Panel: View {
     }
     .task {
       await m.load(clearError: false)
-      var tick = 0
       while !Task.isCancelled {
-        if !m.busy { await m.refresh() }
-        if !m.busy && tick > 0 && tick % 6 == 0 { await m.readHelperStatus() }
-        tick += 1
-        try? await Task.sleep(for: .seconds(5))
+        try? await Task.sleep(for: .seconds(30))
+        if !Task.isCancelled && !m.busy { await m.readHelperStatus() }
       }
     }
     .sheet(item: $visualDraft) { draft in

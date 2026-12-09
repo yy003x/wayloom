@@ -125,6 +125,49 @@ fn address_lookup_respects_network_and_remote_domain_routes() {
 }
 
 #[test]
+fn existing_doh_templates_only_probe_explicit_local_hostnames() {
+    use wayloom_backend::imports::{Template, template_rules};
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = example();
+    let mut doc = serde_json::to_value(&s.profile).unwrap();
+    doc["dns"] = json!({"type":"https","server":"1.1.1.1"});
+    doc["nodes"] = json!([{"tag":"proxy","server":"127.0.0.1","port":1080}]);
+    for template in [Template::Basic, Template::China] {
+        s.profile = serde_json::from_value(doc.clone()).unwrap();
+        template_rules(&mut s.profile, template).unwrap();
+        for selected in ["proxy", "direct"] {
+            s.profile.selected = Some(selected.into());
+            let cfg = s.render_in(dir.path()).unwrap();
+            assert!(
+                !cfg["dns"]["rules"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["action"] == "evaluate")
+            );
+            assert!(
+                !cfg["route"]["rules"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["action"] == "resolve")
+            );
+        }
+        s.profile.lan_probe_domains = vec!["Office.Example.".into(), "office.example".into()];
+        let cfg = s.render_in(dir.path()).unwrap();
+        let probe = &cfg["dns"]["rules"][0];
+        assert_eq!(probe["domain"], json!(["office.example"]));
+        assert_eq!(probe["inbound"], "mixed");
+        assert_eq!(probe["timeout"], "250ms");
+        check_kernel(&cfg);
+    }
+    for invalid in ["+.example", "10.0.0.1", "bad..", "-bad.name"] {
+        s.profile.lan_probe_domains = vec![invalid.into()];
+        assert!(s.profile.validate().is_err());
+    }
+}
+
+#[test]
 fn remote_default_receives_unresolved_names_and_keeps_ip_rules() {
     let mut s = example();
     let mut doc = serde_json::to_value(&s.profile).unwrap();

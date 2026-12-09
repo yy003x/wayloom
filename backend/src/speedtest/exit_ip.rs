@@ -4,6 +4,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
     io::Seek,
     os::unix::{fs::MetadataExt, process::CommandExt},
@@ -45,7 +46,7 @@ impl Profile {
 }
 
 impl Controller {
-    fn exit_ip_context(&self) -> Result<Option<(Snapshot, Value, u64)>> {
+    pub(crate) fn selection_context(&self) -> Result<Option<(Snapshot, Value, u64)>> {
         let _lock = self.lock()?;
         ensure!(self.is_enabled()?, "代理服务已停止");
         let active = self.last()?.context("尚未应用代理配置")?;
@@ -61,7 +62,7 @@ impl Controller {
     }
 
     pub fn exit_ip_selections(&self) -> Result<Value> {
-        let Some((active, state, revision)) = self.exit_ip_context()? else {
+        let Some((active, state, revision)) = self.selection_context()? else {
             return Ok(json!({"revision":0, "selections":[], "requiresUpdate":true}));
         };
         let selections: Vec<_> = active
@@ -76,9 +77,32 @@ impl Controller {
         Ok(json!({"revision":revision, "selections":selections}))
     }
 
+    pub fn automatic_selections(&self) -> Result<BTreeMap<String, String>> {
+        let (active, state, _) = self
+            .selection_context()?
+            .context("请更新正在运行的 TUN 后台以查看自动选择")?;
+        let proxies = state["proxies"].as_object().context("控制端未返回出口组")?;
+        let mut selected = BTreeMap::new();
+        for group in active
+            .profile
+            .groups
+            .iter()
+            .filter(|g| g.url_test.is_some())
+        {
+            if let Some(now) = proxies
+                .get(&group.tag)
+                .and_then(|v| v["now"].as_str())
+                .filter(|v| !v.is_empty())
+            {
+                selected.insert(group.tag.clone(), now.to_owned());
+            }
+        }
+        Ok(selected)
+    }
+
     pub fn exit_ip_trace(&self, target: &str, node: &str, expected_revision: u64) -> Result<()> {
         let (mut active, state, revision) = self
-            .exit_ip_context()?
+            .selection_context()?
             .context("请在「设置」更新运行中的 TUN 后台后查询节点出口")?;
         ensure!(
             revision == expected_revision

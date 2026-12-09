@@ -9,6 +9,7 @@ struct ProfileDraft: Identifiable, Codable {
   var mixedPort = 2080
   var apiPort = 2081
   var dns: DNSDraft? = nil
+  var lanProbeDomains: [String] = []
   var realIPDomains: [String] = []
   var tunChecks = TunChecksDraft()
   var nodes: [NodeDraft] = []
@@ -25,6 +26,7 @@ struct ProfileDraft: Identifiable, Codable {
     case mixedPort = "mixed_port"
     case apiPort = "api_port"
     case dns
+    case lanProbeDomains = "lan_probe_domains"
     case realIPDomains = "real_ip_domains"
     case tunChecks = "tun_checks"
     case nodes, groups, rules, selected
@@ -53,6 +55,7 @@ struct ProfileDraft: Identifiable, Codable {
     mixedPort = try container.decodeIfPresent(Int.self, forKey: .mixedPort) ?? 2080
     apiPort = try container.decodeIfPresent(Int.self, forKey: .apiPort) ?? 2081
     dns = try container.decodeIfPresent(DNSDraft.self, forKey: .dns)
+    lanProbeDomains = try container.decodeIfPresent([String].self, forKey: .lanProbeDomains) ?? []
     realIPDomains = try container.decodeIfPresent([String].self, forKey: .realIPDomains) ?? []
     tunChecks = try container.decodeIfPresent(TunChecksDraft.self, forKey: .tunChecks)
       ?? TunChecksDraft()
@@ -260,6 +263,8 @@ struct ConfigEditorSheet: View {
   @State private var localError = ""
   @State private var policy: String
   @State private var personalRules: Bool
+  @State private var liveSelections: [String: String] = [:]
+  @State private var selectionError = ""
 
   init(m: Model, draft: ProfileDraft) {
     self.m = m
@@ -345,9 +350,27 @@ struct ConfigEditorSheet: View {
     }
     .frame(minWidth: 780, idealWidth: 840, minHeight: 580, idealHeight: 680)
     .disabled(saving)
+    .task(id: tab == .groups && m.isRunning && draft.groups.contains { $0.urlTest != nil }) {
+      liveSelections = [:]
+      selectionError = ""
+      guard tab == .groups, m.isRunning, draft.groups.contains(where: { $0.urlTest != nil }) else { return }
+      while !Task.isCancelled {
+        do {
+          let output = try await call(["automatic-selections"])
+          guard !Task.isCancelled else { return }
+          liveSelections = try JSONDecoder().decode([String: String].self, from: Data(output.utf8))
+          selectionError = ""
+        } catch {
+          guard !Task.isCancelled else { return }
+          liveSelections = [:]
+          selectionError = error.localizedDescription
+        }
+        try? await Task.sleep(for: .seconds(5))
+      }
+    }
     .task {
       if draft.subscription == nil && draft.nodes.isEmpty && draft.rules.isEmpty && draft.base != "" {
-        await applyTemplate("basic")
+        await applyTemplate("basic", selectRuleMode: false)
       }
     }
     .onChange(of: draft.nodeTags) { old, new in
@@ -421,6 +444,11 @@ struct ConfigEditorSheet: View {
               .frame(maxWidth: 220)
           }
         }
+        StringListField(
+          title: "局域网探测主机", placeholder: "printer.example.com",
+          values: $draft.lanProbeDomains)
+        Text("基础和大陆直连模板只向当前网络 DNS 探测列出的完整主机名。HTTP 或 SOCKS5 请求命中内网地址时直连，未命中时继续分流。留空即可关闭探测。")
+          .font(.caption).foregroundStyle(.secondary)
         StringListField(
           title: "返回真实 IP 的域名", placeholder: "printer.example.com 或 +.lab.example.com",
           values: $draft.realIPDomains)
@@ -514,10 +542,12 @@ struct ConfigEditorSheet: View {
           .card()
       } else {
         ForEach($draft.groups) { $group in
-          GroupEditor(group: $group, choices: draft.groupChoices + draft.groups.map(\.tag).filter { $0 != group.tag }) {
+          GroupEditor(group: $group, choices: draft.groupChoices + draft.groups.map(\.tag).filter { $0 != group.tag },
+                      liveSelection: liveSelections[group.tag].map(m.displayName), running: m.isRunning) {
             draft.groups.removeAll { $0.id == group.id }
           }
         }
+        if !selectionError.isEmpty { Text(selectionError).font(.caption).foregroundStyle(Brand.rose) }
       }
     }
   }
@@ -595,13 +625,14 @@ struct ConfigEditorSheet: View {
       set: { draft.tunChecks[keyPath: key] = $0.isEmpty ? nil : $0 })
   }
 
-  private func applyTemplate(_ value: String) async {
+  private func applyTemplate(_ value: String, selectRuleMode: Bool = true) async {
     guard value != "original" else { policy = value; return }
     saving = true
     defer { saving = false }
     do {
       let text = try await call(["rules-template", value], draft.jsonText())
       let template = try ProfileDraft(text: text)
+      if selectRuleMode { draft.mode = RoutingMode.rule.rawValue }
       draft.rules = template.rules
       draft.selected = template.selected
       draft.finalOutbound = template.finalOutbound
@@ -774,6 +805,8 @@ struct NodeEditor: View {
 struct GroupEditor: View {
   @Binding var group: GroupDraft
   let choices: [String]
+  let liveSelection: String?
+  let running: Bool
   let onDelete: () -> Void
 
   var body: some View {
@@ -798,16 +831,25 @@ struct GroupEditor: View {
           Text("tag").font(.caption).foregroundStyle(.secondary)
           TextField("office", text: $group.tag).textFieldStyle(.roundedBorder)
         }
-        VStack(alignment: .leading, spacing: 4) {
-          Text("当前选中").font(.caption).foregroundStyle(.secondary)
-          Picker("", selection: $group.selected) {
-            ForEach(group.outbounds.isEmpty ? ["direct"] : group.outbounds, id: \.self) { tag in
-              Text(tag).tag(tag)
-            }
+        if let test = group.urlTest {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("自动测速选择").font(.caption).foregroundStyle(.secondary)
+            Text(liveSelection ?? (running ? "暂无运行时选择" : "代理已停止"))
+            Text("每 \(test.interval) 秒 · 容差 \(test.tolerance) 毫秒").font(.caption)
+            Text(test.url).font(.caption).textSelection(.enabled)
           }
-          .labelsHidden()
-          .pickerStyle(.menu)
-          .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("当前选中").font(.caption).foregroundStyle(.secondary)
+            Picker("", selection: $group.selected) {
+              ForEach(group.outbounds.isEmpty ? ["direct"] : group.outbounds, id: \.self) { tag in
+                Text(tag).tag(tag)
+              }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          }
         }
       }
       VStack(alignment: .leading, spacing: 5) {

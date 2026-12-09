@@ -7,7 +7,7 @@ func call(_ args: [String], _ text: String? = nil) async throws -> String {
     Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/wayloom"), args, text)
 }
 
-enum RoutingMode: String, CaseIterable, Identifiable {
+enum RoutingMode: String, Codable, CaseIterable, Identifiable {
   case rule, global, direct
 
   var id: String { rawValue }
@@ -216,6 +216,7 @@ struct ConnectionRow: Identifiable, Equatable {
   @Published private(set) var helperState = TUNServiceStatus.loading
   @Published private(set) var helperIssue = ""
   private var helperRead = 0
+  private var statusRead = 0
   private let helperAttemptKey = "WayloomTUNUpdateAttempt"
   var helperStatus: String { helperIssue.isEmpty ? helperState.title : helperIssue }
   @Published var subscription: SubscriptionInfo?
@@ -328,8 +329,11 @@ struct ConnectionRow: Identifiable, Equatable {
   }
 
   func refresh() async {
+    statusRead += 1
+    let read = statusRead
     do {
       let text = try await call(["status", "--json"])
+      guard read == statusRead else { return }
       guard let obj = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
       else { throw URLError(.cannotParseResponse) }
       var next = LiveStatus()
@@ -376,6 +380,7 @@ struct ConnectionRow: Identifiable, Equatable {
       service = next
       statusError = ""
     } catch {
+      guard read == statusRead else { return }
       service = LiveStatus()
       statusError = error.localizedDescription
     }
@@ -718,13 +723,15 @@ struct ConnectionRow: Identifiable, Equatable {
     self.openWindow = openWindow
     // 窗口关闭后，菜单栏仍需反映后台代理的状态。
     refreshTask = Task {
+      await model.refresh()
       await model.updateHelperOnLaunch()
       var ticks = 0
       while !Task.isCancelled {
-        if !model.busy { await model.refresh() }
         if ticks % 12 == 0 { await model.refreshSubscriptionIfDue() }
-        ticks += 1
         try? await Task.sleep(for: .seconds(5))
+        guard !Task.isCancelled else { return }
+        if !model.busy { await model.refresh() }
+        ticks += 1
       }
     }
     super.init()

@@ -195,32 +195,62 @@ fn local_http_and_socks_clients_use_the_configured_shadowsocks_exit() -> Result<
 fn address_rule_controls_a_domain_sent_to_the_mixed_port() -> Result<()> {
     let (_, kernel) = test_binaries();
     let dir = tempfile::tempdir()?;
-    let reserve = (0..4)
+    let reserve = (0..5)
         .map(|_| TcpListener::bind(("127.0.0.1", 0)))
         .collect::<std::io::Result<Vec<_>>>()?;
     let port = |i: usize| reserve[i].local_addr().map(|a| a.port());
     let (mixed, api, origin, unavailable) = (port(0)?, port(1)?, port(2)?, port(3)?);
+    let remote_port = port(4)?;
+    let silent_dns = UdpSocket::bind(("127.0.0.1", 0))?;
+    let origin_v6 = TcpListener::bind(("::1", 0))?.local_addr()?.port();
     fs::write(dir.path().join("lookup.txt"), "local-address-match")?;
     drop(reserve);
-    let _origin = Kernel(
-        Command::new("/usr/bin/python3")
-            .args([
-                "-m",
-                "http.server",
-                &origin.to_string(),
-                "--bind",
-                "127.0.0.1",
-            ])
+    let mut origins = Vec::new();
+    for (ip, port) in [("127.0.0.1", origin), ("::1", origin_v6)] {
+        origins.push(Kernel(
+            Command::new("/usr/bin/python3")
+                .args(["-m", "http.server", &port.to_string(), "--bind", ip])
+                .current_dir(dir.path())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?,
+        ));
+    }
+    // 这个 SOCKS 出口只能按域名解析 upstream-only.test，避免把旧的探测地址误判为正常回退。
+    let remote_config = dir.path().join("remote.json");
+    fs::write(
+        &remote_config,
+        serde_json::to_vec(&json!({
+            "inbounds":[{"type":"socks","listen":"127.0.0.1","listen_port":remote_port}],
+            "dns":{"servers":[{"type":"hosts","tag":"remote","predefined":{"upstream-only.test":"127.0.0.1"}}]},
+            "outbounds":[{"type":"direct","domain_resolver":"remote"}]
+        }))?,
+    )?;
+    let _remote = Kernel(
+        Command::new(&kernel)
+            .args(["run", "-c"])
+            .arg(remote_config)
             .current_dir(dir.path())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?,
     );
-    for no_resolve in [false, true] {
-        let s = Snapshot {
+    for (policy, no_resolve, dropped_dns) in [
+        (Template::Original, false, false),
+        (Template::Original, true, false),
+        (Template::Basic, false, false),
+        (Template::China, false, false),
+        (Template::Basic, false, true),
+    ] {
+        let proxy_port = if policy == Template::Original {
+            unavailable
+        } else {
+            remote_port
+        };
+        let mut s = Snapshot {
             profile: serde_json::from_value(
                 json!({"tun":false,"system_proxy":false,"mixed_port":mixed,"api_port":api,
-                "nodes":[{"tag":"otherwise","server":"127.0.0.1","port":unavailable}],
+                "nodes":[{"tag":"otherwise","server":"127.0.0.1","port":proxy_port}],
                 "rules":[{"ip_cidr":["127.0.0.1/32"],"outbound":"direct","no_resolve":no_resolve}],
                 "final":"otherwise"}),
             )?,
@@ -228,9 +258,35 @@ fn address_rule_controls_a_domain_sent_to_the_mixed_port() -> Result<()> {
             passwords: Default::default(),
             password_revisions: Default::default(),
         };
+        if policy != Template::Original {
+            template_rules(&mut s.profile, policy)?;
+            s.profile.lan_probe_domains = [
+                "lookup.test",
+                "ipv6-only.test",
+                "upstream-only.test",
+                "mixed-answers.test",
+                "www.baidu.com",
+            ]
+            .map(String::from)
+            .into();
+        }
         let mut cfg = s.render_in(dir.path())?;
-        cfg["dns"]["servers"][0] = json!({"type":"hosts","tag":"upstream",
-            "predefined":{"lookup.test":"127.0.0.1"}});
+        for server in cfg["dns"]["servers"].as_array_mut().unwrap() {
+            let local = server["tag"] == "uplink";
+            if local && dropped_dns {
+                *server = json!({"type":"udp","tag":"uplink","server":"127.0.0.1","server_port":silent_dns.local_addr()?.port()});
+                continue;
+            }
+            let names = if policy == Template::Original {
+                json!({"lookup.test":"127.0.0.1","upstream-only.test":"127.0.0.1"})
+            } else if local {
+                json!({"lookup.test":["127.0.0.1","2001:db8::1"], "ipv6-only.test":["192.0.2.1","::1"], "unlisted.test":"127.0.0.1",
+                    "www.baidu.com":["127.0.0.1","192.0.2.1"], "mixed-answers.test":["127.0.0.1","192.0.2.1"]})
+            } else {
+                json!({"lookup.test":"2001:db8::2"})
+            };
+            *server = json!({"type":"hosts","tag":server["tag"],"predefined":names});
+        }
         let config = dir.path().join("client.json");
         fs::write(&config, serde_json::to_vec(&cfg)?)?;
         let mut process = Kernel(
@@ -244,6 +300,8 @@ fn address_rule_controls_a_domain_sent_to_the_mixed_port() -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(5);
         while std::net::TcpStream::connect(("127.0.0.1", mixed)).is_err()
             || std::net::TcpStream::connect(("127.0.0.1", origin)).is_err()
+            || std::net::TcpStream::connect(("::1", origin_v6)).is_err()
+            || std::net::TcpStream::connect(("127.0.0.1", remote_port)).is_err()
         {
             ensure!(
                 Instant::now() < deadline && process.0.try_wait()?.is_none(),
@@ -251,30 +309,64 @@ fn address_rule_controls_a_domain_sent_to_the_mixed_port() -> Result<()> {
             );
             thread::sleep(Duration::from_millis(40));
         }
-        let response = Command::new("/usr/bin/curl")
-            .args([
-                "-q",
-                "--noproxy",
-                "",
-                "--silent",
-                "--fail",
-                "--max-time",
-                "3",
-                "--proxy",
-                &format!("socks5h://127.0.0.1:{mixed}"),
-                &format!("http://lookup.test:{origin}/lookup.txt"),
-            ])
-            .output()?;
-        assert_eq!(
-            response.status.success() && response.stdout == b"local-address-match",
-            !no_resolve
-        );
+        let mut checks = vec![("http", "upstream-only.test", !no_resolve)];
+        if !dropped_dns {
+            checks.extend([
+                ("socks5h", "lookup.test", !no_resolve),
+                ("http", "lookup.test", !no_resolve),
+            ]);
+            if policy != Template::Original {
+                checks.extend([
+                    ("socks5h", "ipv6-only.test", true),
+                    ("http", "unlisted.test", false),
+                    ("socks5h", "mixed-answers.test", false),
+                    ("http", "www.baidu.com", policy == Template::China),
+                ]);
+            }
+        }
+        for (scheme, domain, expected) in checks {
+            let target_port = if domain == "ipv6-only.test" {
+                origin_v6
+            } else {
+                origin
+            };
+            let response = Command::new("/usr/bin/curl")
+                .args([
+                    "-q",
+                    "--noproxy",
+                    "",
+                    "--silent",
+                    "--fail",
+                    "--max-time",
+                    "3",
+                    "--proxy",
+                    &format!("{scheme}://127.0.0.1:{mixed}"),
+                    &format!("http://{domain}:{target_port}/lookup.txt"),
+                ])
+                .output()?;
+            assert_eq!(
+                response.status.success() && response.stdout == b"local-address-match",
+                expected,
+                "{scheme}://{domain}，模板 {}",
+                serde_json::to_value(policy)?
+            );
+        }
     }
     Ok(())
 }
 
 #[test]
 fn live_clash_selection_changes_the_resolver_for_the_same_question() -> Result<()> {
+    exercise_selector_dns(0)
+}
+
+#[test]
+#[ignore = "显式运行回环 DNS 基准，避免并行测试干扰时延"]
+fn large_subscription_dns_latency() -> Result<()> {
+    exercise_selector_dns(512)
+}
+
+fn exercise_selector_dns(extra_nodes: usize) -> Result<()> {
     let (controller, kernel) = test_binaries();
     let dir = tempfile::tempdir()?;
     let api = TcpListener::bind(("127.0.0.1", 0))?;
@@ -282,7 +374,7 @@ fn live_clash_selection_changes_the_resolver_for_the_same_question() -> Result<(
     let dns = UdpSocket::bind(("127.0.0.1", 0))?;
     let dns_port = dns.local_addr()?.port();
     let port = api.local_addr()?.port();
-    let snapshot = Snapshot {
+    let mut snapshot = Snapshot {
         profile: serde_json::from_value(json!({
             "tun":true,"system_proxy":false,"mixed_port":mixed.local_addr()?.port(),"api_port":port,
             "nodes":[{"tag":"office","server":"127.0.0.1","port":1080}],
@@ -294,6 +386,11 @@ fn live_clash_selection_changes_the_resolver_for_the_same_question() -> Result<(
         passwords: Default::default(),
         password_revisions: Default::default(),
     };
+    for index in 0..extra_nodes {
+        let mut node = snapshot.profile.nodes[0].clone();
+        node.tag = format!("bench-{index}");
+        snapshot.profile.nodes.push(node);
+    }
     let mut config = snapshot.render()?;
     // 用回环 UDP 入口读取客户端实际收到的 TTL。
     config["inbounds"][1] = json!({"type":"direct","tag":"tun","network":"udp",
@@ -395,6 +492,40 @@ fn live_clash_selection_changes_the_resolver_for_the_same_question() -> Result<(
                     .split_whitespace()
                     .eq([name, "1", "IN", "A", expected]),
             "{group} 切换到 {selection} 后，预期地址 {expected}、TTL 1，收到 {records}"
+        );
+    }
+    if extra_nodes > 0 {
+        let socket = UdpSocket::bind(("127.0.0.1", 0))?;
+        socket.connect(("127.0.0.1", dns_port))?;
+        socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+        // 与上面的 TTL 验收使用同一个 DNS 入口，计时只覆盖发包到收到应答。
+        let mut query =
+            b"\0\0\x01\0\0\x01\0\0\0\0\0\0\x04real\x0dwayloom-check\x04test\0\0\x01\0\x01".to_vec();
+        let mut answer = [0; 512];
+        let mut samples = Vec::new();
+        for id in 1..=50u16 {
+            query[..2].copy_from_slice(&id.to_be_bytes());
+            let start = Instant::now();
+            socket.send(&query)?;
+            let size = socket.recv(&mut answer)?;
+            let elapsed = start.elapsed();
+            ensure!(
+                size >= 16
+                    && answer[..2] == query[..2]
+                    && answer[2] & 0x80 != 0
+                    && answer[3] & 15 == 0
+                    && answer[6..8] == [0, 1]
+                    && answer[size - 4..size] == [192, 0, 2, 72],
+                "回环 DNS 应答与查询不符"
+            );
+            samples.push(elapsed);
+        }
+        samples.sort();
+        println!(
+            "{} 个节点，50 次回环 UDP DNS 往返，P50 {:?}，P95 {:?}",
+            extra_nodes + 1,
+            samples[24],
+            samples[47]
         );
     }
     Ok(())

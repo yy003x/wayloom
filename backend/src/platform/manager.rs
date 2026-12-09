@@ -35,7 +35,25 @@ const JOB_SCRIPT: &str = concat!(
     include_str!("../../../scripts/sing-box-tun.sh")
 );
 const LIMIT: u64 = 8 << 20;
-const PROTOCOL_VERSION: &str = "20";
+const PROTOCOL_VERSION: &str = "22";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TunCapability {
+    Current,
+    CleanupOnly,
+    Unsupported,
+}
+
+impl TunCapability {
+    fn from_protocol(version: &str) -> Self {
+        match version {
+            PROTOCOL_VERSION => Self::Current,
+            // 旧后台可释放现有接管，局域网探测名单由新后台渲染。
+            "20" | "21" => Self::CleanupOnly,
+            _ => Self::Unsupported,
+        }
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -195,7 +213,16 @@ pub(crate) fn prepare_tun() -> Result<()> {
 }
 
 pub(crate) fn current_protocol() -> Result<bool> {
-    Ok(is_installed()? && Request::ProtocolVersion.call()? == PROTOCOL_VERSION)
+    Ok(tun_capability()? == TunCapability::Current)
+}
+
+pub(crate) fn tun_capability() -> Result<TunCapability> {
+    if !is_installed()? {
+        return Ok(TunCapability::Unsupported);
+    }
+    Ok(TunCapability::from_protocol(
+        &Request::ProtocolVersion.call()?,
+    ))
 }
 
 pub(crate) fn running_tun_supports_proxies() -> Result<bool> {
@@ -203,13 +230,16 @@ pub(crate) fn running_tun_supports_proxies() -> Result<bool> {
 }
 
 pub(super) fn repair_routes() -> Result<()> {
-    ensure!(current_protocol()?, "请在「设置」更新 TUN 后台后重试清理");
+    ensure!(
+        tun_capability()? != TunCapability::Unsupported,
+        "请在「设置」更新 TUN 后台后重试清理"
+    );
     Request::RepairRoutes.call().map(|_| ())
 }
 
 pub(crate) fn refresh_dns() -> Result<()> {
     ensure!(
-        current_protocol()?,
+        tun_capability()? != TunCapability::Unsupported,
         "请在「设置」更新 TUN 后台后重试清理 DNS 缓存"
     );
     Request::RefreshDns.call().map(|_| ())
@@ -956,6 +986,22 @@ mod tests {
 
     #[test]
     fn manager_accepts_only_the_fixed_protocol() {
+        assert_eq!(
+            TunCapability::from_protocol("21"),
+            TunCapability::CleanupOnly
+        );
+        assert_eq!(
+            TunCapability::from_protocol("20"),
+            TunCapability::CleanupOnly
+        );
+        assert_eq!(
+            TunCapability::from_protocol(PROTOCOL_VERSION),
+            TunCapability::Current
+        );
+        assert_eq!(
+            TunCapability::from_protocol("unknown"),
+            TunCapability::Unsupported
+        );
         assert!(matches!(
             serde_json::from_str::<Request<Snapshot>>(r#""logs""#),
             Ok(Request::Logs)

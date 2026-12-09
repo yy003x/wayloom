@@ -121,7 +121,7 @@ TUN 接管经过它的 TCP/UDP 53 查询。规则模式为匹配域名分流规�
 | --- | --- |
 | `~/.config/wayloom/profile.json` | 个人节点、密码或 UUID、订阅地址、出口组、规则和探测设置 |
 | `~/.config/wayloom/preferences.json` | 面板的订阅自动更新偏好 |
-| `~/.config/wayloom/service/` | 已验收的 mixed 启动配置、内置规则、生效快照、控制令牌和操作锁 |
+| `~/.config/wayloom/service/` | 已验收的 mixed 启动配置、内置规则、生效快照、控制令牌、操作锁及停止后待清理的网络记录 |
 | `~/.config/wayloom/corplink/` | 飞连配置、设备身份和登录凭据。企业控制面需要的根证书可放在 `control-ca.pem` |
 | `~/.config/wayloom/corplink-state/` | 飞连启停意图、Colima 暂停状态、镜像选择和探测地址 |
 | `~/.cache/wayloom/` | 用户侧分流缓存、数据库、服务日志、飞连探测计数和面板重试时间 |

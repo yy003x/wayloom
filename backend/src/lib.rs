@@ -23,14 +23,19 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+use storage::Record;
 
-pub fn private_write(path: &Path, data: &[u8]) -> Result<()> {
+fn private_temp(path: &Path, data: &[u8]) -> Result<tempfile::NamedTempFile> {
     let mut f = tempfile::NamedTempFile::new_in(path.parent().context("缺少父目录")?)?;
     f.write_all(data)?;
     f.as_file().sync_all()?;
-    f.persist(path)?;
+    Ok(f)
+}
+
+pub fn private_write(path: &Path, data: &[u8]) -> Result<()> {
+    private_temp(path, data)?.persist(path)?;
     Ok(())
 }
 pub struct Controller {
@@ -135,6 +140,7 @@ impl PanelEdit {
                         .iter_mut()
                         .find(|g| g.tag == tag)
                         .with_context(|| format!("节点组 {tag} 已改变，请重新读取设置"))?;
+                    ensure!(group.url_test.is_none(), "出口组 {tag} 由内核自动测速选择");
                     group.selected = selection;
                 }
                 Ok(p)
@@ -172,11 +178,14 @@ impl Controller {
             .truncate(false)
             .open(self.path("control.lock"))?;
         f.lock()?;
+        self.recover_records()?;
         Ok(f)
     }
     fn path(&self, n: &str) -> PathBuf {
         match n {
-            "runtime.json" | "token" | "applied.json" | "control.lock" => self.state_dir.join(n),
+            "runtime.json" | "token" | "applied.json" | "control.lock" | "stop-network.json" => {
+                self.state_dir.join(n)
+            }
             _ => self.dir.join(n),
         }
     }
@@ -213,15 +222,19 @@ impl Controller {
             return work();
         }
         // 持锁时先完成目标文件的原子替换；启动或校验失败则还原原文。
+        let backup = private_temp(path, &previous).context("无法准备原配置的回滚副本")?;
         private_write(path, &candidate).context("无法原子保存配置")?;
         match work() {
             Ok(value) => Ok(value),
+            // 服务已接纳候选配置，后续打开时会补齐尚未发布的生效记录。
+            Err(e) if e.is::<storage::Accepted>() => Err(e),
             Err(e) => {
                 ensure!(
                     fs::read(path)? == candidate,
                     "操作失败（{e:#}），配置文件已被外部修改，请核对当前配置"
                 );
-                private_write(path, &previous)
+                backup
+                    .persist(path)
                     .with_context(|| format!("操作失败（{e:#}），还原配置文件也失败"))?;
                 Err(e)
             }
@@ -287,14 +300,15 @@ impl Controller {
         }
     }
     pub fn status(&self) -> Result<Value> {
-        let active = self.last()?;
-        let tracked = self.is_enabled()?;
+        let (active, tracked, record) = {
+            let _lock = self.lock()?;
+            (self.last()?, self.is_enabled()?, self.stop_record()?)
+        };
         let api = active
             .as_ref()
             .filter(|_| tracked)
             .and_then(|s| self.api(s, "version").ok())
             .filter(|v| v["version"].is_string());
-        let record = self.stop_record()?;
         let p = active.map(|s| s.profile);
         let live_routes = if let Some(record) = &record {
             record.remaining_routes()
@@ -324,12 +338,15 @@ impl Controller {
         let cleanup_detail = if let Some(record) = &record {
             match record.pending() {
                 Ok(None) if !tracked && record.refresh_dns => {
-                    Some(match manager::current_protocol() {
-                        Ok(true) => {
+                    Some(match manager::tun_capability() {
+                        Ok(manager::TunCapability::Current) => {
                             can_resume_tun = true;
                             "等待刷新系统 DNS 缓存".into()
                         }
-                        Ok(false) => {
+                        Ok(manager::TunCapability::CleanupOnly) => {
+                            "可重试清理 DNS 缓存。恢复 TUN 前请更新后台。".into()
+                        }
+                        Ok(manager::TunCapability::Unsupported) => {
                             needs_helper_update = true;
                             "请更新 TUN 后台后重试清理或恢复 TUN".into()
                         }
@@ -417,16 +434,15 @@ impl Controller {
         if s.profile.tun {
             tun::start(s)?;
             if let Err(e) = self.sync_tun_proxy(&s.profile) {
-                self.stop_service()
+                self.stop_service(false)
                     .with_context(|| format!("设置系统代理失败（{e:#}），撤销启动也失败"))?;
                 return Err(e);
             }
             return Ok(());
         }
-        private_write(
-            &self.path("runtime.json"),
-            &serde_json::to_vec(&s.render_in(&self.state_dir)?)?,
-        )?;
+        let runtime = s.render_in(&self.state_dir)?;
+        let timeout = mixed_ready_timeout(&runtime);
+        private_write(&self.path("runtime.json"), &serde_json::to_vec(&runtime)?)?;
         if let Err(err) = os::start_mixed(&self.state_dir, &self.dir) {
             if !os::loaded()? {
                 fs::remove_file(self.path("runtime.json"))?;
@@ -434,18 +450,8 @@ impl Controller {
             return Err(err);
         }
         // 首次启用在线规则集时，内核需要先下载规则才能开放控制口。
-        let attempts = if s
-            .profile
-            .local_rules
-            .iter()
-            .chain(&s.profile.rules)
-            .any(|r| !r.rule_set.is_empty())
-        {
-            500
-        } else {
-            60
-        };
-        for _ in 0..attempts {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
             if self.api(s, "version").is_ok() {
                 if !s.profile.system_proxy {
                     return Ok(());
@@ -604,7 +610,7 @@ impl Controller {
     }
     fn apply_action(&self, op: &str, edit: Option<&str>) -> Result<String> {
         match op {
-            "stop" => return self.stop_service(),
+            "stop" => return self.stop_service(true),
             "panel-sync-helper" => return self.sync_installed_helper(),
             "panel-tun-on" => {
                 manager::install_for_app()?;
@@ -646,7 +652,7 @@ impl Controller {
         Ok("TUN 服务已就绪".into())
     }
 
-    fn stop_service(&self) -> Result<String> {
+    fn stop_service(&self, clear_enabled: bool) -> Result<String> {
         let record_path = self.path("stop-network.json");
         let saved = self.stop_record()?;
         let retry = saved.is_some();
@@ -664,7 +670,7 @@ impl Controller {
         };
         tun::stop()?;
         self.stop_mixed()?;
-        if self.path("enabled").try_exists()? {
+        if clear_enabled && self.path("enabled").try_exists()? {
             fs::remove_file(self.path("enabled"))?;
         }
         record.finish(retry)?;
@@ -679,11 +685,11 @@ impl Controller {
                 "当前网络服务已有其他系统代理，请解除冲突后再关闭 TUN"
             );
         }
-        self.release_listener_proxy(Some(previous))?;
         let record = NetworkRelease::capture(os::job_loaded(tun::JOB)?, None, true)?;
         let path = self.path("stop-network.json");
         private_write(&path, &serde_json::to_vec(&record)?)?;
         let switch = (|| -> Result<()> {
+            self.release_listener_proxy(Some(previous))?;
             tun::suspend()?;
             // 新 mixed 可能使用相同的系统代理端口，先验收旧 TUN 的释放。
             record.finish(false)?;
@@ -749,11 +755,11 @@ impl Controller {
                         return self.with_saved_profile(
                             (saved != (true, false)).then_some(&profile),
                             || {
-                                manager::set_system_proxy(false)?;
-                                if active.profile.system_proxy {
-                                    active.profile.system_proxy = false;
-                                    self.save_applied(&active)?;
-                                }
+                                active.profile.system_proxy = false;
+                                self.with_records(
+                                    &[(Record::Applied, Some(&self.applied_bytes(&active)?))],
+                                    || manager::set_system_proxy(false),
+                                )?;
                                 Ok("系统代理已关闭，TUN 继续运行".into())
                             },
                         );
@@ -821,7 +827,7 @@ impl Controller {
                 && record.pending()?.is_none()
                 && manager::current_protocol()?;
             if !resuming_tun {
-                self.stop_service().context("上次停止尚未完成")?;
+                self.stop_service(true).context("上次停止尚未完成")?;
             }
         }
         let on = self.is_enabled()?;
@@ -861,10 +867,15 @@ impl Controller {
                 !release::effective_proxy(new.profile.mixed_port)?
             }
         {
-            if new.profile.tun {
-                self.sync_reused_tun(&new.profile, mode)?;
-            }
-            self.save_applied(new)?;
+            self.with_records(
+                &[(Record::Applied, Some(&self.applied_bytes(new)?))],
+                || {
+                    if new.profile.tun {
+                        self.sync_reused_tun(&new.profile, mode)?;
+                    }
+                    Ok(())
+                },
+            )?;
             return Ok("当前配置已生效".into());
         }
         let previous_tun = on && old.as_ref().is_some_and(|s| s.profile.tun) && tun::registered()?;
@@ -886,45 +897,41 @@ impl Controller {
                 )?)?)?;
             }
             self.guard_transition(new, old.as_ref())?;
-            if !suspend_tun {
-                self.stop_snapshot(old.as_ref())?;
-            }
         }
         let should_run = on || mode == ApplyMode::Start;
-        let activated = if replace_tun {
-            self.guard_transition(new, old.as_ref())?;
-            let previous = old.as_ref().context("缺少当前 TUN 配置")?;
-            self.replace_tun(
-                previous,
-                new,
-                same_runtime && self.api(previous, "version").is_ok(),
-                mode,
-            )
-        } else if let Some(previous) = old.as_ref().filter(|_| suspend_tun) {
-            self.switch_tun_to_mixed(previous, new)?;
-            Ok(())
-        } else if should_run {
-            self.start_snapshot(new, on)
-        } else {
-            Ok(())
-        };
-        if let Err(err) = activated {
-            if on
-                && !replace_tun
-                && let Some(prev) = &old
-            {
-                self.start_snapshot(prev, true)
-                    .with_context(|| format!("新配置失败（{err:#}），恢复原配置也失败"))?;
-            }
-            return Err(err);
-        }
-        self.save_applied(new)?;
+        let bytes = self.applied_bytes(new)?;
+        let mut records = vec![(Record::Applied, Some(bytes.as_slice()))];
         if should_run {
-            private_write(&self.path("enabled"), b"1")?;
-            if resuming_tun || suspend_tun {
-                fs::remove_file(self.path("stop-network.json"))?;
-            }
+            records.push((Record::Enabled, Some(b"1")));
         }
+        if resuming_tun || suspend_tun {
+            records.push((Record::StopNetwork, None));
+        }
+        self.with_records(&records, || {
+            if let Some(previous) = old.as_ref().filter(|_| previous_tun) {
+                if suspend_tun {
+                    return self.switch_tun_to_mixed(previous, new);
+                }
+                self.guard_transition(new, Some(previous))?;
+                return self.replace_tun(
+                    previous,
+                    new,
+                    same_runtime && self.api(previous, "version").is_ok(),
+                    mode,
+                );
+            }
+            if on {
+                self.stop_snapshot(old.as_ref())?;
+            }
+            if should_run && let Err(err) = self.start_snapshot(new, on) {
+                if let Some(previous) = old.as_ref().filter(|_| on) {
+                    self.start_snapshot(previous, true)
+                        .with_context(|| format!("新配置失败（{err:#}），恢复原配置也失败"))?;
+                }
+                return Err(err);
+            }
+            Ok(())
+        })?;
         Ok(if mode == ApplyMode::Start {
             "本地代理已启动"
         } else if should_run {
@@ -934,6 +941,13 @@ impl Controller {
         }
         .into())
     }
+}
+
+fn mixed_ready_timeout(runtime: &Value) -> Duration {
+    let remote = runtime["route"]["rule_set"]
+        .as_array()
+        .is_some_and(|sets| sets.iter().any(|s| s["type"] == "remote"));
+    Duration::from_secs(if remote { 60 } else { 7 })
 }
 
 #[cfg(test)]
@@ -969,12 +983,116 @@ mod tests {
         let runtime = snapshot.render_in(&c.state_dir)?;
         private_write(&c.path("runtime.json"), &serde_json::to_vec(&runtime)?)?;
         c.save_applied(&snapshot)?;
+        let legacy = c.dir.join("stop-network.json");
+        private_write(&legacy, br#"{"routes":[],"proxy":null,"refresh_dns":true}"#)?;
+        let migrated = storage::open(home)?;
+        assert!(!legacy.exists());
+        assert!(migrated.stop_record()?.unwrap().refresh_dns);
         fs::remove_dir_all(home.join(".cache/wayloom"))?;
         let reopened = storage::open(home)?;
         assert_eq!(fs::read_to_string(reopened.path("token"))?, snapshot.secret);
         assert!(reopened.last()?.is_some());
         assert!(reopened.mixed_runtime_matches(&snapshot)?);
+        assert!(reopened.stop_record()?.unwrap().refresh_dns);
         Ok(())
+    }
+
+    #[test]
+    fn activation_records_are_published_only_after_acceptance() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let c = storage::open(tmp.path())?;
+        let applied = c.path("applied.json");
+        let enabled = c.path("enabled");
+        let cleanup = c.path("stop-network.json");
+        let journal = c.state_dir.join("accepted-records.json");
+        private_write(&applied, b"old")?;
+        private_write(&cleanup, b"pending")?;
+        let records: &[(Record, Option<&[u8]>)] = &[
+            (Record::Applied, Some(b"new")),
+            (Record::Enabled, Some(b"1")),
+            (Record::StopNetwork, None),
+        ];
+        fs::create_dir(&enabled)?;
+        assert!(
+            c.with_records(records, || -> Result<()> {
+                panic!("记录不可写时不能切换服务")
+            })
+            .is_err()
+        );
+        fs::remove_dir(&enabled)?;
+        assert_eq!(fs::read(&applied)?, b"old");
+        let mut p = c.profile()?;
+        p.mixed_port += 1;
+        let result = c.with_saved_profile(Some(&p), || {
+            c.with_records(records, || {
+                assert_eq!(fs::read(&applied)?, b"old");
+                assert!(!enabled.exists() && cleanup.exists() && !journal.exists());
+                File::open(tmp.path().join("missing-kernel")).context("启动失败")
+            })
+        });
+        assert!(result.is_err());
+        assert_eq!(c.profile_text()?, config::EXAMPLE);
+        assert_eq!(fs::read(&applied)?, b"old");
+        assert_eq!(fs::read(&cleanup)?, b"pending");
+        assert!(!enabled.exists());
+        // 启动成功后第二个目标暂时无法发布，重开时从已验收记录补齐剩余项目。
+        let interrupted = c.with_saved_profile(Some(&p), || {
+            c.with_records(records, || Ok(fs::create_dir(&enabled)?))
+        });
+        assert!(interrupted.unwrap_err().is::<storage::Accepted>() && journal.exists());
+        fs::remove_dir(&enabled)?;
+        let reopened = storage::open(tmp.path())?;
+        assert_eq!(reopened.profile()?.mixed_port, p.mixed_port);
+        assert_eq!(fs::read(applied)?, b"new");
+        assert_eq!(fs::read(enabled)?, b"1");
+        assert!(!cleanup.exists() && !journal.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn killing_the_first_start_before_acceptance_leaves_it_disabled() -> Result<()> {
+        use std::os::unix::process::ExitStatusExt;
+        const TRIAL: &str = "WAYLOOM_TEST_INTERRUPTED_START";
+        if let Some(root) = std::env::var_os(TRIAL) {
+            let c = storage::open(Path::new(&root))?;
+            let _lock = c.lock()?;
+            return c.with_records(
+                &[
+                    (Record::Applied, Some(b"new")),
+                    (Record::Enabled, Some(b"1")),
+                ],
+                || {
+                    unsafe { libc::raise(libc::SIGKILL) };
+                    bail!("测试子进程未收到 SIGKILL");
+                },
+            );
+        }
+        let dir = tempfile::tempdir()?;
+        let outcome = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "tests::killing_the_first_start_before_acceptance_leaves_it_disabled",
+            ])
+            .env(TRIAL, dir.path())
+            .output()?;
+        assert_eq!(outcome.status.signal(), Some(libc::SIGKILL));
+        let c = storage::open(dir.path())?;
+        assert!(!c.path("enabled").exists() && c.last()?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn only_rendered_remote_rules_extend_mixed_startup() {
+        for (sets, seconds) in [
+            (Value::Null, 7),
+            (json!([{"type":"inline"},{"type":"local"}]), 7),
+            (json!([{"type":"local"},{"type":"remote"}]), 60),
+        ] {
+            assert_eq!(
+                mixed_ready_timeout(&json!({"route":{"rule_set":sets}})),
+                Duration::from_secs(seconds)
+            );
+        }
     }
 
     #[test]
@@ -1213,6 +1331,11 @@ mod tests {
         assert_eq!(result.nodes[0].server, "new.example");
         assert_eq!(result.groups[0].selected, "office");
         assert!(result.mode == config::RoutingMode::Global);
+        document["groups"][0]["url_test"] =
+            json!({"url":"https://example.test/", "interval":60,"tolerance":50});
+        let manual: PanelEdit =
+            serde_json::from_value(json!({"changes":{"group_selections":{"work":"office"}}}))?;
+        assert!(manual.merge(&document.to_string()).is_err());
         let full = PanelEdit::Replace {
             base: config::EXAMPLE.into(),
             text: config::EXAMPLE.into(),

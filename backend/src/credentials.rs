@@ -161,7 +161,7 @@ impl Controller {
         Ok(())
     }
 
-    pub(super) fn save_applied(&self, s: &Snapshot) -> Result<()> {
+    pub(super) fn applied_bytes(&self, s: &Snapshot) -> Result<Vec<u8>> {
         let mut profile = s.profile.clone();
         let mut revisions = s.password_revisions.clone();
         for node in &mut profile.nodes {
@@ -177,12 +177,13 @@ impl Controller {
         if let Some(source) = &mut profile.subscription {
             source.url = None;
         }
-        private_write(
-            &self.path("applied.json"),
-            &serde_json::to_vec(
-                &serde_json::json!({"profile":profile,"password_revisions":revisions}),
-            )?,
-        )
+        Ok(serde_json::to_vec(
+            &serde_json::json!({"profile":profile,"password_revisions":revisions}),
+        )?)
+    }
+
+    pub(super) fn save_applied(&self, s: &Snapshot) -> Result<()> {
+        private_write(&self.path("applied.json"), &self.applied_bytes(s)?)
     }
 
     pub(super) fn load_applied(&self, bytes: &[u8]) -> Result<Snapshot> {

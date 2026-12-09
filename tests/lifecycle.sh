@@ -28,6 +28,33 @@ jq -e '.force_protocol=="tcp" and .route_mode=="split" and .platform=="lark"' co
 sandbox=$(mktemp -d)
 trap 'rm -rf "$sandbox"' EXIT
 export CORPLINK_DATA_DIR="$sandbox/config" CORPLINK_STATE_DIR="$sandbox/state"
+/bin/bash -eu <<'CHECK_COMPANY'
+    source scripts/corplink/common.sh
+    mkdir -p "$CORPLINK_DATA_DIR"
+    configure_company first
+    conf="$CORPLINK_DATA_DIR/config.json"
+    jq '. + {interface_name:"office",server:"old",code:"old",private_key:"old",state:"Login",socks5_password:"local",route_mode:"full"}' "$conf" >"$conf.new"
+    mv "$conf.new" "$conf"
+    mkdir -p "$settings"
+    touch "$CORPLINK_DATA_DIR/office_cookies.json"
+    printf 'first CA\n' >"$CORPLINK_DATA_DIR/control-ca.pem"
+    printf 'https://first.test/\n' >"$settings/probe-urls"
+    configure_company corrected
+    jq -e '.company_name=="corrected" and .socks5_password=="local" and .route_mode=="full" and .interface_name=="office" and (.server // .code // .private_key // .state)==null' "$conf" >/dev/null
+    test ! -e "$CORPLINK_DATA_DIR/office_cookies.json"
+    test ! -e "$CORPLINK_DATA_DIR/control-ca.pem"
+    test ! -e "$settings/probe-urls"
+    printf 'second CA\n' >"$CORPLINK_DATA_DIR/control-ca.pem"
+    printf 'https://second.test/\n' >"$settings/probe-urls"
+    configure_company first
+    test "$(cat "$CORPLINK_DATA_DIR/control-ca.pem")" = "first CA"
+    test "$(cat "$settings/probe-urls")" = "https://first.test/"
+    configure_company corrected
+    configure_company corrected
+    test "$(cat "$CORPLINK_DATA_DIR/control-ca.pem")" = "second CA"
+    test "$(cat "$settings/probe-urls")" = "https://second.test/"
+    test "$(stat -f %Lp "$conf")" = 600
+CHECK_COMPANY
 /bin/bash -eu <<'CHECK_INTENT'
     source scripts/corplink/common.sh
     if desired; then exit 1; fi

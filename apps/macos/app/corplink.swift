@@ -13,6 +13,7 @@ private struct CorpLinkStatus: Decodable {
   @Published var message = ""
   @Published var error = ""
   @Published var statusError = ""
+  private var statusRead = 0
   let loginURL = URL(string: "http://127.0.0.1:18080/")!
   private let bash = URL(fileURLWithPath: "/bin/bash")
   private let script = Bundle.main.bundleURL.appendingPathComponent(
@@ -20,14 +21,16 @@ private struct CorpLinkStatus: Decodable {
 
   func refresh() async {
     guard working.isEmpty else { return }
+    statusRead += 1
+    let read = statusRead
     do {
       let value = try await readStatus()
-      if working.isEmpty {
+      if read == statusRead {
         status = value
         statusError = ""
       }
     } catch {
-      if working.isEmpty {
+      if read == statusRead {
         status = nil
         statusError = error.localizedDescription
       }
@@ -39,21 +42,22 @@ private struct CorpLinkStatus: Decodable {
     return try JSONDecoder().decode(CorpLinkStatus.self, from: Data(text.utf8))
   }
 
-  func change(start: Bool, company: String = "") async {
+  func change(start: Bool, company: String = "", reconfigure: Bool = false) async {
     guard working.isEmpty else { return }
-    let setup = start && status?.configured == false
+    let setup = reconfigure || (start && status?.configured == false)
     let code = company.trimmingCharacters(in: .whitespacesAndNewlines)
     if setup && (code.isEmpty || code.contains(where: { $0.isNewline })) {
       error = "请输入一行飞连企业识别码。"
       return
     }
+    statusRead += 1
     working = start ? "正在启动 Colima 与飞连容器…" : "正在停止飞连与 Colima…"
     error = ""
     statusError = ""
     message = ""
     defer { working = "" }
     do {
-      let action = start ? (setup ? "init" : "start") : "stop"
+      let action = reconfigure ? "reconfigure" : (start ? (setup ? "init" : "start") : "stop")
       let result = try await runTool(bash, [script, action], setup ? code + "\n" : nil)
       status = try await readStatus()
       if start && status?.auth == "pending" {
@@ -73,6 +77,7 @@ struct CorpLinkView: View {
   @ObservedObject var model: CorpLinkModel
   @ObservedObject var m: Model
   @State private var company = ""
+  @State private var changingCompany = false
   @State private var domains = ""
   @State private var cidrs = ""
   @State private var routingError = ""
@@ -157,6 +162,7 @@ struct CorpLinkView: View {
         if let status = model.status {
           steps(status)
           actionCard(status)
+            .disabled(!model.working.isEmpty)
           usageCard
         } else if model.statusError.isEmpty {
           ProgressView("正在读取飞连状态…")
@@ -279,15 +285,31 @@ struct CorpLinkView: View {
         title: "控制", subtitle: "启动、授权与停止",
         icon: "switch.2", tint: Brand.sky)
 
-      if !status.configured {
+      if !status.configured || changingCompany {
         editorField("企业识别码") {
           TextField("输入飞连企业识别码", text: $company)
             .textFieldStyle(.roundedBorder)
             .frame(maxWidth: 320)
         }
-        Text("首次启动会在浏览器打开飞书授权，授权完成后状态会自动变为“已就绪”。")
+        Text(changingCompany ? "保存后会断开当前飞连，清除旧企业登录态，并打开新企业的授权页面。" : "首次启动会在浏览器打开飞书授权。")
           .font(.caption)
           .foregroundStyle(.secondary)
+      }
+
+      if status.configured {
+        if changingCompany {
+          HStack {
+            Button("保存并重新授权") {
+              Task {
+                await model.change(start: true, company: company, reconfigure: true)
+                if model.error.isEmpty { changingCompany = false; company = "" }
+              }
+            }.disabled(company.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("取消") { changingCompany = false; company = "" }
+          }
+        } else {
+          Button("修改企业识别码") { company = ""; changingCompany = true }
+        }
       }
 
       HStack(spacing: 9) {

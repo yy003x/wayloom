@@ -5,7 +5,8 @@
 # 临时网络与容器，结束即删除；不接触线上容器、镜像标签或 Colima 全局配置。
 set -euo pipefail
 source "$(dirname "$0")/../scripts/dev-env.sh"
-export DOCKER_CONTEXT=${CORPLINK_BUILD_CONTEXT:-colima}
+context=$(/bin/bash "$(dirname "$0")/../scripts/corplink/build-context.sh")
+export DOCKER_CONTEXT="$context"
 image=local-proxy/corplink:recovery
 info() { echo "$*"; }
 die() { echo "$*" >&2; exit 1; }

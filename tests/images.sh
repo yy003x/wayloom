@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 source scripts/dev-env.sh
 source scripts/corplink/common.sh
 source scripts/corplink/image.sh
-docker_context=${CORPLINK_BUILD_CONTEXT:-colima}
+docker_context=$(/bin/bash "$root/scripts/corplink/build-context.sh")
 tmp=$(mktemp -d)
 control="$tmp"
 settings="$tmp"
@@ -28,8 +28,13 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
-# test all 刚在选定的构建实例中生成 recovery，单独运行时也可使用 runtime。
-if dc image inspect local-proxy/corplink:recovery >/dev/null 2>&1; then base=local-proxy/corplink:recovery; fi
+# 完整测试已有 recovery。单独验证镜像时优先复用已有镜像，空的构建环境则先准备它。
+if dc image inspect local-proxy/corplink:recovery >/dev/null 2>&1; then
+    base=local-proxy/corplink:recovery
+elif ! dc image inspect "$base" >/dev/null 2>&1; then
+    /bin/bash "$root/scripts/corplink/build.sh" recovery
+    base=local-proxy/corplink:recovery
+fi
 dc tag "$base" "$repo:first"
 seed=$(dc create --entrypoint /bin/sleep "$repo:first" 60)
 dc commit --change "LABEL io.localproxy.test=$project" "$seed" "$repo:new" >/dev/null

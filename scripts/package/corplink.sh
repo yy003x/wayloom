@@ -2,12 +2,12 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 dest=$1
-context=${CORPLINK_BUILD_CONTEXT:-colima}
+context=$(/bin/bash "$root/scripts/corplink/build-context.sh")
 stage=$(mktemp -d "$TMPDIR/lima-runtime.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 tag=local-proxy/corplink:local
-if [[ $2 == dmg ]]; then
-    # 公开分发只使用当前源码构建的 runtime 镜像，不读取或重新标记用户的容器。
+if [[ $2 == dmg ]] || ! docker --context "$context" image inspect "$tag" >/dev/null 2>&1; then
+    # 公开包始终从源码构建。本机包复用所选构建环境的镜像，首次使用时补齐。
     client_config=${DOCKER_CONFIG:-$HOME/.docker}
     if [[ $client_config != /* ]]; then client_config="$PWD/$client_config"; fi
     export BUILDX_CONFIG="${BUILDX_CONFIG:-$client_config/buildx}"
@@ -39,15 +39,14 @@ PY
     if ! "${builder[@]}" version >/dev/null 2>&1; then
         builder=("$(brew --prefix)/lib/docker/cli-plugins/docker-buildx")
     fi
-    DOCKER_CONTEXT="$context" "${builder[@]}" build --target runtime --platform linux/arm64 \
+    image_args=(--iidfile "$stage/image.id")
+    if [[ $2 != dmg ]]; then image_args+=(-t "$tag"); fi
+    DOCKER_CONTEXT="$context" "${builder[@]}" build --builder "$context" --target runtime --platform linux/arm64 \
         --build-arg "BUILD_JOBS=${CORPLINK_BUILD_JOBS:-1}" --load \
-        --iidfile "$stage/image.id" "$root/providers/corplink"
+        "${image_args[@]}" "$root/providers/corplink"
     tag=$(cat "$stage/image.id")
 fi
-image=$(docker --context "$context" image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$tag") || {
-    echo '请先在打包 Docker 环境运行 make corplink build，准备飞连生产镜像。' >&2
-    exit 1
-}
+image=$(docker --context "$context" image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$tag")
 [[ $image == *' linux/arm64' ]] || { echo '飞连镜像必须为 linux/arm64。' >&2; exit 1; }
 mkdir -p "$dest"/{bin,licenses,share/lima,scripts/corplink,config}
 for binary in colima docker docker-compose; do

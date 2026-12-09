@@ -1,11 +1,11 @@
 #!/bin/bash
-# 只操作 default 实例；Docker 命令在调用处显式指定 colima context。
+# 日常飞连只启停 default 实例，构建脚本可按名称查询自己的实例。
 require_tool() {
     command -v "$1" >/dev/null || { echo "缺少 $1，请先运行 make deps。" >&2; return 1; }
 }
 
 profile_state() {
-    colima list --json | jq -rs 'map(select(.name == "default")) | .[0].status // "Absent"'
+    colima list --json | jq -rs --arg profile "${1:-default}" 'map(select(.name == $profile)) | .[0].status // "Absent"'
 }
 
 start_colima() {

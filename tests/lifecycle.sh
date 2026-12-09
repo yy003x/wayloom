@@ -42,6 +42,7 @@ export CORPLINK_DATA_DIR="$sandbox/config" CORPLINK_STATE_DIR="$sandbox/state"
 CHECK_INTENT
 # 解析部署文件，检查端口仅对回环地址开放，容器故障由 Docker 恢复。
 source scripts/corplink/common.sh
+docker_context=default
 compose config --format json | jq -e '.services.corplink |
     .restart=="unless-stopped" and .read_only and
     ([.ports[] | [.host_ip,.published]] | sort) == [["127.0.0.1","1080"],["127.0.0.1","18080"]] and

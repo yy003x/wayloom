@@ -17,6 +17,8 @@ namespace Wayloom {
         readonly TextBox editor=new TextBox { Multiline=true, AcceptsTab=true, ScrollBars=ScrollBars.Both,
             WordWrap=false, Dock=DockStyle.Fill, Font=new Font("Consolas",10) };
         readonly TextBox company=new TextBox {Width=230}, probe=new TextBox {Width=350};
+        readonly ComboBox login=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Width=110};
+        readonly TextBox account=new TextBox {Width=180}, password=new TextBox {Width=170,UseSystemPasswordChar=true};
         readonly TextBox subscription=new TextBox { Width=275, UseSystemPasswordChar=true };
         readonly Label corpState=new Label {AutoSize=true,Padding=new Padding(4),Text="尚未查询"};
         readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer {Interval=2000};
@@ -68,20 +70,33 @@ namespace Wayloom {
             var online=Row(); online.Controls.AddRange(new Control[]{LabelFor("HTTPS 订阅"),subscription,
                 ButtonFor("导入订阅",()=>Download(false)), ButtonFor("刷新已存订阅",()=>Download(true))});
             config.Controls.Add(editor); config.Controls.Add(online); config.Controls.Add(files);
-            var org=Row(); org.Controls.AddRange(new Control[]{LabelFor("企业识别码"),company});
+            var org=Row(); org.Controls.AddRange(new Control[]{LabelFor("企业识别码"),company,LabelFor("登录方式"),login});
+            login.Items.AddRange(new[]{"飞书授权","账号密码"});
+            var fields=Row(); fields.Controls.AddRange(new Control[]{LabelFor("用户名、手机号或邮箱"),account,LabelFor("密码"),password});
+            var hint=Row(); hint.Controls.Add(LabelFor("凭据保存在本机 Docker 数据卷。使用已保存的账号时，两项都留空。"));
             var controls=Row();
             controls.Controls.Add(ButtonFor("启动飞连",()=>{
-                string name=company.Text; corpState.Text="正在启动容器引擎和飞连…";
-                Job(()=>CorpLink.Start(name),()=>{waiting=true;opened=false;corpState.Text="正在连接…";});
+                string name=company.Text, user=account.Text, secret=password.Text;
+                bool usePassword=login.SelectedIndex==1;
+                password.Clear(); corpState.Text="正在启动容器引擎和飞连…";
+                Job(()=>CorpLink.Start(name,usePassword,user,secret),()=>{account.Clear();waiting=true;opened=false;corpState.Text="正在连接…";});
             }));
-            controls.Controls.Add(ButtonFor("打开授权页",()=>Job(()=>{CorpLink.Authorize();return "已打开本人授权页面。";})));
+            var authorize=ButtonFor("打开授权页",()=>Job(()=>{CorpLink.Authorize();return "已打开本人授权页面。";}));
+            controls.Controls.Add(authorize);
+            login.SelectedIndexChanged+=(s,e)=>{
+                bool usePassword=login.SelectedIndex==1;
+                fields.Visible=hint.Visible=usePassword; authorize.Visible=!usePassword;
+                account.Clear(); password.Clear();
+            };
+            company.TextChanged+=(s,e)=>{account.Clear();password.Clear();};
+            login.SelectedIndex=0;
             controls.Controls.Add(ButtonFor("查询状态",()=>CheckCorp(false)));
             controls.Controls.Add(ButtonFor("停止飞连",()=>Job(()=>{CorpLink.Stop();return "飞连已停止";},()=>{waiting=false;corpState.Text="已停止";})));
             controls.Controls.Add(corpState);
             var check=Row(); check.Controls.AddRange(new Control[]{LabelFor("内网站点"),probe,ButtonFor("测试内网",()=>{
                 string url=probe.Text; Job(()=>"飞连内网 "+Runtime.Probe(url,true));
             })});
-            corp.Controls.Add(check); corp.Controls.Add(controls); corp.Controls.Add(org);
+            corp.Controls.Add(check); corp.Controls.Add(controls); corp.Controls.Add(hint); corp.Controls.Add(fields); corp.Controls.Add(org);
             var footer=new PanelFooter(); footer.Controls.Add(status); Controls.Add(footer);
             tray.Icon=Icon; tray.Text="Wayloom · 织路"; tray.Visible=true;
             var menu=new ContextMenuStrip(); menu.Items.Add("打开 Wayloom",null,(s,e)=>Reveal());
@@ -91,7 +106,12 @@ namespace Wayloom {
                 else { timer.Stop(); tray.Visible=false; runtime.Stop(); }
             };
             timer.Tick+=(s,e)=>{if(busy)return; try {runtime.CheckExit();if(waiting)CheckCorp(true);}catch(Exception x){Error(x);} };
-            Load+=(s,e)=>{ Reload(); company.Text=CorpLink.Company; timer.Start(); };
+            Load+=(s,e)=>{
+                Reload(); company.Text=CorpLink.Company;
+                try { login.SelectedIndex=CorpLink.PasswordId(company.Text)==""?0:1; }
+                catch(Exception x) { corpState.Text="配置异常，仍可查询或停止飞连。"+x.Message; }
+                timer.Start();
+            };
             editor.TextChanged+=(s,e)=>{
                 if(editor.Text!=saved)return;
                 try {
@@ -141,7 +161,8 @@ namespace Wayloom {
                 if(state=="pending" && automatic)opened=true;
                 waiting=state=="pending" || state=="connecting";
                 corpState.Text=state=="ready"?"隧道就绪 · SOCKS5 127.0.0.1:1080":state=="pending"?"等待本人授权":
-                    state=="connecting"?"正在连接…":state=="stopped"?"已停止":"授权失败";
+                    state=="connecting"?"正在连接…":state=="stopped"?"已停止":
+                    "登录失败，请核对凭据或重新授权。";
             });
         }
         async void Job(Func<string> work,Action done=null) {

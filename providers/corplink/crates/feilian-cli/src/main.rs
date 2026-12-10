@@ -125,7 +125,7 @@ async fn run() -> Result<i32> {
         None
     };
     let connected = async {
-        let login = Login::from_env()?;
+        let login = Login::from_env(&conf.company_name, conf.other.get("wayloom_password_id"))?;
         let password = matches!(login, Login::Password(_));
         if check || password {
             // 账号密码模式每次启动都重新登录，不沿用已有登录态（包括切换前的 TPS 登录态）；

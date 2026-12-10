@@ -1,5 +1,4 @@
-//! 登录方式与账号密码凭据。凭据只来自容器环境变量（由 `feilian.env` 经 compose 传入），
-//! 不写入 `config.json`，也不出现在日志中。
+//! 登录凭据来自受管容器的只读文件，独立部署也可通过环境变量提供。
 
 use std::fmt;
 
@@ -33,9 +32,30 @@ impl fmt::Debug for Credentials {
 pub struct NeedsAttention(pub String);
 
 impl Login {
-    pub fn from_env() -> Result<Login, NeedsAttention> {
+    pub fn from_env(company: &str, password_id: Option<&serde_json::Value>) -> Result<Login, NeedsAttention> {
         let var = |name| std::env::var(name).unwrap_or_default();
-        Login::parse(&var("FEILIAN_LOGIN_METHOD"), var("FEILIAN_USERNAME"), var("FEILIAN_PASSWORD"))
+        let method = var("FEILIAN_LOGIN_METHOD");
+        if method == "password-file" || password_id.is_some() {
+            let id = var("WAYLOOM_PASSWORD_ID");
+            if method != "password-file" || id.is_empty() || password_id.and_then(|v| v.as_str()) != Some(&id) {
+                return Err(NeedsAttention("登录配置已更换，请从 Wayloom 重新启动飞连".into()));
+            }
+            let data = std::fs::read("/run/secrets/wayloom-corplink")
+                .map_err(|_| NeedsAttention("无法读取保存的飞连凭据，请重新填写账号密码".into()))?;
+            return Self::saved_password(company, &data);
+        }
+        Login::parse(&method, var("FEILIAN_USERNAME"), var("FEILIAN_PASSWORD"))
+    }
+
+    fn saved_password(company: &str, data: &[u8]) -> Result<Login, NeedsAttention> {
+        #[derive(serde::Deserialize)]
+        struct Saved { company: String, username: String, password: String }
+        let saved: Saved = serde_json::from_slice(data)
+            .map_err(|_| NeedsAttention("保存的飞连凭据无效，请重新填写账号密码".into()))?;
+        if saved.company != company {
+            return Err(NeedsAttention("保存的凭据属于其他企业，请重新填写账号密码".into()));
+        }
+        Login::parse("password", saved.username, saved.password)
     }
 
     pub fn parse(method: &str, account: String, password: String) -> Result<Login, NeedsAttention> {
@@ -44,7 +64,7 @@ impl Login {
             "password" => {
                 let account = account.trim().to_string();
                 if account.is_empty() || password.is_empty() {
-                    return Err(NeedsAttention("账号密码登录需要在 feilian.env 设置 FEILIAN_USERNAME 和 FEILIAN_PASSWORD".into()));
+                    return Err(NeedsAttention("飞连账号和密码不能为空".into()));
                 }
                 let account_type = account_type(&account);
                 Ok(Login::Password(Credentials { account, account_type, password }))
@@ -121,6 +141,15 @@ mod tests {
         for (m, a, p) in [("password", "me@example.com", ""), ("password", "", "pw"), ("ldap", "a@b", "pw")] {
             assert!(parse(m, a, p).is_err(), "{m} {a}");
         }
+    }
+
+    #[test]
+    fn saved_password_is_bound_to_the_company() {
+        let record = br#"{"company":"test","username":"alice","password":" a\"b "}"#;
+        let Ok(Login::Password(c)) = Login::saved_password("test", record) else { panic!() };
+        assert_eq!(c.password, " a\"b ");
+        assert!(Login::saved_password("other", record).is_err());
+        assert!(Login::saved_password("test", b"{}").is_err());
     }
 
     #[test]

@@ -19,9 +19,22 @@ if [[ ${1:-} == status ]]; then
         fi
     fi
     configured=false
-    if [[ -f $CORPLINK_DATA_DIR/config.json ]]; then configured=true; fi
-    jq -cn --arg vm "$vm" --arg container "$container" --arg auth "$auth" \
-        --argjson configured "$configured" '{vm:$vm,container:$container,auth:$auth,configured:$configured}'
+    company=''
+    method=tps
+    notice=''
+    if [[ -f $CORPLINK_DATA_DIR/config.json ]]; then
+        configured=true
+        if id=$(password_id "$CORPLINK_DATA_DIR/config.json" 2>/dev/null) &&
+            company=$(jq -er '.company_name' "$CORPLINK_DATA_DIR/config.json" 2>/dev/null); then
+            if [[ -n $id ]]; then method=password; fi
+        else
+            method=''
+            notice='飞连配置无法读取。可以查询或停止当前容器，修复 config.json 后可重新启动。'
+        fi
+    fi
+    if [[ -z $notice ]] && compgen -G "$settings/pending-passwords/*" >/dev/null; then notice='有待清理的旧飞连凭据，下次启动会重试。'; fi
+    jq -cn --arg vm "$vm" --arg container "$container" --arg auth "$auth" --arg method "$method" --arg company "$company" --arg notice "$notice" \
+        --argjson configured "$configured" '{vm:$vm,container:$container,auth:$auth,configured:$configured,method:(if $method=="" then null else $method end),company:$company,notice:$notice}'
     exit
 fi
 
@@ -30,7 +43,7 @@ case "${2:-}" in
     start|init|reconfigure)
         start_colima </dev/null
         rm -f "$settings/colima-paused"
-        exec /bin/bash "$root/scripts/corplink/service.sh" --locked "$2"
+        exec /bin/bash "$root/scripts/corplink/service.sh" --locked "$2" "${3:-tps}"
         ;;
     stop)
         /bin/bash "$root/scripts/corplink/service.sh" --locked stop

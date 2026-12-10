@@ -1,3 +1,8 @@
+supports_login() {
+    [[ -z ${CORPLINK_PASSWORD_ID:-} ]] ||
+        [[ $(dc image inspect -f '{{index .Config.Labels "io.wayloom.corplink.password-file"}}' "$1") == 1 ]]
+}
+
 start_client_image() {
     local service=$1 query_state=$2 state deadline
     compose up -d --no-build "$service" || return
@@ -5,12 +10,18 @@ start_client_image() {
     while (( SECONDS < deadline )); do
         state=$("$query_state" "$service") || state=unavailable
         case "$state" in
-            ready|pending) return 0 ;;
-            failed) break ;;
+            ready) return 0 ;;
+            pending) if [[ -z ${CORPLINK_PASSWORD_ID:-} ]]; then return 0; fi ;;
+            failed)
+                if [[ -n ${CORPLINK_PASSWORD_ID:-} ]]; then
+                    echo '账号密码登录失败。请核对凭据，若企业要求额外验证，请改用飞书授权。' >&2
+                    return 42
+                fi
+                break ;;
         esac
         sleep 1
     done
-    echo "飞连客户端未就绪（授权状态：$state）。" >&2
+    echo "飞连客户端未就绪（授权状态：${state}）。" >&2
     return 1
 }
 
@@ -30,7 +41,7 @@ start_bundle_image() {
         selection=$(cat "$settings/image-selection") || return
     fi
     if [[ -n $current && ( $selection == "manual $current" ||
-          ( $selection == 'bundle '* && $selection != "bundle $current" && $current != "$expected" ) ) ]]; then
+          ( $selection == 'bundle '* && $selection != "bundle $current" && $current != "$expected" ) ) ]] && supports_login "$current"; then
         switch_image up "$id" "$repo" "$service" "$query_state" || return
         record_image_selection manual "$current"
         return
@@ -52,6 +63,7 @@ switch_image() {
     if [[ -n $id ]]; then current=$(dc inspect -f '{{.Image}}' "$id") || return; fi
     if [[ $op == rollback ]]; then
         target=$(dc image inspect -f '{{.Id}}' "$repo:previous") || { echo '没有可回退的镜像。' >&2; return 1; }
+        supports_login "$target" || { echo '回退镜像不支持已保存的账号密码。' >&2; return 1; }
         dc tag "$target" "$repo:local" || return
     else
         target=$(dc image inspect -f '{{.Id}}' "$repo:local") || return
@@ -65,8 +77,11 @@ switch_image() {
             echo "已切回镜像 ${target}，继续使用原登录态。"
         fi
         return 0
+    else
+        # 凭据被拒绝时保留 failed 状态，避免换镜像重复提交同一密码。
+        [[ $? != 42 ]] || return 42
     fi
-    if [[ -n $current && $current != "$target" ]]; then
+    if [[ -n $current && $current != "$target" ]] && supports_login "$current"; then
         echo '切换失败，正在恢复切换前运行的镜像。' >&2
         dc tag "$current" "$repo:local" && start_client_image "$service" "$query_state" || {
             echo '原镜像恢复失败，已保留 previous 标签。' >&2; return 1;

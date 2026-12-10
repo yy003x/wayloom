@@ -78,18 +78,29 @@ put_config() {
 }
 put_config "$state/config.json" /data/config.json
 
+# 与 Mac 面板相同的只读凭据挂载，测试配置只保存本轮凭据编号。
+saved_login() {
+    local dir=$1 password=$2
+    docker exec "$gw" mkdir -p -m 700 "/data/$dir/secrets"
+    jq -n --arg password "$password" '{company:"integration",username:"it@example.com",password:$password}' |
+        docker exec -i "$gw" sh -ec 'umask 077; cat > "$1"' sh "/data/$dir/secrets/wayloom-corplink"
+    jq --arg id "$suffix" '.wayloom_password_id=$id' "$state/config.json" >"$state/saved-config.json"
+    put_config "$state/saved-config.json" "/data/$dir/config.json"
+    saved_args=(-e FEILIAN_LOGIN_METHOD=password-file -e "WAYLOOM_PASSWORD_ID=$suffix"
+        --mount "type=volume,src=$volume,volume-subpath=$dir/secrets,dst=/run/secrets,readonly")
+}
+
 # 正式客户端以 --check 强制账号密码登录，建连后经隧道访问
 # 隧道内的 HTTP 服务（IP 与隧道 DNS 解析的域名），上报断开后退出。
 # 每轮使用独立的登录态目录。
 run_check() {
     local dir=/data/check-$2
-    docker exec "$gw" mkdir -m 700 "$dir"
-    put_config "$state/config.json" "$dir/config.json"
+    saved_login "check-$2" "$1"
     docker run --rm --network "$net" \
         --cap-drop ALL --cap-add NET_ADMIN --device /dev/net/tun \
         --memory 256m --memory-swap 256m --pids-limit 64 --read-only \
         --security-opt no-new-privileges:true -v "$volume:/data" \
-        -e FEILIAN_LOGIN_METHOD=password -e FEILIAN_USERNAME=it@example.com -e FEILIAN_PASSWORD="$1" \
+        "${saved_args[@]}" \
         -e "FEILIAN_PROBE_URLS=http://10.99.0.1:7000/ http://svc.test:7000/health" \
         --entrypoint /usr/local/bin/feilian-cli "$image" --check "$dir/config.json"
 }
@@ -220,15 +231,14 @@ docker rm -f "$client_id" >/dev/null
 client_id=
 docker cp "$gw:/data/config.json" "$state/config.json"
 [[ $(jq -r .state "$state/config.json") == Login ]] || die "前一场景未留下有效登录态"
-docker exec "$gw" mkdir -m 700 /data/health
-put_config "$state/config.json" /data/health/config.json
+saved_login health it-password
 logins0=$(v1_logins)
 client_id=$(docker run -d --name "$client" --network "$net" \
     --cap-drop ALL --cap-add NET_ADMIN --device /dev/net/tun \
     --memory 256m --memory-swap 256m --pids-limit 64 --read-only \
     --security-opt no-new-privileges:true --restart unless-stopped \
     -v "$volume:/data" -e CORPLINK_AUTH_LISTEN=0.0.0.0:18080 \
-    -e FEILIAN_LOGIN_METHOD=password -e FEILIAN_USERNAME=it@example.com -e FEILIAN_PASSWORD=it-password \
+    "${saved_args[@]}" \
     -e 'FEILIAN_PROBE_URLS=http://10.99.0.1:7001/ http://svc.test:7000/health' \
     --entrypoint /usr/local/bin/feilian-cli "$image" /data/health/config.json)
 client_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$client")

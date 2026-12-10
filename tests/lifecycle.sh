@@ -50,10 +50,15 @@ export CORPLINK_DATA_DIR="$sandbox/config" CORPLINK_STATE_DIR="$sandbox/state"
     test "$(cat "$CORPLINK_DATA_DIR/control-ca.pem")" = "first CA"
     test "$(cat "$settings/probe-urls")" = "https://first.test/"
     configure_company corrected
+    jq '.server="https://private.example" | .directory_gateway_tls=false' "$conf" >"$conf.new"
+    mv "$conf.new" "$conf"
     configure_company corrected
+    jq -e '.server=="https://private.example" and .directory_gateway_tls==false' "$conf" >/dev/null
     test "$(cat "$CORPLINK_DATA_DIR/control-ca.pem")" = "second CA"
     test "$(cat "$settings/probe-urls")" = "https://second.test/"
     test "$(stat -f %Lp "$conf")" = 600
+    configure_company different
+    jq -e '(.server == null) and (has("directory_gateway_tls")|not)' "$conf" >/dev/null
 CHECK_COMPANY
 /bin/bash -eu <<'CHECK_INTENT'
     source scripts/corplink/common.sh

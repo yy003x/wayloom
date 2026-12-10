@@ -5,6 +5,12 @@ if [[ ${1:-} != --locked ]]; then locked "$0" --locked "$@"; exit; fi
 shift
 source "$root/scripts/colima.sh"
 source "$root/scripts/corplink/image.sh"
+unset CORPLINK_PASSWORD_ID
+conf="$CORPLINK_DATA_DIR/config.json"
+if [[ $1 == rollback && -f $conf ]]; then
+    CORPLINK_PASSWORD_ID=$(password_id "$conf")
+    export CORPLINK_PASSWORD_ID
+fi
 
 case "$1" in
     build)
@@ -24,18 +30,21 @@ case "$1" in
         [[ ! -f $settings/colima-paused ]] || fail 'Colima 已主动停止，请先执行 make colima start。'
         dc info >/dev/null || fail 'Colima 未运行，请先执行 make colima start。'
         mkdir -p "$CORPLINK_DATA_DIR"
-        conf="$CORPLINK_DATA_DIR/config.json"
         if [[ ( ! -f $conf && $1 == init ) || $1 == reconfigure ]]; then
             printf '飞连企业识别码：' >&2
             IFS= read -r company || fail '请输入一行飞连企业识别码。'
-            configure_company "$company" "$1"
+            configure_company "$company" "$1" "${2:-tps}"
+            CORPLINK_PASSWORD_ID=$(password_id "$conf") || fail '飞连配置或凭据编号无效，请修复 config.json。'
         elif [[ -f $conf ]]; then
+            CORPLINK_PASSWORD_ID=$(password_id "$conf") || fail '飞连配置或凭据编号无效，请修复 config.json。'
+            retry_password_cleanup
             company=$(jq -er '.company_name' "$conf")
             company_files restore "$company"
         else
             echo '请执行 make corplink auth 完成首次配置。'
             exit 0
         fi
+        export CORPLINK_PASSWORD_ID
         if [[ -n ${PROBE_URLS:-} ]]; then
             tmp_probe=$(mktemp "$settings/.probe.XXXXXX")
             printf '%s\n' "$PROBE_URLS" >"$tmp_probe"
@@ -45,7 +54,7 @@ case "$1" in
         if [[ -f $root/image.id ]]; then
             start_bundle_image "$root" "$id" local-proxy/corplink corplink
         else
-            if ! dc image inspect local-proxy/corplink:local >/dev/null 2>&1; then
+            if ! dc image inspect local-proxy/corplink:local >/dev/null 2>&1 || ! supports_login local-proxy/corplink:local; then
                 /bin/bash "$root/scripts/corplink/build.sh"
             fi
             switch_image up "$id" local-proxy/corplink corplink

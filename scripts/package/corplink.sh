@@ -6,7 +6,7 @@ context=$(/bin/bash "$root/scripts/corplink/build-context.sh")
 stage=$(mktemp -d "$TMPDIR/lima-runtime.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 tag=local-proxy/corplink:local
-if [[ $2 == dmg ]] || ! docker --context "$context" image inspect "$tag" >/dev/null 2>&1; then
+if [[ $2 == dmg || $(docker --context "$context" image inspect -f '{{index .Config.Labels "io.wayloom.corplink.password-file"}}' "$tag" 2>/dev/null) != 1 ]]; then
     # 公开包始终从源码构建。本机包复用所选构建环境的镜像，首次使用时补齐。
     client_config=${DOCKER_CONFIG:-$HOME/.docker}
     if [[ $client_config != /* ]]; then client_config="$PWD/$client_config"; fi
@@ -77,6 +77,7 @@ install -m 644 "$root/compose.yaml" "$dest/"
 install -m 644 "$root/config/corplink.example.json" "$dest/config/"
 install -m 644 "$root/scripts/colima.sh" "$dest/scripts/"
 install -m 644 "$root"/scripts/corplink/{common,image,service,stack}.sh "$dest/scripts/corplink/"
+install -m 644 "$root/scripts/corplink/compose.password.yaml" "$dest/scripts/corplink/"
 install -m 644 "$root/providers/corplink/LICENSE" "$dest/licenses/corplink-LICENSE"
 install -m 644 "$root/providers/corplink/NOTICE.md" "$dest/licenses/corplink-NOTICE.md"
 # 按 ID 导出镜像层。宿主挂载的设备身份、配置和 cookie 都在镜像之外。

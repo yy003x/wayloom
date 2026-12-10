@@ -1,10 +1,19 @@
 import SwiftUI
 
+enum CorpLinkLogin: String, Decodable {
+  case tps, password
+
+  var title: String { self == .password ? "账号密码" : "飞书授权" }
+}
+
 private struct CorpLinkStatus: Decodable {
   let vm: String
   let container: String
   let auth: String
   let configured: Bool
+  let company: String
+  let method: CorpLinkLogin?
+  let notice: String
 }
 
 @MainActor final class CorpLinkModel: ObservableObject {
@@ -42,12 +51,18 @@ private struct CorpLinkStatus: Decodable {
     return try JSONDecoder().decode(CorpLinkStatus.self, from: Data(text.utf8))
   }
 
-  func change(start: Bool, company: String = "", reconfigure: Bool = false) async {
+  func change(start: Bool, company: String = "", reconfigure: Bool = false,
+              method: CorpLinkLogin = .tps, username: String = "", password: String = "") async {
     guard working.isEmpty else { return }
     let setup = reconfigure || (start && status?.configured == false)
     let code = company.trimmingCharacters(in: .whitespacesAndNewlines)
     if setup && (code.isEmpty || code.contains(where: { $0.isNewline })) {
       error = "请输入一行飞连企业识别码。"
+      return
+    }
+    let account = username.trimmingCharacters(in: .whitespacesAndNewlines)
+    if setup && method == .password && (account.isEmpty || password.isEmpty) {
+      error = "请输入飞连账号和密码。"
       return
     }
     statusRead += 1
@@ -58,9 +73,14 @@ private struct CorpLinkStatus: Decodable {
     defer { working = "" }
     do {
       let action = reconfigure ? "reconfigure" : (start ? (setup ? "init" : "start") : "stop")
-      let result = try await runTool(bash, [script, action], setup ? code + "\n" : nil)
+      var input = code + "\n"
+      if setup && method == .password {
+        let data = try JSONEncoder().encode(["username": account, "password": password])
+        input += String(decoding: data, as: UTF8.self)
+      }
+      let result = try await runTool(bash, [script, action] + (setup ? [method.rawValue] : []), setup ? input : nil)
       status = try await readStatus()
-      if start && status?.auth == "pending" {
+      if start && status?.method == .tps && status?.auth == "pending" {
         NSWorkspace.shared.open(loginURL)
       }
       if !start && status?.vm == "Running" {
@@ -78,6 +98,9 @@ struct CorpLinkView: View {
   @ObservedObject var m: Model
   @State private var company = ""
   @State private var changingCompany = false
+  @State private var method: CorpLinkLogin = .tps
+  @State private var username = ""
+  @State private var password = ""
   @State private var domains = ""
   @State private var cidrs = ""
   @State private var routingError = ""
@@ -117,7 +140,7 @@ struct CorpLinkView: View {
       case .failed: "请查看日志，必要时重新授权或重启容器"
       case .connecting: "容器已启动，正在等待首次隧道握手"
       case .stopped: "启动后提供 SOCKS5 1080 出口"
-      case .unconfigured: "输入企业识别码并启动，首次需要完成飞书授权"
+      case .unconfigured: "输入企业识别码，选择登录方式"
       case .unknown: "正在查询 Colima 与容器状态"
       }
     }
@@ -217,7 +240,9 @@ struct CorpLinkView: View {
             .fixedSize(horizontal: false, vertical: true)
           HStack(spacing: 9) {
             heroPill("SOCKS5", "127.0.0.1:1080", "network")
-            heroPill("授权页", "127.0.0.1:18080", "person.badge.key")
+            if let status = model.status, status.configured {
+              heroPill("登录方式", status.method?.title ?? "配置异常", "person.badge.key")
+            }
           }
         }
         Spacer(minLength: 0)
@@ -271,7 +296,7 @@ struct CorpLinkView: View {
           ?? status.container,
         done: status.container == "running", icon: "shippingbox")
       StepCard(
-        index: 3, title: "飞书授权",
+        index: 3, title: status.method?.title ?? "飞连登录",
         value: ["ready": "已就绪", "pending": "等待授权", "failed": "失败", "connecting": "连接中"][status.auth]
           ?? status.auth,
         done: status.auth == "ready",
@@ -291,7 +316,24 @@ struct CorpLinkView: View {
             .textFieldStyle(.roundedBorder)
             .frame(maxWidth: 320)
         }
-        Text(changingCompany ? "保存后会断开当前飞连，清除旧企业登录态，并打开新企业的授权页面。" : "首次启动会在浏览器打开飞书授权。")
+        editorField("登录方式") {
+          Picker("登录方式", selection: $method) {
+            Text(CorpLinkLogin.tps.title).tag(CorpLinkLogin.tps)
+            Text(CorpLinkLogin.password.title).tag(CorpLinkLogin.password)
+          }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 320)
+        }
+        if method == .password {
+          editorField("账号") {
+            TextField("用户名、手机号或邮箱", text: $username).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
+          }
+          editorField("密码") {
+            SecureField("飞连密码", text: $password).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
+          }
+          Text("凭据保存在本机 Colima 虚拟机中，供启动和重连使用。能管理该虚拟机或 Docker 的用户可以读取凭据。")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        Text(changingCompany ? "保存后会断开当前飞连，清除旧登录态，再用选定的方式连接。" :
+              (method == .tps ? "首次启动会在浏览器打开飞书授权。" : "企业启用飞连密码且无需额外验证时，可自动连接。"))
           .font(.caption)
           .foregroundStyle(.secondary)
       }
@@ -299,31 +341,28 @@ struct CorpLinkView: View {
       if status.configured {
         if changingCompany {
           HStack {
-            Button("保存并重新授权") {
-              Task {
-                await model.change(start: true, company: company, reconfigure: true)
-                if model.error.isEmpty { changingCompany = false; company = "" }
-              }
-            }.disabled(company.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button("取消") { changingCompany = false; company = "" }
+            Button("保存并连接") { connect(editing: true) }.disabled(!loginComplete)
+            Button("取消") { changingCompany = false; password = ""; username = "" }
           }
         } else {
-          Button("修改企业识别码") { company = ""; changingCompany = true }
+          Button("修改登录设置") {
+            company = status.company; method = status.method ?? .tps; username = ""; password = ""; changingCompany = true
+          }
+          .disabled(status.method == nil)
         }
       }
 
       HStack(spacing: 9) {
         Button {
-          Task { await model.change(start: true, company: company) }
+          if status.configured { Task { await model.change(start: true) } }
+          else { connect(editing: false) }
         } label: {
           Label("启动飞连", systemImage: "play.fill")
         }
         .buttonStyle(ProminentActionStyle())
         .accessibilityIdentifier("corplink-start")
         .disabled(
-          status.container == "running"
-            || (!status.configured
-              && company.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+          changingCompany || status.method == nil || status.container == "running" || (!status.configured && !loginComplete))
 
         Button {
           Task { await model.change(start: false) }
@@ -334,7 +373,7 @@ struct CorpLinkView: View {
         .accessibilityIdentifier("corplink-stop")
         .disabled(status.vm == "Stopped" || status.vm == "Absent")
 
-        if status.auth == "pending" {
+        if status.method == .tps && status.auth == "pending" {
           Link(destination: model.loginURL) {
             Label("打开飞书授权", systemImage: "arrow.up.forward.square")
           }
@@ -352,9 +391,16 @@ struct CorpLinkView: View {
       if !model.message.isEmpty {
         Text(model.message).font(.callout).textSelection(.enabled)
       }
+      if !status.notice.isEmpty {
+        Text(status.notice).font(.callout).foregroundStyle(.secondary)
+      }
       if !model.error.isEmpty {
         Label(model.error, systemImage: "exclamationmark.triangle.fill")
           .font(.callout).foregroundStyle(Brand.rose).textSelection(.enabled)
+      }
+      if status.method == .password && status.auth == "failed" && model.error.isEmpty {
+        Text("自动登录已暂停。请在「修改登录设置」中更新账号密码；企业要求额外验证时可选择飞书授权。")
+          .font(.callout).foregroundStyle(.secondary)
       }
       if !model.statusError.isEmpty {
         Label(model.statusError, systemImage: "exclamationmark.triangle.fill")
@@ -362,6 +408,21 @@ struct CorpLinkView: View {
       }
     }
     .card()
+  }
+
+  private var loginComplete: Bool {
+    !company.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+      (method == .tps || (!username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty))
+  }
+
+  private func connect(editing: Bool) {
+    let enteredPassword = password
+    password = ""
+    Task {
+      await model.change(start: true, company: company, reconfigure: editing,
+                         method: method, username: username, password: enteredPassword)
+      if model.error.isEmpty { changingCompany = false; username = "" }
+    }
   }
 
   private var usageCard: some View {

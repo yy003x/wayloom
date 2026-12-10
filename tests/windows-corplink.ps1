@@ -1,9 +1,12 @@
 param([Parameter(Mandatory)][string]$Bundle)
 $ErrorActionPreference = 'Stop'
 $bundle = (Resolve-Path $Bundle).Path
-$feature = Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Windows-Subsystem-Linux -ErrorAction SilentlyContinue
-Write-Host "WSL feature: $($feature.State); QEMU accelerator: TCG"
-Get-Service docker,com.docker.service -ErrorAction SilentlyContinue | Where-Object Status -eq Running | Stop-Service
+$services = Get-Service docker,com.docker.service,WslService,LxssManager -ErrorAction SilentlyContinue
+foreach ($service in $services) {
+    Set-Service $service.Name -StartupType Disabled
+    if ($service.Status -ne 'Stopped') { Stop-Service $service.Name -Force }
+    Write-Host "$($service.Name) $((Get-Service $service.Name).Status), disabled for portable test"
+}
 # 模拟干净的用户环境，防止构建机已有的 MSYS2、Docker 或 QEMU 为发行包补齐依赖。
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 $qemu = Start-Process "$bundle/corplink-vm/qemu-system-x86_64.exe" -ArgumentList '--version' -PassThru -RedirectStandardOutput "$env:TEMP/wayloom-qemu.out" -RedirectStandardError "$env:TEMP/wayloom-qemu.err"

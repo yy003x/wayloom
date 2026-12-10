@@ -57,6 +57,7 @@ impl Envelope {
 
 pub struct Api {
     http: reqwest::Client,
+    gateway_http: Option<reqwest::Client>,
     cookies: Mutex<CookieStore>,
     cookie_file: PathBuf,
     server: Url,
@@ -78,18 +79,18 @@ fn os_release(key: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
+fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().user_agent(format!("CorpLink/{APP_VERSION} (linux; Linux; en)")).timeout(TIMEOUT)
+}
+
 pub fn http_client() -> Result<reqwest::Client> {
-    let mut builder = reqwest::Client::builder();
+    let mut builder = client_builder();
     let path = std::path::Path::new("/data/control-ca.pem");
     if path.try_exists().context("检查企业 CA 证书")? {
         let pem = fs::read(path).context("读取企业 CA 证书")?;
         builder = builder.add_root_certificate(reqwest::Certificate::from_pem(&pem).context("解析企业 CA 证书")?);
     }
-    builder
-        .user_agent(format!("CorpLink/{APP_VERSION} (linux; Linux; en)"))
-        .timeout(TIMEOUT)
-        .build()
-        .context("初始化 HTTP 客户端")
+    builder.build().context("初始化 HTTP 客户端")
 }
 
 impl Api {
@@ -117,6 +118,7 @@ impl Api {
         );
         Ok(Api {
             http: http_client()?,
+            gateway_http: None,
             cookies: Mutex::new(cookies),
             cookie_file,
             server,
@@ -129,6 +131,25 @@ impl Api {
 
     pub fn server(&self) -> &Url {
         &self.server
+    }
+
+    pub(crate) fn use_company_gateway(&mut self, company: &Company) -> Result<bool> {
+        let portal = Url::parse(&company.domain).context("无效的企业门户地址")?;
+        anyhow::ensure!(portal.origin() == self.server.origin(),
+            "企业发现结果与当前门户不匹配，无法采用网关证书");
+        if !company.enable_self_signed {
+            return Ok(false);
+        }
+        anyhow::ensure!(portal.scheme() == "https", "企业网关证书要求 HTTPS 门户");
+        let pem = company.self_signed_cert.as_deref().context("企业启用了自签名证书但未下发网关证书")?;
+        let tls = crate::gateway_tls::config(pem)?;
+        self.gateway_http = Some(client_builder().use_preconfigured_tls(tls)
+            .https_only(true).redirect(reqwest::redirect::Policy::none()).build()?);
+        Ok(true)
+    }
+
+    fn gateway_client(&self) -> &reqwest::Client {
+        self.gateway_http.as_ref().unwrap_or(&self.http)
     }
 
     /// 服务端时钟下的 Unix 时间。
@@ -207,6 +228,14 @@ impl Api {
 
     /// 发送请求并解析信封。`signature` 为签名字段掩码（见 [`sign`]）。
     pub async fn call(&mut self, method: Method, url: Url, body: Option<Value>, signature: Option<u64>) -> Result<Envelope> {
+        self.send(self.http.clone(), method, url, body, signature).await
+    }
+
+    pub(crate) async fn call_gateway(&mut self, method: Method, url: Url, body: Option<Value>, signature: Option<u64>) -> Result<Envelope> {
+        self.send(self.gateway_client().clone(), method, url, body, signature).await
+    }
+
+    async fn send(&mut self, http: reqwest::Client, method: Method, url: Url, body: Option<Value>, signature: Option<u64>) -> Result<Envelope> {
         let body = body.map(|b| b.to_string());
         let cookie = self.cookie_header(&url);
         let csrf = self.cookie_value(&url, "csrf-token");
@@ -215,7 +244,7 @@ impl Api {
         } else {
             None
         };
-        let mut rb = self.http.request(method.clone(), url.clone());
+        let mut rb = http.request(method.clone(), url.clone());
         if let Some(b) = &body {
             rb = rb.header(CONTENT_TYPE, "application/json").body(b.clone());
         }
@@ -264,7 +293,7 @@ impl Api {
     /// 探测节点：返回延迟与响应中的 cookie（不写入 cookie 存储）。
     pub async fn probe(&self, endpoint: &Url) -> Result<(Duration, Vec<HeaderValue>)> {
         let url = Self::endpoint_user_url(endpoint, "/vpn/ping")?;
-        let mut rb = self.http.get(url);
+        let mut rb = self.gateway_client().get(url);
         if let Some(c) = self.cookie_header(&self.server) {
             rb = rb.header(COOKIE, HeaderValue::from_bytes(&c)?);
         }
@@ -292,26 +321,42 @@ fn decode_envelope(text: &str, what: &str) -> Result<Envelope> {
 /// 企业代号查询接口；服务端地址未配置时，这是启动后的第一个请求。
 pub const MATCH_URL: &str = "https://corplink.volcengine.cn/api/match";
 
-/// 用企业代号查询服务端地址。
-pub async fn lookup_server(company: &str) -> Result<String> {
-    #[derive(Deserialize)]
-    struct Company {
-        domain: String,
-        #[serde(default)]
-        zh_name: String,
+#[derive(Deserialize)]
+pub struct Company {
+    pub domain: String,
+    #[serde(default)]
+    enable_self_signed: bool,
+    self_signed_cert: Option<String>,
+}
+
+impl Company {
+    pub fn save_initial_portal(&self, conf: &mut Config) -> Result<()> {
+        conf.server = Some(self.domain.clone());
+        // 门户和发现服务声明的信任策略必须在同一次原子替换中落盘。
+        if self.enable_self_signed && conf.directory_gateway_tls.is_none() {
+            conf.directory_gateway_tls = Some(true);
+        }
+        conf.save()
     }
-    let resp = http_client()?
+}
+
+/// 只向已验证的官方发现服务提交企业码，节点无权声明自己的信任证书。
+pub async fn lookup_company(company: &str) -> Result<Company> {
+    let resp = client_builder().https_only(true).redirect(reqwest::redirect::Policy::none()).build()?
         .post(MATCH_URL)
         .header(CONTENT_TYPE, "application/json")
         .body(serde_json::json!({ "code": company }).to_string())
         .send()
         .await
         .context("查询企业服务端地址")?;
+    anyhow::ensure!(resp.status().is_success(), "查询企业服务端失败：HTTP {}", resp.status());
     let text = resp.text().await.context("读取企业查询响应")?;
     let envelope: Envelope = decode_envelope(&text, "企业查询")?;
-    let c: Company = envelope.data("查询企业服务端地址")?;
-    log::info!("企业 {company}（{}）的服务端为 {}", c.zh_name, c.domain);
-    Ok(c.domain)
+    envelope.data("查询企业服务端地址")
+}
+
+pub async fn lookup_server(company: &str) -> Result<String> {
+    Ok(lookup_company(company).await?.domain)
 }
 
 #[cfg(test)]

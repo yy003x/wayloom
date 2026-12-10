@@ -43,6 +43,10 @@ pub struct Config {
     pub company_name: String,
     #[serde(default)]
     pub server: Option<String>,
+    /// 已采用企业发现服务的网关证书时，每次启动重新获取，以便签发方轮换证书。
+    /// 显式 false 表示手工部署，只使用原有 TLS 与本地 CA。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory_gateway_tls: Option<bool>,
     /// TPS 授权平台别名，例如 `lark`。
     #[serde(default)]
     pub platform: Option<String>,
@@ -231,6 +235,21 @@ mod tests {
         }
         assert_ne!(ids[0], ids[1], "设备 ID 不能由设备名派生");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn interrupted_discovery_keeps_the_declared_certificate_policy() {
+        let dir = temp_dir("directory-policy");
+        let file = dir.join("config.json");
+        fs::write(&file, r#"{"company_name":"c"}"#).unwrap();
+        let company: crate::api::Company = serde_json::from_str(
+            r#"{"domain":"https://portal.example","enable_self_signed":true}"#).unwrap();
+        company.save_initial_portal(&mut Config::load(&file).unwrap()).unwrap();
+        let saved = Config::load(&file).unwrap();
+        assert_eq!(saved.server.as_deref(), Some("https://portal.example"));
+        assert_eq!(saved.directory_gateway_tls, Some(true));
+        assert!(crate::api::Api::new(&saved).unwrap().use_company_gateway(&company).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

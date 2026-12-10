@@ -4,6 +4,7 @@
 pub mod api;
 pub mod auth_web;
 pub mod config;
+mod gateway_tls;
 pub mod login;
 pub mod session;
 mod sign;

@@ -24,7 +24,8 @@ httpdate = "1"
 ipnetwork = "0.21"
 openssl = "0.10"
 rand = "0.8"
-reqwest = { version = "0.11", features = ["gzip"] }
+reqwest = { version = "0.11", features = ["gzip", "rustls-tls-manual-roots"] }
+rustls = { version = "0.21", features = ["dangerous_configuration"] }
 sha1 = "0.10"
 sha2 = "0.10"
 thiserror = "1"

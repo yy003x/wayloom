@@ -114,10 +114,16 @@ async fn run() -> Result<i32> {
         _ = wait_for_dns(&control) => {},
         _ = wait_for_shutdown_signal() => return Ok(0),
     }
-    if conf.server.as_deref().is_none_or(str::is_empty) {
-        conf.server = Some(api::lookup_server(&conf.company_name).await?);
-        conf.save()?;
-    }
+    let needs_server = conf.server.as_deref().is_none_or(str::is_empty);
+    let company = if needs_server || conf.directory_gateway_tls == Some(true) {
+        let company = api::lookup_company(&conf.company_name).await?;
+        if needs_server {
+            company.save_initial_portal(&mut conf)?;
+        }
+        Some(company)
+    } else {
+        None
+    };
     let connected = async {
         let login = Login::from_env()?;
         let password = matches!(login, Login::Password(_));
@@ -127,6 +133,9 @@ async fn run() -> Result<i32> {
             conf.state = Some(State::Init);
         }
         let mut session = Session::new(conf, auth_web.clone(), login)?;
+        if let Some(company) = company {
+            session.use_directory(&company)?;
+        }
         let vpn = session.connect().await?;
         anyhow::Ok((session, vpn, password))
     };

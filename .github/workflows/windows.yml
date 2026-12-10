@@ -1,62 +1,90 @@
-name: Windows x64
+name: Windows x64 portable
 on:
   push:
-    branches: ['windows/**']
+    branches: ['windows/portable-*']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  corplink:
+  guest:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Build Linux x64 CorpLink
-        shell: bash
+      - uses: actions/cache@v4
+        id: guest
+        with:
+          path: guest-cache
+          key: portable-debian-v1-${{ hashFiles('providers/corplink/**', 'packaging/windows/guest/**', 'scripts/package/windows-guest.sh') }}
+      - name: Build the bootable Linux x64 runtime
+        if: steps.guest.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          mkdir payload
-          tag=wayloom/corplink:1.0.1-amd64
-          docker build --platform linux/amd64 --target runtime --build-arg BUILD_JOBS=2 -t "$tag" providers/corplink
-          test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$tag")" = linux/amd64
-          docker run --rm --cap-drop ALL --cap-add NET_ADMIN --device /dev/net/tun --entrypoint /bin/sh "$tag" -ec 'test -c /dev/net/tun && test -x /usr/local/bin/corplink'
-          docker image inspect -f '{{.Id}}' "$tag" > payload/corplink-image.id
-          docker save "$tag" | gzip -1 > payload/corplink-linux-amd64.tar.gz
+          mkdir -p guest-cache "$RUNNER_TEMP/input"
+          docker build --platform linux/amd64 --target runtime --build-arg BUILD_JOBS=2 -t wayloom-guest providers/corplink
+          cid=$(docker create wayloom-guest)
+          docker export "$cid" > "$RUNNER_TEMP/input/rootfs.tar"
+          docker rm "$cid"
+          docker run --rm -v "$RUNNER_TEMP/input:/input:ro" -v "$PWD/guest-cache:/out" -v "$PWD/packaging/windows/guest:/build:ro" -v "$PWD/scripts/package:/scripts:ro" debian:bookworm-slim bash /scripts/windows-guest.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: corplink-linux-amd64
-          path: payload/
+          name: portable-guest
+          path: guest-cache/
           retention-days: 3
-  client:
+  host:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
-      - name: Build desktop and verified sing-box runtime
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-qemu mingw-w64-ucrt-x86_64-binutils
+      - name: Bundle native x64 emulator and libraries
+        shell: msys2 {0}
+        run: bash scripts/package/windows-qemu.sh "$RUNNER_TEMP/portable-host"
+      - name: Build WinForms and Rust client
         shell: pwsh
         run: ./scripts/package/windows.ps1 -OutputDirectory "$env:RUNNER_TEMP/Wayloom"
-      - name: Exercise GUI, proxy, TUN, cleanup and import
-        shell: pwsh
-        run: ./tests/windows.ps1 -Bundle "$env:RUNNER_TEMP/Wayloom"
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-client
+          name: portable-host
+          path: ${{ runner.temp }}/portable-host/
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-client
           path: ${{ runner.temp }}/Wayloom/
           retention-days: 3
   package:
-    runs-on: ubuntu-24.04
-    needs: [client, corplink]
+    runs-on: windows-2025
+    needs: [guest, host]
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: windows-client
-          path: Wayloom
+          name: portable-client
+          path: ${{ runner.temp }}/Wayloom
       - uses: actions/download-artifact@v4
         with:
-          name: corplink-linux-amd64
-          path: Wayloom
-      - run: zip -qr wayloom-windows-x64.zip Wayloom
+          name: portable-guest
+          path: ${{ runner.temp }}/Wayloom/corplink-vm
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable-host
+          path: ${{ runner.temp }}/Wayloom/corplink-vm
+      - name: Exercise desktop, TUN, guest boot and company data recovery
+        shell: pwsh
+        run: |
+          ./tests/windows.ps1 -Bundle "$env:RUNNER_TEMP/Wayloom"
+          ./tests/windows-corplink.ps1 -Bundle "$env:RUNNER_TEMP/Wayloom"
+      - name: Package verified bundle
+        shell: pwsh
+        run: |
+          Set-Location $env:RUNNER_TEMP
+          7z a -tzip -mx=5 wayloom-windows-x64-portable.zip Wayloom
+          if ($LASTEXITCODE) { throw 'ZIP 打包失败' }
       - uses: actions/upload-artifact@v4
         with:
-          name: wayloom-windows-x64
-          path: wayloom-windows-x64.zip
+          name: wayloom-windows-x64-portable
+          path: ${{ runner.temp }}/wayloom-windows-x64-portable.zip
           compression-level: 0
           retention-days: 7

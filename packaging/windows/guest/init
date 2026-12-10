@@ -1,0 +1,66 @@
+#!/bin/sh
+# 所有接口和路由变更都发生在这台专用来宾内。
+set -eu
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+exec </dev/ttyS0 >/dev/ttyS0 2>&1
+export PATH=/wayloom-bin:/usr/sbin:/usr/bin:/sbin:/bin
+/bin/busybox --install -s /wayloom-bin
+finish() {
+    status=$?
+    trap - EXIT
+    if [ "$status" -ne 0 ]; then echo "Wayloom guest: failed ($status)"; fi
+    cd /
+    sync
+    if mountpoint -q /data; then umount /data; fi
+    poweroff -f
+}
+trap finish EXIT
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+sh /load-modules
+for device in /dev/vda /dev/vdb /dev/net/tun /sys/class/net/eth0; do
+    attempts=0
+    while [ ! -e "$device" ]; do
+        attempts=$((attempts + 1))
+        if [ "$attempts" -ge 50 ]; then echo "Missing $device"; exit 1; fi
+        sleep 0.1
+    done
+done
+umask 077
+mount -t ext4 -o noatime,nodev,nosuid /dev/vda /data
+if [ ! -e /data/config.json ]; then
+    # 先在临时目录解包，最后发布 config，异常中断后可重新导入。
+    mkdir -p /data/.bootstrap
+    tar xf /dev/vdb -C /data/.bootstrap
+    for file in /data/.bootstrap/*; do
+        case "$file" in */config.json) ;; *) mv "$file" /data/ ;; esac
+    done
+    mv /data/.bootstrap/config.json /data/config.json
+    rmdir /data/.bootstrap
+    echo "Wayloom guest: initialized"
+else
+    echo "Wayloom guest: resumed"
+fi
+ip link set lo up
+ip link set eth0 up
+ip address add 10.0.2.15/24 dev eth0
+ip route add default via 10.0.2.2
+printf 'nameserver 10.0.2.3\n' > /etc/resolv.conf
+cd /data
+export FEILIAN_LOGIN_METHOD=tps CORPLINK_AUTH_LISTEN=0.0.0.0:18080
+/usr/local/bin/corplink /data/config.json &
+provider=$!
+# 串口连接仅由启动它的托盘进程持有。先通知飞连正常断开，再卸载企业数据盘。
+(
+    while IFS= read -r command; do
+        if [ "$command" = poweroff ]; then
+            kill -TERM "$provider" 2>/dev/null || true
+            exit 0
+        fi
+    done
+) </dev/ttyS0 &
+reader=$!
+result=0
+wait "$provider" || result=$?
+kill "$reader" 2>/dev/null || true
+exit "$result"

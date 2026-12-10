@@ -71,7 +71,7 @@ namespace Wayloom {
             var org=Row(); org.Controls.AddRange(new Control[]{LabelFor("企业识别码"),company});
             var controls=Row();
             controls.Controls.Add(ButtonFor("启动飞连",()=>{
-                string name=company.Text; corpState.Text="正在启动容器引擎和飞连…";
+                string name=company.Text; corpState.Text="正在启动内置飞连…";
                 Job(()=>CorpLink.Start(name),()=>{waiting=true;opened=false;corpState.Text="正在连接…";});
             }));
             controls.Controls.Add(ButtonFor("打开授权页",()=>Job(()=>{CorpLink.Authorize();return "已打开本人授权页面。";})));
@@ -88,9 +88,9 @@ namespace Wayloom {
             menu.Items.Add("退出",null,(s,e)=>Quit()); tray.ContextMenuStrip=menu; tray.DoubleClick+=(s,e)=>Reveal();
             FormClosing+=(s,e)=>{
                 if(e.CloseReason==CloseReason.UserClosing && !quitting){ e.Cancel=true; Hide(); }
-                else { timer.Stop(); tray.Visible=false; runtime.Stop(); }
+                else { timer.Stop(); tray.Visible=false; try { CorpLink.Stop(); } finally { runtime.Stop(); } }
             };
-            timer.Tick+=(s,e)=>{if(busy)return; try {runtime.CheckExit();if(waiting)CheckCorp(true);}catch(Exception x){Error(x);} };
+            timer.Tick+=(s,e)=>{if(busy)return; try {runtime.CheckExit();if(waiting || (CorpLink.Started && tabs.SelectedTab==corp))CheckCorp(true);}catch(Exception x){Error(x);} };
             Load+=(s,e)=>{ Reload(); company.Text=CorpLink.Company; timer.Start(); };
             editor.TextChanged+=(s,e)=>{
                 if(editor.Text!=saved)return;
@@ -152,7 +152,7 @@ namespace Wayloom {
         }
         void Error(Exception x){ status.Text=x.Message;MessageBox.Show(this,x.Message,"Wayloom",MessageBoxButtons.OK,MessageBoxIcon.Warning); }
         void Reveal(){ Show();WindowState=FormWindowState.Normal;Activate(); }
-        void Quit(){ if(busy || !Discard())return; try {runtime.Stop();quitting=true;Close();}catch(Exception x){Error(x);} }
+        void Quit(){ if(busy || !Discard())return; try {CorpLink.Stop();runtime.Stop();quitting=true;Close();}catch(Exception x){Error(x);} }
         void ShowText(string title,string text) {
             using(var dialog=new Form{Text=title,Size=new Size(720,450),StartPosition=FormStartPosition.CenterParent})
             { dialog.Controls.Add(new TextBox{Text=text,Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,ScrollBars=ScrollBars.Both});dialog.ShowDialog(this); }
@@ -167,6 +167,14 @@ namespace Wayloom {
                 using(var instance=new Mutex(true,@"Local\Wayloom.Tray."+System.Security.Principal.WindowsIdentity.GetCurrent().User.Value,out first)) {
                     if(!first) {MessageBox.Show("Wayloom 已在运行，请从通知区域打开。");return 0;}
                     ProxySettings.Recover();
+                    if((args.Length==2 || args.Length==3) && args[0]=="--check-corplink") {
+                        try {
+                            Console.WriteLine(CorpLink.Start(args[1]));
+                            Console.WriteLine("auth-status="+CorpLink.Status());
+                            if(args.Length==3) Console.WriteLine(Runtime.Probe(args[2],true));
+                        } finally { CorpLink.Stop(); }
+                        return 0;
+                    }
                     if(args.Length==2 && args[0]=="--check") {
                         var r=new Runtime(); try {r.Start(); Console.WriteLine(r.Check(args[1]));} finally {r.Stop();} return 0;
                     }

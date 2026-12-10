@@ -1,95 +1,163 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
-using System.Security.Principal;
 using System.Text;
 using System.Threading;
 
 namespace Wayloom {
     internal static class CorpLink {
-        static readonly string Root=Path.Combine(Runtime.Data,"corplink");
-        static readonly string Selection=Path.Combine(Root,"company.txt");
-        static string Project { get { return "wayloom-"+Hash(WindowsIdentity.GetCurrent().User.Value).Substring(0,16); } }
-        static string Hash(string text) {
-            using(var sha=SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-","").ToLowerInvariant();
+        static readonly string Root = Path.Combine(Runtime.Data, "corplink");
+        static readonly string Selection = Path.Combine(Root, "company.txt");
+        static readonly string Bundle = Path.Combine(Runtime.Base, "corplink-vm");
+        static readonly string Auth = "http://127.0.0.1:18080/";
+        static readonly object LogLock = new object();
+        static Process vm;
+        static VmJob job;
+        static string active, log;
+        static volatile bool booted;
+        internal static bool Started { get { return vm != null; } }
+        internal static string Company { get { return File.Exists(Selection) ? File.ReadAllText(Selection) : ""; } }
+
+        static string Folder(string company) {
+            using (var sha = SHA256.Create()) {
+                string hash = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(company))).Replace("-","").ToLowerInvariant();
+                return Path.Combine(Root, hash);
+            }
         }
-        internal static string Company { get { return File.Exists(Selection)?File.ReadAllText(Selection):""; } }
-        static string Folder(string company) { return Path.Combine(Root,Hash(company)); }
-        static string ContextDocker(string[] args,IDictionary<string,string> env=null,int timeout=90000) {
-            string cli=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                "Docker","Docker","resources","bin","docker.exe");
-            if(!File.Exists(cli)) throw new FileNotFoundException("飞连需要 Docker Desktop。请安装并启动 WSL 2 Linux 容器引擎。",cli);
-            var command=new List<string>{"--context","desktop-linux"}; command.AddRange(args);
-            return Runtime.Run(cli,command.ToArray(),null,env,timeout);
+        static void EnsurePort(int port) {
+            var socket = new TcpListener(IPAddress.Loopback, port);
+            socket.ExclusiveAddressUse = true;
+            try { socket.Start(); }
+            catch (SocketException e) { throw new IOException("本机端口 "+port+" 已被占用。若原 Docker 版飞连正在运行，请先停止它。", e); }
+            finally { socket.Stop(); }
         }
-        static string Compose(string company,params string[] args) {
-            var command=new List<string>{"compose","--project-name",Project,"-f",Path.Combine(Runtime.Base,"compose.yaml"),
-                "-f",Path.Combine(Runtime.Base,"compose.windows.yaml")};
-            command.AddRange(args);
-            var env=new Dictionary<string,string> { {"CORPLINK_DATA_DIR",Folder(company)},
-                {"WAYLOOM_CORPLINK_CONTAINER",Project+"-corplink"}, {"CORPLINK_PROBES",""} };
-            return ContextDocker(command.ToArray(),env);
-        }
-        static string EnsureEngine() {
-            string[] info={"info","--format","{{.OSType}}/{{.Architecture}}"};
-            try { return ContextDocker(info,null,10000); }
-            catch (InvalidOperationException) {
-                // 已安装但未启动时，由用户的「启动飞连」操作唤起 Docker Desktop。
-                string app=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Docker","Docker","Docker Desktop.exe");
-                if(!File.Exists(app)) throw;
-                var current=Process.GetCurrentProcess();
-                bool active=false;
-                foreach(var desktop in Process.GetProcessesByName("Docker Desktop")) {
-                    using(desktop) { if(desktop.SessionId==current.SessionId) active=true; }
+        static void PrepareDisk(string disk) {
+            if (File.Exists(disk)) return;
+            string tmp = disk+"."+Guid.NewGuid().ToString("N");
+            try {
+                using (var source = File.OpenRead(Path.Combine(Bundle,"empty.ext4.gz")))
+                using (var input = new GZipStream(source,CompressionMode.Decompress))
+                using (var output = new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
+                    input.CopyTo(output);
+                    output.Flush(true);
                 }
-                if(!active) Process.Start(new ProcessStartInfo(app) { UseShellExecute=true });
-                else throw;
+                File.Move(tmp,disk);
+            } finally { File.Delete(tmp); }
+        }
+        static void PrepareSeed(string dir,string company,string seed) {
+            string config = Path.Combine(dir,"config.json");
+            if (!File.Exists(config)) {
+                var data = Runtime.Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(Runtime.Base,"corplink.example.json")));
+                data["company_name"] = company;
+                Runtime.Write(config,Runtime.Json.Serialize(data));
             }
-            var wait=Stopwatch.StartNew();
-            while(true) {
-                Thread.Sleep(1500);
-                try { return ContextDocker(info,null,10000); }
-                catch(InvalidOperationException) { if(wait.Elapsed.TotalSeconds>=90)throw; }
+            var args = new List<string> {"-cf",seed,"-C",dir,"config.json"};
+            if (File.Exists(Path.Combine(dir,"control-ca.pem"))) args.Add("control-ca.pem");
+            foreach (string cookie in Directory.GetFiles(dir,"*_cookies.json"))
+                args.Add("./"+Path.GetFileName(cookie));
+            Runtime.Run(Path.Combine(Environment.SystemDirectory,"tar.exe"),args.ToArray());
+        }
+        // QEMU 的块设备选项使用双逗号表示文件名中的单个逗号。
+        static string Drive(string path) { return "if=virtio,format=raw,file="+path.Replace(",",",,"); }
+
+        static void Record(string line) {
+            if (line==null) return;
+            lock (LogLock) {
+                try { File.AppendAllText(log,DateTime.Now.ToString("s")+" "+line+Environment.NewLine,Runtime.Utf8); }
+                catch (IOException e) { Debug.WriteLine(e); }
             }
         }
+
         internal static string Start(string company) {
-            company=company.Trim();
-            if(company.Length==0 || company.Length>200) throw new ArgumentException("请输入飞连企业识别码。");
-            string engine=EnsureEngine();
-            if(engine!="linux/x86_64" && engine!="linux/amd64") throw new InvalidOperationException("需要 x64 Linux 容器引擎，当前为 "+engine);
-            string old=Company;
-            if(old!="" && old!=company && Compose(old,"ps","-q","corplink")!="")
-                throw new InvalidOperationException("请先停止当前企业的飞连，再切换企业。");
-            string id=File.ReadAllText(Path.Combine(Runtime.Base,"corplink-image.id")).Trim();
-            const string tag="wayloom/corplink:1.0.1-amd64";
-            string images=ContextDocker(new[]{"image","ls","--no-trunc","--quiet",tag});
-            if(images!=id) ContextDocker(new[]{"image","load","--input",Path.Combine(Runtime.Base,"corplink-linux-amd64.tar.gz")},null,300000);
-            if(ContextDocker(new[]{"image","inspect","--format","{{.Id}} {{.Os}}/{{.Architecture}}",tag})!=id+" linux/amd64")
-                throw new InvalidDataException("飞连镜像版本或架构不匹配。");
-            string dir=Folder(company); Directory.CreateDirectory(dir);
-            string config=Path.Combine(dir,"config.json");
-            if(!File.Exists(config)) {
-                var data=Runtime.Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(Runtime.Base,"corplink.example.json")));
-                data["company_name"]=company; Runtime.Write(config,Runtime.Json.Serialize(data));
+            company = company.Trim();
+            if (company.Length==0 || company.Length>200) throw new ArgumentException("请输入飞连企业识别码。");
+            if (vm!=null && !vm.HasExited) {
+                if (active!=company) throw new InvalidOperationException("请先停止当前企业的飞连，再切换企业。");
+                return "飞连已在运行。";
             }
-            // 启动部分完成时也能针对本用户的 Compose 项目停止或重试。
-            Runtime.Write(Selection,company);
-            Compose(company,"up","-d","--no-build","--pull","never","corplink");
-            return "飞连容器已启动，等待授权状态。";
+            Stop();
+            EnsurePort(1080); EnsurePort(18080);
+            string dir = Folder(company);
+            Directory.CreateDirectory(dir);
+            string disk = Path.Combine(dir,"portable.ext4"), seed = Path.Combine(dir,"bootstrap.tar");
+            PrepareDisk(disk);
+            PrepareSeed(dir,company,seed);
+            active = company; booted = false;
+            log = Path.Combine(dir,"vm.log");
+            try {
+                Runtime.Write(log,"");
+                job = new VmJob();
+                vm = Runtime.Spawn(Path.Combine(Bundle,"qemu-system-x86_64.exe"),new[]{
+                    "-nodefaults","-no-user-config","-display","none","-monitor","none","-serial","stdio","-no-reboot",
+                    "-machine","pc","-accel","tcg","-cpu","max","-smp","2","-m","384M","-L",Path.Combine(Bundle,"bios"),
+                    "-kernel",Path.Combine(Bundle,"vmlinuz"),"-initrd",Path.Combine(Bundle,"initramfs.gz"),
+                    "-append","console=ttyS0 panic=1 quiet rdinit=/init",
+                    "-drive",Drive(disk),"-drive",Drive(seed)+",readonly=on",
+                    "-netdev","user,id=net,ipv6=off,hostfwd=tcp:127.0.0.1:1080-:1080,hostfwd=tcp:127.0.0.1:18080-:18080",
+                    "-device","virtio-net-pci,netdev=net,romfile="});
+                job.Attach(vm);
+                vm.OutputDataReceived += (s,e)=>{
+                    if (e.Data==null) return;
+                    if (e.Data=="Wayloom guest: initialized" || e.Data=="Wayloom guest: resumed") booted=true;
+                    Record(e.Data);
+                };
+                vm.ErrorDataReceived += (s,e)=>Record(e.Data);
+                vm.BeginOutputReadLine(); vm.BeginErrorReadLine();
+                var elapsed = Stopwatch.StartNew();
+                while (elapsed.Elapsed.TotalSeconds<120) {
+                    if (vm.HasExited) { vm.WaitForExit(); throw new IOException("飞连运行环境已退出。日志 "+log); }
+                    if (booted) {
+                        try {
+                            string state = ReadState();
+                            Runtime.Write(Selection,company);
+                            return "飞连运行环境已启动，授权状态 "+state+"。";
+                        } catch (WebException) { }
+                    }
+                    Thread.Sleep(200);
+                }
+                throw new TimeoutException("飞连在两分钟内未能启动。日志 "+log);
+            } catch {
+                try { Stop(); } catch (Exception cleanup) { Record(cleanup.Message); }
+                throw;
+            }
+        }
+        static string ReadState() {
+            string state=Runtime.Get(Auth+"auth-status").Trim();
+            if (state!="pending" && state!="connecting" && state!="ready" && state!="failed")
+                throw new InvalidDataException("飞连授权服务返回了未知状态。");
+            return state;
         }
         internal static string Status() {
-            string company=Company;
-            if(company=="" || Compose(company,"ps","-q","corplink")=="") return "stopped";
-            return Runtime.Get("http://127.0.0.1:18080/auth-status").Trim();
+            if (vm==null) return "stopped";
+            if (vm.HasExited) { Stop(); throw new IOException("飞连运行环境已退出。日志 "+log); }
+            return ReadState();
         }
         internal static void Stop() {
-            if(Company!="") Compose(Company,"stop","corplink");
+            bool forced=false;
+            try {
+                if (vm!=null && !vm.HasExited) {
+                    try { vm.StandardInput.Write("poweroff\n"); vm.StandardInput.Flush(); }
+                    catch (IOException e) { Record(e.Message); }
+                    if (!vm.WaitForExit(15000)) { forced=true; vm.Kill(); }
+                }
+            } finally {
+                if (job!=null) { job.Dispose(); job=null; }
+                if (vm!=null) {
+                    try { vm.WaitForExit(); } finally { vm.Dispose(); vm=null; }
+                }
+                if (active!=null) { File.Delete(Path.Combine(Folder(active),"bootstrap.tar")); active=null; }
+            }
+            if (forced) throw new IOException("飞连未能及时关闭，已结束本次虚拟机。日志 "+log);
         }
         internal static void Authorize() {
-            if(Status()!="pending") throw new InvalidOperationException("当前没有待完成的飞连授权。");
-            Process.Start(new ProcessStartInfo("http://127.0.0.1:18080/"){ UseShellExecute=true });
+            if (Status()!="pending") throw new InvalidOperationException("当前没有待完成的飞连授权。");
+            Process.Start(new ProcessStartInfo(Auth){UseShellExecute=true});
         }
     }
 }

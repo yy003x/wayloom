@@ -51,7 +51,8 @@ foreach ($expected in 'initialized','resumed') {
 }
 $probe = Join-Path $bundle 'Wayloom.PasswordCheck.exe'
 try {
-    & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /codepage:65001 "/out:$probe" "$PSScriptRoot/windows-corplink-password.cs"
+    $checkSource = (Get-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-corplink-password.cs')).FullName
+    & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /codepage:65001 "/out:$probe" $checkSource
     if ($LASTEXITCODE) { throw '凭据验证程序编译失败' }
     & $probe $company $dir
     if ($LASTEXITCODE) { throw '账号密码启动、复用或切换失败' }

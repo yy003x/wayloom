@@ -19,17 +19,12 @@ for ((i=0; i<${#queue[@]}; i++)); do
         fi
     done < <(awk '/DLL Name:/{gsub(/\r/,"",$3);print $3}' <<<"$dump")
 done
-for name in bios.bin bios-256k.bin kvmvapic.bin linuxboot.bin linuxboot_dma.bin; do
+for name in bios.bin bios-256k.bin kvmvapic.bin linuxboot_dma.bin; do
     cp "$MINGW_PREFIX/share/qemu/$name" "$dest/bios/"
 done
 owners=$(pacman -Qqo "${queue[@]}" | sort -u)
 pacman -Q $owners > "$dest/licenses/msys2-packages.txt"
-pacman -Ql $owners | awk '{print $2}' | grep '/share/licenses/' | while read -r f; do
-    if [[ -f $f ]]; then
-        target="$dest/licenses/msys2/${f#*/share/licenses/}"
-        mkdir -p "$(dirname "$target")"
-        cp "$f" "$target"
-    fi
-done
+pacman -Ql $owners | sed -n 's|^[^ ]* /ucrt64/share/licenses/||p' | grep -vE '/$|^$' |
+    tar -C "$MINGW_PREFIX/share/licenses" -cf - -T - | tar -C "$dest/licenses/msys2" -xf -
 version=$(pacman -Q mingw-w64-ucrt-x86_64-qemu | awk '{print $2}' | cut -d- -f1)
 printf '%s\n' "https://download.qemu.org/qemu-$version.tar.xz" "https://repo.msys2.org/mingw/sources/" >> "$dest/licenses/msys2-packages.txt"

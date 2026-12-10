@@ -4,6 +4,8 @@ $bundle = (Resolve-Path $Bundle).Path
 $feature = Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Windows-Subsystem-Linux -ErrorAction SilentlyContinue
 Write-Host "WSL feature: $($feature.State); QEMU accelerator: TCG"
 Get-Service docker,com.docker.service -ErrorAction SilentlyContinue | Where-Object Status -eq Running | Stop-Service
+# 模拟干净的用户环境，防止构建机已有的 MSYS2、Docker 或 QEMU 为发行包补齐依赖。
+$env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 $company = 'Wayloom-Portable-CI'
 $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($company))).ToLowerInvariant()
 $dir = Join-Path "$env:LOCALAPPDATA/Wayloom/corplink" $hash

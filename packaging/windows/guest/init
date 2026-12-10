@@ -3,6 +3,7 @@
 set -eu
 /bin/busybox mount -t devtmpfs devtmpfs /dev
 exec </dev/ttyS0 >/dev/ttyS0 2>&1
+/bin/busybox mount -t proc proc /proc
 export PATH=/wayloom-bin:/usr/sbin:/usr/bin:/sbin:/bin
 /bin/busybox --install -s /wayloom-bin
 finish() {
@@ -15,7 +16,6 @@ finish() {
     poweroff -f
 }
 trap finish EXIT
-mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 sh /load-modules
 for device in /dev/vda /dev/vdb /dev/net/tun /sys/class/net/eth0; do
@@ -52,9 +52,16 @@ export FEILIAN_LOGIN_METHOD=tps CORPLINK_AUTH_LISTEN=0.0.0.0:18080
 provider=$!
 # 串口连接仅由启动它的托盘进程持有。先通知飞连正常断开，再卸载企业数据盘。
 (
+    cd /
     while IFS= read -r command; do
         if [ "$command" = poweroff ]; then
             kill -TERM "$provider" 2>/dev/null || true
+            # 授权交互中的客户端也要能停止，让 PID 1 有机会干净地卸载数据盘。
+            for _ in 1 2 3 4 5; do
+                sleep 1
+                kill -0 "$provider" 2>/dev/null || exit 0
+            done
+            kill -KILL "$provider" 2>/dev/null || true
             exit 0
         fi
     done
@@ -63,4 +70,5 @@ reader=$!
 result=0
 wait "$provider" || result=$?
 kill "$reader" 2>/dev/null || true
+wait "$reader" 2>/dev/null || true
 exit "$result"

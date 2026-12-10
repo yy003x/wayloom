@@ -105,6 +105,11 @@ struct CorpLinkView: View {
   @State private var cidrs = ""
   @State private var routingError = ""
 
+  private var hasDraft: Bool {
+    let enteringLogin = model.status?.configured != true && (!company.isEmpty || !username.isEmpty || !password.isEmpty || method != .tps)
+    return changingCompany || enteringLogin || !domains.isEmpty || !cidrs.isEmpty
+  }
+
   private var phase: Phase {
     guard let status = model.status else { return .unknown }
     if !status.configured { return .unconfigured }
@@ -215,6 +220,7 @@ struct CorpLinkView: View {
         try? await Task.sleep(for: .seconds(5))
       }
     }
+    .modifier(UpdateDraft(model: m, active: hasDraft))
   }
 
   private var hero: some View {

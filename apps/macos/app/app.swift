@@ -230,12 +230,12 @@ struct ConnectionRow: Identifiable, Equatable {
   @Published var loaded = false
   @Published var rawLoaded = false
   var editingConfiguration = false
+  var activeUpdateDrafts: Set<UUID> = []
 
   @Published private(set) var helperState = TUNServiceStatus.loading
   @Published private(set) var helperIssue = ""
   private var helperRead = 0
   private var statusRead = 0
-  private let helperAttemptKey = "WayloomTUNUpdateAttempt"
   var helperStatus: String { helperIssue.isEmpty ? helperState.title : helperIssue }
   @Published var subscription: SubscriptionInfo?
   @Published var profileURL = WayloomFiles.config.appendingPathComponent("profile.json")
@@ -317,33 +317,13 @@ struct ConnectionRow: Identifiable, Equatable {
       let response = try await call(["sing-box", "helper-status", "--for-build", build])
       let state = try JSONDecoder().decode(TUNServiceStatus.self, from: Data(response.utf8))
       guard read == helperRead else { return }
-      let previous = helperState
       helperState = state
       helperIssue = ""
-      if state == .ready && previous != .ready {
-        do { try PanelFile.activity.set(nil, for: helperAttemptKey) }
-        catch { self.error = "无法清理 TUN 更新记录。\(error.localizedDescription)" }
-      }
     } catch {
       guard read == helperRead else { return }
       helperState = .unavailable
       helperIssue = error.localizedDescription
     }
-  }
-
-  func updateHelperOnLaunch() async {
-    await readHelperStatus()
-    guard !busy, let build = Bundle.main.object(forInfoDictionaryKey: "WayloomTUNBuild") as? String else { return }
-    do {
-      let previous = try PanelFile.activity.read()[helperAttemptKey] as? String
-      guard helperState.shouldUpdateOnLaunch(build: build, lastAttempt: previous) else { return }
-      // 取消授权或验收失败后保留手动重试入口，重新打开窗口不会反复请求密码。
-      try PanelFile.activity.set(build, for: helperAttemptKey)
-    } catch {
-      self.error = "无法保存 TUN 更新状态。\(error.localizedDescription)"
-      return
-    }
-    _ = await act("sync-helper")
   }
 
   func refresh() async {
@@ -749,7 +729,8 @@ struct ConnectionRow: Identifiable, Equatable {
     // 窗口关闭后，菜单栏仍需反映后台代理的状态。
     refreshTask = Task {
       await model.refresh()
-      await model.updateHelperOnLaunch()
+      // 自动重启只读取后台状态，更新受保护的 TUN 服务由用户在面板发起。
+      await model.readHelperStatus()
       var ticks = 0
       while !Task.isCancelled {
         if ticks % 12 == 0 { await model.refreshSubscriptionIfDue() }

@@ -2,15 +2,17 @@
 
 ## macOS Apple Silicon
 
-[下载 wayloom-arm64.dmg](https://github.com/yy003x/wayloom/releases/download/v1.0.2/wayloom-arm64.dmg) · [使用说明](https://github.com/yy003x/wayloom/blob/v1.0.2/README.md)
+[下载 macOS 安装包](https://github.com/yy003x/wayloom/releases/download/v1.0.2/wayloom-arm64.dmg) · [使用说明](https://github.com/yy003x/wayloom/blob/release/v1.0.2/README.md)
 
-支持 macOS 15.0 及以上，Build 28，内置 sing-box 1.14.8。打开 DMG，将 Wayloom 拖入「应用程序」。升级前请保存正在编辑的配置并退出旧版。
+支持 macOS 15.0 及以上，构建 29，内置 sing-box 1.14.8。构建 28 及更早版本需要手动升级一次。保存正在编辑的内容，退出旧版，打开 DMG，将 Wayloom 拖入「应用程序」并重新打开。
+
+从构建 29 起，Wayloom 默认在后台下载新版，验证更新清单和安装包签名，再自动安装并重启。有配置或凭据正在编辑时会等待。可以在「设置 → 软件更新」调整这一行为。若需更新受保护的 TUN 后台，面板会提供单独的授权入口。
 
 安装窗口只显示 Wayloom.app 和 Applications。右击已安装的 App，选择「显示包内容」，即可在 `Contents/Resources/sing-box-source.tar.gz` 中找到内核源码、Homebrew 构建配方和补丁。
 
 飞连支持飞书授权，以及企业开放的 v1 账号密码登录。企业下发的网关证书用于校验动态节点。正式包使用项目离线自签证书 `Wayloom Public Release`，未经 Apple 公证。[Apple 首次打开说明](https://support.apple.com/zh-cn/102445)
 
-DMG 共 123,797,166 字节，SHA-256 为 `1d57d4c5a3a11a35349094d65c6cbc9034276839eb5c53a6127c3d6e0a01ad0f`。
+DMG 共 125,490,563 字节，SHA-256 为 `8c7752bd36505a4f22fd64a1ff945d20cca0f9ece3250e7fad4fa76d1b50419c`。
 
 ## Windows 11 x64
 

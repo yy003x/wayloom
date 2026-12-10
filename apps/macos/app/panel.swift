@@ -30,6 +30,22 @@ enum PanelPage: String, CaseIterable, Identifiable {
   }
 }
 
+// 本地草稿离开输入焦点后仍需保留，保存或关闭对应编辑界面后才允许后台重启。
+struct UpdateDraft: ViewModifier {
+  let model: Model
+  let active: Bool
+  @State private var id = UUID()
+
+  func body(content: Content) -> some View {
+    content
+      .onChange(of: active, initial: true) {
+        if active { model.activeUpdateDrafts.insert(id) }
+        else { model.activeUpdateDrafts.remove(id) }
+      }
+      .onDisappear { model.activeUpdateDrafts.remove(id) }
+  }
+}
+
 struct Panel: View {
   @ObservedObject var m: Model
   @ObservedObject var updates: UpdateChecker
@@ -81,6 +97,15 @@ struct Panel: View {
       .frame(minWidth: 760, minHeight: 540)
     }
     .frame(minWidth: 940, minHeight: 600)
+    .onAppear {
+      updates.editingOrBusy = { [m, corplink, healthTests] in
+        if m.busy || m.settingsChanged || m.editingConfiguration || !m.activeUpdateDrafts.isEmpty { return true }
+        if !corplink.working.isEmpty || healthTests.running || !m.speedTests.activity.isEmpty { return true }
+        if NSApp.modalWindow != nil || NSApp.windows.contains(where: { $0.attachedSheet != nil || $0.isDocumentEdited }) { return true }
+        if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isEditable { return true }
+        return false
+      }
+    }
     .onChange(of: WebsiteHealthPlan(m.service)) { healthTests.reset() }
     .onChange(of: m.profile) { healthTests.reset() }
     .onChange(of: visualDraft != nil || showRaw || showSubscription, initial: true) {
@@ -456,11 +481,6 @@ struct LocalProxyPage: View {
         Text("当前版本").font(.callout).foregroundStyle(.secondary)
         Spacer()
         Text(updates.installed ?? "未知").font(.callout.monospacedDigit())
-      }
-      if !updates.message.isEmpty {
-        Text(updates.message)
-          .font(.caption)
-          .foregroundStyle(updates.available == nil ? .secondary : Brand.mint)
       }
       UpdateControls(updates: updates)
       Link("查看发布页", destination: URL(string: "https://github.com/yy003x/wayloom/releases")!)
@@ -919,6 +939,7 @@ private struct ExitGroupRow: View {
       }
     }
     .onChange(of: tests.profile) { editingProfile = nil }
+    .modifier(UpdateDraft(model: m, active: editingProfile != nil || savingURL))
   }
 
   private func memberLabel(_ node: NodeSummary?) -> (title: String, detail: String?) {
@@ -1399,6 +1420,7 @@ struct CredentialsPage: View {
       password = ""
       message = ""
     }
+    .modifier(UpdateDraft(model: m, active: !password.isEmpty || updating))
   }
 
   private func update(value: String?) {

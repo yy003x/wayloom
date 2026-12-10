@@ -41,12 +41,17 @@ mkdir "$bundle/Resources/rule-data"
 cp config/sing-box/rules/*.txt "$bundle/Resources/rule-data/"
 cp packaging/macos/GPL-3.0.txt "$prefix/.brew/sing-box.rb" "$prefix/sbom.spdx.json" "$bundle/Resources/"
 /bin/bash "$root/scripts/package/corplink.sh" "$bundle/Resources/corplink" "$mode"
+sparkle=$(/bin/bash "$root/scripts/package/sparkle.sh")
 xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
+    -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' \
     -file-prefix-map "$root=/src/wayloom" apps/macos/app/*.swift apps/macos/health/{types,tool,ipcheck}.swift -o "$bundle/MacOS/Wayloom"
 xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
     -file-prefix-map "$root=/src/wayloom" apps/macos/health/{types,tool,probe}.swift \
     -o "$bundle/Helpers/wayloom-health"
 python3 "$root/scripts/package/bundle.py" "$bundle" "$mode"
+mkdir "$bundle/Frameworks"
+ditto "$sparkle/Sparkle.framework" "$bundle/Frameworks/Sparkle.framework"
+cp "$sparkle/LICENSE" "$bundle/Resources/Sparkle-LICENSE"
 sign_app "$app" "$stage"
 if [[ $mode == app ]]; then
     output="$LOCAL_PROXY_WORK_DIR/Wayloom.app"
@@ -67,6 +72,17 @@ ln -s /Applications "$stage/payload/Applications"
 dmg="$stage/$name"
 hdiutil create -quiet -format UDZO -volname Wayloom -srcfolder "$stage/payload" "$dmg"
 sign_dmg "$dmg"
+if [[ $mode == dmg ]]; then
+    # 同次构建生成签名清单，之后的版本沿用稳定的 latest/download/appcast.xml。
+    key=${WAYLOOM_UPDATE_KEY_FILE:-"$HOME/.local/share/wayloom-release/sparkle/ed25519.key"}
+    mkdir "$stage/feed"
+    ln "$dmg" "$stage/feed/$name"
+    "$sparkle/bin/generate_appcast" --ed-key-file "$key" --maximum-deltas 0 \
+        --download-url-prefix "https://github.com/yy003x/wayloom/releases/download/v${version#wayloom }/" "$stage/feed"
+    "$sparkle/bin/sign_update" --verify --ed-key-file "$key" "$stage/feed/appcast.xml"
+    mkdir -p "$out"
+    mv "$stage/feed/appcast.xml" "$out/appcast.xml"
+fi
 mkdir -p "$out"
 mv "$dmg" "$out/$name"
 echo "$out/$name"

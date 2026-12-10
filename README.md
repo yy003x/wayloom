@@ -163,7 +163,7 @@ Wayloom 直接从个人 JSON 读取节点密码、UUID 和订阅地址。供内�
 - **换网后没有恢复。** 等待 Wi-Fi 或有线连接取得地址及默认路由，再执行 `make sing-box tun-on` 手动重试。到「运行日志」查看网卡、路由和必测网址结果。
 - **显示「停止未完成」。** 在「本地代理」点击「重试清理」或再次执行停止命令。后台会核实自己接管的路由和系统代理。
 - **飞连在等待授权。** 从「飞连内网」打开授权页。登录成功后用公司网址验证 SOCKS5 和分流。
-- **检查应用更新。** 「设置」可手动检查。Wayloom 运行时也会每天查询 GitHub 最新正式 Release，有可用版本时由浏览器下载。
+- **macOS 应用更新。** 从 v1.0.2 构建 29 起，Wayloom 默认在运行时检查新版，在后台下载并验证签名。更新就绪后，应用会等当前编辑和操作结束，再自动安装并重启。「设置 → 软件更新」可以手动检查，也可以关闭「自动下载更新并重启」。使用构建 28 或更早版本时，先从 Release 手动安装一次。需要升级 TUN 后台时，在面板中点击「更新 TUN 服务…」按系统提示授权。
 
 ## 从源码构建
 
@@ -183,5 +183,7 @@ make build app
 Rust、Swift 和测试的宿主机缓存放在按用户和工作区区分的临时目录。`make test tun` 使用隔离的 launchd 服务。`make test live URL=…` 会短暂停止本机飞连容器，检查真实守护恢复。
 
 公开包由 `make build dmg` 生成到 `dist/wayloom-arm64.dmg`。发布者需在 `PATH` 中提供 `rcodesign`，并通过 `WAYLOOM_SIGNING_P12` 和 `WAYLOOM_SIGNING_PASSWORD_FILE` 指定仓库外的 PKCS#12 证书及口令文件。脚本校验证书指纹、各可执行文件的架构和最低系统版本、App 和 DMG 签名以及磁盘映像。可用 `SING_BOX_SOURCE_DIR` 指定与固定内核对应的源码材料。
+
+每个 macOS 更新都要递增 `packaging/macos/info.plist` 的 `CFBundleVersion`。打包时使用与 App 内置公钥配对的 Ed25519 私钥签署更新包和 `dist/appcast.xml`。私钥默认位于 `~/.local/share/wayloom-release/sparkle/ed25519.key`，可通过 `WAYLOOM_UPDATE_KEY_FILE` 指定。将同一次构建的 DMG 和 appcast.xml 一起上传到对应的 GitHub Release，再将该版本设为 Latest。需要在 macOS 图形会话中验证自动升级时，执行 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash scripts/dev-env.sh python3 tests/update_install.py`。
 
 `apps/macos/app` 提供菜单栏和控制面板，`apps/macos/health` 执行网络探测，`apps/cli` 与 `backend` 负责配置、分流和后台服务，`providers/corplink` 包含飞连运行时。在 Finder 里右击 Wayloom.app，选择「显示包内容」，即可在 Contents/Resources 中找到 sing-box 对应源码、Homebrew 配方、补丁、GPL 文本和 SBOM。[第三方组件声明](providers/corplink/NOTICE.md) · [sing-box 许可证](packaging/macos/GPL-3.0.txt)

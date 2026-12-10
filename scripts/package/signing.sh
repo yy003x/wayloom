@@ -61,6 +61,8 @@ sign_app() {
         fi
     done
     if [[ $signing_mode == dmg ]]; then
+        # Sparkle 内含独立安装器和 XPC 服务，按嵌套顺序用同一发行身份签名。
+        rcodesign -C /dev/null sign "${release_identity[@]}" --timestamp-url none "$bundle/Frameworks/Sparkle.framework"
         rcodesign -C /dev/null sign "${release_identity[@]}" --timestamp-url none --shallow \
             --exclude 'Contents/Helpers/*' "$app"
         /usr/bin/codesign --verify --strict --deep "-R=certificate leaf = H\"$signing_pin\"" "$app"

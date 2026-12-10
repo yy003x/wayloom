@@ -1,0 +1,38 @@
+[package]
+name = "feilian-tunnel"
+description = "容器内数据面：内核 TUN、boringtun、Central NAT、策略路由与握手监控"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+corplink = ["boringtun/corplink"]
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+libc.workspace = true
+log.workspace = true
+socket2.workspace = true
+tokio.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+feilian-centralnat = { path = "../centralnat" }
+feilian-socks5 = { path = "../socks5" }
+futures = "0.3"
+# 只用协议核心（noise::Tunn），不启用自带 TUN/UDP 循环的 device 特性。上游正在重构，
+# 固定 0.7.1 并通过 vendor 补入飞连握手标识；升级需要重新跑集成测试。
+boringtun = { version = "=0.7.1", default-features = false }
+hickory-resolver = { version = "0.26", default-features = false, features = ["tokio"] }
+ipnetwork = "0.21"
+rand = "0.8"
+rtnetlink = "0.23"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+base64 = "0.22"
+env_logger = "0.11"
+sha2 = "0.10"
+blake2 = "0.10"
+hmac = "0.12"
+ring = "0.17"

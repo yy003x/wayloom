@@ -1,0 +1,35 @@
+name: local-proxy
+services:
+  corplink:
+    image: local-proxy/corplink:local
+    pull_policy: never
+    container_name: local-proxy-corplink
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 1
+    pids_limit: 64
+    ulimits:
+      nofile: 65536
+    ports:
+      - "127.0.0.1:1080:1080"
+      - "127.0.0.1:18080:18080"
+    volumes:
+      - type: bind
+        source: ${CORPLINK_DATA_DIR:?}
+        target: /data
+    environment:
+      CORPLINK_AUTH_LISTEN: "0.0.0.0:18080"
+      FEILIAN_LOGIN_METHOD: tps
+      FEILIAN_PROBE_URLS: ${CORPLINK_PROBES:-}
+    logging:
+      driver: json-file
+      options:
+        max-size: 2m
+        max-file: "3"

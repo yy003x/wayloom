@@ -335,6 +335,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "wayloom-backend",
+ "windows-sys",
 ]
 
 [[package]]

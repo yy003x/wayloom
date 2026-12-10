@@ -1,0 +1,4 @@
+services:
+  corplink:
+    image: wayloom/corplink:1.0.1-amd64
+    container_name: ${WAYLOOM_CORPLINK_CONTAINER:?}

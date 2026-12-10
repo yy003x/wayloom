@@ -569,11 +569,13 @@ impl Profile {
 }
 
 impl Snapshot {
+    #[cfg(not(windows))]
     pub fn render(&self) -> Result<Value> {
         let ipv6 = self.profile.tun && crate::platform::ipv6::available()?;
         self.render_with_tun_ipv6(ipv6)
     }
 
+    #[cfg(not(windows))]
     pub fn render_in(&self, cache_root: &std::path::Path) -> Result<Value> {
         let ipv6 = self.profile.tun && crate::platform::ipv6::available()?;
         self.render_config(ipv6, Some(cache_root))
@@ -583,7 +585,7 @@ impl Snapshot {
         self.render_config(ipv6, None)
     }
 
-    fn render_config(&self, ipv6: bool, cache_root: Option<&std::path::Path>) -> Result<Value> {
+    pub(crate) fn render_config(&self, ipv6: bool, cache_root: Option<&std::path::Path>) -> Result<Value> {
         let p = &self.profile;
         p.validate()?;
         let combined;
@@ -634,6 +636,7 @@ impl Snapshot {
         let mut out = vec![json!({"type":"direct","tag":"direct","domain_resolver":"uplink"})];
         for n in &p.nodes {
             let mut node = n.outbound(self.passwords.get(&n.tag))?;
+            #[cfg(not(windows))]
             if n.server.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
                 || n.server == "localhost"
             {
@@ -771,7 +774,11 @@ impl Snapshot {
         if p.tun && p.nodes.iter().any(Node::is_corplink) {
             // 虚拟机和网关的外层连接必须先于用户配置的公司网段分流。
             for condition in [
-                json!({"process_name":["limactl"]}),
+                if cfg!(windows) {
+                    json!({"process_name":["com.docker.backend.exe"]})
+                } else {
+                    json!({"process_name":["limactl"]})
+                },
                 json!({"domain_suffix":["feilian.cn"]}),
             ] {
                 let mut bypass = condition;

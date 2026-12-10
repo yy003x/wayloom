@@ -1,13 +1,8 @@
-mod config;
 mod credentials;
-pub mod imports;
 mod platform;
-mod protocol;
-mod rule_data;
 mod speedtest;
 mod storage;
 use anyhow::{Context, Result, bail, ensure};
-pub use config::{Profile, Snapshot};
 pub use platform::{dns, manager, service};
 use platform::{
     macos as os,
@@ -27,11 +22,6 @@ use std::{
     time::{Duration, Instant},
 };
 use storage::Record;
-
-fn profile_revision(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(text.as_bytes()))
-}
 
 fn private_temp(path: &Path, data: &[u8]) -> Result<tempfile::NamedTempFile> {
     let mut f = tempfile::NamedTempFile::new_in(path.parent().context("缺少父目录")?)?;

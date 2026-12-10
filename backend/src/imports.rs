@@ -1,9 +1,11 @@
 mod clash;
 use crate::{
-    ApplyMode, Change, Controller, Profile,
+    Controller, Profile,
     config::{EXAMPLE, RoutingMode, Rule},
 };
 use anyhow::{Context, Result, ensure};
+#[cfg(not(windows))]
+use crate::{ApplyMode, Change};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -363,6 +365,7 @@ impl Controller {
         })
     }
 
+    #[cfg(not(windows))]
     pub fn preview_import(&self, req: &ImportRequest) -> Result<Value> {
         let mut c = self.import_candidate(req)?;
         if c.issues.is_empty()
@@ -400,11 +403,12 @@ impl Controller {
             "names":c.profile.nodes.iter().take(12).map(|n|outlet_label(&c.profile,&n.tag)).collect::<Vec<_>>(),"issues":c.issues,"missing":c.missing}),
         )
     }
+    #[cfg(not(windows))]
     pub fn apply_import(&self, req: ImportRequest) -> Result<String> {
         Change::Import(req).submit()
     }
-    pub(super) fn apply_import_locked(&self, req: ImportRequest) -> Result<String> {
-        let c = self.import_candidate(&req)?;
+    pub(crate) fn imported_profile(&self, req: &ImportRequest) -> Result<Profile> {
+        let c = self.import_candidate(req)?;
         ensure!(c.issues.is_empty(), "无法应用：{}", c.issues.join("、"));
         if !req.credentials.is_empty() {
             ensure!(req.base.is_some(), "补录凭据前请先预览端点");
@@ -413,8 +417,13 @@ impl Controller {
                 "凭据端点已变化，请重新预览"
             );
         }
+        Ok(c.profile)
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn apply_import_locked(&self, req: ImportRequest) -> Result<String> {
         self.apply_profile(
-            c.profile,
+            self.imported_profile(&req)?,
             if req.refresh {
                 ApplyMode::Refresh
             } else {
@@ -437,7 +446,7 @@ pub(super) fn empty_profile() -> Result<Profile> {
     Ok(serde_json::from_str(EXAMPLE)?)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
     use crate::private_write;

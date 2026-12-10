@@ -1,7 +1,7 @@
 use crate::{Controller, Profile, Snapshot, config::Node, private_write};
 use anyhow::{Context, Result, ensure};
 use hmac::{Hmac, Mac};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use std::{collections::BTreeMap, fs};
 
 impl Snapshot {
@@ -33,19 +33,6 @@ impl Snapshot {
     }
 }
 impl Node {
-    pub(super) fn endpoint_key(&self) -> Result<String> {
-        // 标签、端点、账号和 TLS 身份共同决定可使用的本机凭据。
-        let identity = serde_json::to_vec(&(
-            &self.tag,
-            self.protocol,
-            self.server.to_ascii_lowercase(),
-            self.port,
-            &self.username,
-            self.options.clone().unwrap_or_default(),
-        ))?;
-        Ok(format!("{:x}", Sha256::digest(identity)))
-    }
-
     fn password_revision(&self, secret: &str, value: &str) -> Result<String> {
         // 生效记录只保存校验值，用于识别尚未应用的密码修改。
         let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())?;

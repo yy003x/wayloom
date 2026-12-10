@@ -1,0 +1,43 @@
+param([Parameter(Mandatory)][string]$Bundle)
+$ErrorActionPreference = 'Stop'
+$bundle = (Resolve-Path $Bundle).Path
+$state = Join-Path $env:LOCALAPPDATA 'Wayloom'
+if (Test-Path $state) { throw '此测试需要无 Wayloom 配置的独立 Windows 测试账户。' }
+$null = New-Item -ItemType Directory -Path $state
+$profilePath = "$state/profile.json"
+$base = Get-Content "$bundle/profile.example.json" -Raw | ConvertFrom-Json
+$proxyKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+function Proxy-State {
+    $p = Get-ItemProperty $proxyKey
+    @([int]$p.ProxyEnable,[string]$p.ProxyServer,[string]$p.ProxyOverride) -join '|'
+}
+$before = Proxy-State
+foreach ($mode in @('mixed','system','tun')) {
+    $base.system_proxy = $mode -eq 'system'
+    $base.tun = $mode -eq 'tun'
+    $base | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 $profilePath
+    $out = "$state/$mode.out"
+    $err = "$state/$mode.err"
+    $p = Start-Process "$bundle/Wayloom.exe" -ArgumentList '--check','https://example.com/' -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    if (!$p.WaitForExit(90000)) { $p.Kill(); throw "$mode 超时" }
+    if ($p.ExitCode -ne 0) {
+        if (Test-Path "$state/sing-box.log") { Get-Content "$state/sing-box.log" -Tail 20 }
+        throw "$mode 失败：$(Get-Content $err -Raw)"
+    }
+    if ((Get-Content $out -Raw) -notmatch 'HTTP [23][0-9]{2}') { throw "$mode 缺少成功 HTTP 响应" }
+    if ((Proxy-State) -ne $before) { throw "$mode 未恢复原系统代理" }
+    if (Get-NetAdapter -Name 'Wayloom' -ErrorAction SilentlyContinue | Where-Object Status -eq Up) { throw '退出后 TUN 网卡仍活动' }
+    Write-Host "$mode OK, $(Get-Content $out)"
+}
+$base.tun = $false
+$base | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 $profilePath
+$request = @{data="proxies:`n  - {name: demo, type: socks5, server: 127.0.0.1, port: 1080}";template='basic'} | ConvertTo-Json -Compress
+$request | & "$bundle/wayloom-cli.exe" import $profilePath "$state/candidate.json"
+if ($LASTEXITCODE -or (Get-Content "$state/candidate.json" -Raw | ConvertFrom-Json).nodes[0].tag -ne 'demo') { throw 'Clash 导入失败' }
+$p = Start-Process "$bundle/Wayloom.exe" -PassThru
+try {
+    $limit = [DateTime]::UtcNow.AddSeconds(15)
+    while (!$p.HasExited -and !$p.MainWindowHandle -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 250; $p.Refresh() }
+    if (!$p.MainWindowHandle) { throw '托盘面板未创建窗口' }
+    Write-Host "GUI OK: $($p.MainWindowTitle)"
+} finally { if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() } }

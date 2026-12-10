@@ -5,6 +5,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Threading;
 
 namespace Wayloom {
     internal static class CorpLink {
@@ -31,10 +32,32 @@ namespace Wayloom {
                 {"WAYLOOM_CORPLINK_CONTAINER",Project+"-corplink"}, {"CORPLINK_PROBES",""} };
             return ContextDocker(command.ToArray(),env);
         }
+        static string EnsureEngine() {
+            string[] info={"info","--format","{{.OSType}}/{{.Architecture}}"};
+            try { return ContextDocker(info,null,10000); }
+            catch (InvalidOperationException) {
+                // 已安装但未启动时，由用户的「启动飞连」操作唤起 Docker Desktop。
+                string app=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Docker","Docker","Docker Desktop.exe");
+                if(!File.Exists(app)) throw;
+                var current=Process.GetCurrentProcess();
+                bool active=false;
+                foreach(var desktop in Process.GetProcessesByName("Docker Desktop")) {
+                    using(desktop) { if(desktop.SessionId==current.SessionId) active=true; }
+                }
+                if(!active) Process.Start(new ProcessStartInfo(app) { UseShellExecute=true });
+                else throw;
+            }
+            var wait=Stopwatch.StartNew();
+            while(true) {
+                Thread.Sleep(1500);
+                try { return ContextDocker(info,null,10000); }
+                catch(InvalidOperationException) { if(wait.Elapsed.TotalSeconds>=90)throw; }
+            }
+        }
         internal static string Start(string company) {
             company=company.Trim();
             if(company.Length==0 || company.Length>200) throw new ArgumentException("请输入飞连企业识别码。");
-            string engine=ContextDocker(new[]{"info","--format","{{.OSType}}/{{.Architecture}}"});
+            string engine=EnsureEngine();
             if(engine!="linux/x86_64" && engine!="linux/amd64") throw new InvalidOperationException("需要 x64 Linux 容器引擎，当前为 "+engine);
             string old=Company;
             if(old!="" && old!=company && Compose(old,"ps","-q","corplink")!="")

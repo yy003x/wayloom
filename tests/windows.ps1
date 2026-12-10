@@ -37,7 +37,11 @@ if ($LASTEXITCODE -or (Get-Content "$state/candidate.json" -Raw | ConvertFrom-Js
 $p = Start-Process "$bundle/Wayloom.exe" -PassThru
 try {
     $limit = [DateTime]::UtcNow.AddSeconds(15)
-    while (!$p.HasExited -and !$p.MainWindowHandle -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 250; $p.Refresh() }
-    if (!$p.MainWindowHandle) { throw '托盘面板未创建窗口' }
+    # WinForms 初始化中也会创建无标题窗口，等待实际控制面板完成显示。
+    while (!$p.HasExited -and $p.MainWindowTitle -ne 'Wayloom · 织路' -and [DateTime]::UtcNow -lt $limit) {
+        Start-Sleep -Milliseconds 250
+        $p.Refresh()
+    }
+    if ($p.MainWindowTitle -ne 'Wayloom · 织路') { throw "未找到 Wayloom 控制面板：$($p.MainWindowTitle)" }
     Write-Host "GUI OK: $($p.MainWindowTitle)"
 } finally { if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() } }

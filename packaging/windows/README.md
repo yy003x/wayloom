@@ -11,7 +11,7 @@
 
 ## 飞连内网
 
-飞连使用包内的 Linux x64 镜像。在 Windows 安装 Docker Desktop，启动 WSL 2 Linux 容器引擎。首次启用 WSL 可能需要系统管理员权限及重启。普通本地代理可独立启动。[Docker Desktop WSL 2 安装说明](https://docs.docker.com/desktop/features/wsl/)
+飞连使用包内的 Linux x64 镜像。在 Windows 安装 Docker Desktop，完成首次配置并选择 WSL 2 Linux 容器引擎。此后点击「启动飞连」会按需打开 Docker Desktop。首次启用 WSL 可能需要系统管理员权限及重启。普通本地代理可独立启动。[Docker Desktop WSL 2 安装说明](https://docs.docker.com/desktop/features/wsl/)
 
 1. 在「飞连内网」填企业识别码并点击「启动飞连」。Wayloom 在本机 `desktop-linux` 引擎载入随包镜像，为当前 Windows 用户启动独立 Compose 项目。SOCKS5 和授权页只发布到回环地址。
 2. 出现「等待本人授权」时，在自动打开的浏览器中完成企业授权。也可点击「打开授权页」。隧道就绪后，用「测试内网」访问一个真实企业网址，查看 HTTP 响应。

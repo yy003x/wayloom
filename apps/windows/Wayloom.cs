@@ -71,7 +71,8 @@ namespace Wayloom {
             var org=Row(); org.Controls.AddRange(new Control[]{LabelFor("企业识别码"),company});
             var controls=Row();
             controls.Controls.Add(ButtonFor("启动飞连",()=>{
-                string name=company.Text; Job(()=>CorpLink.Start(name),()=>{waiting=true;opened=false;corpState.Text="正在连接…";});
+                string name=company.Text; corpState.Text="正在启动容器引擎和飞连…";
+                Job(()=>CorpLink.Start(name),()=>{waiting=true;opened=false;corpState.Text="正在连接…";});
             }));
             controls.Controls.Add(ButtonFor("打开授权页",()=>Job(()=>{CorpLink.Authorize();return "已打开本人授权页面。";})));
             controls.Controls.Add(ButtonFor("查询状态",()=>CheckCorp(false)));

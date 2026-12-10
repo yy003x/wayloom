@@ -4,11 +4,14 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.IO.Pipes;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Wayloom {
     internal static class CorpLink {
@@ -19,6 +22,10 @@ namespace Wayloom {
         static readonly object LogLock = new object();
         static Process vm;
         static VmJob job;
+        static NamedPipeClientStream serial;
+        static Task reader;
+        [DllImport("kernel32.dll", SetLastError=true)]
+        static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe,out uint pid);
         static string active, log;
         static volatile bool booted;
         internal static bool Started { get { return vm != null; } }
@@ -93,22 +100,36 @@ namespace Wayloom {
             try {
                 Runtime.Write(log,"");
                 job = new VmJob();
+                string pipe = "Wayloom-serial-"+Guid.NewGuid().ToString("N");
                 vm = Runtime.Spawn(Path.Combine(Bundle,"qemu-system-x86_64.exe"),new[]{
-                    "-nodefaults","-no-user-config","-display","none","-monitor","none","-serial","stdio","-no-reboot",
+                    "-nodefaults","-no-user-config","-display","none","-monitor","none","-serial","pipe:"+pipe,"-no-reboot",
                     "-machine","pc","-accel","tcg","-cpu","max","-smp","2","-m","384M","-L",Path.Combine(Bundle,"bios"),
                     "-kernel",Path.Combine(Bundle,"vmlinuz"),"-initrd",Path.Combine(Bundle,"initramfs.gz"),
-                    "-append","console=ttyS0 panic=1 quiet rdinit=/init",
+                    "-append","console=ttyS0,115200 earlyprintk=serial,ttyS0,115200 loglevel=5 panic=1 rdinit=/init",
                     "-drive",Drive(disk),"-drive",Drive(seed)+",readonly=on",
                     "-netdev","user,id=net,ipv6=off,hostfwd=tcp:127.0.0.1:1080-:1080,hostfwd=tcp:127.0.0.1:18080-:18080",
                     "-device","virtio-net-pci,netdev=net,romfile="});
                 job.Attach(vm);
-                vm.OutputDataReceived += (s,e)=>{
-                    if (e.Data==null) return;
-                    if (e.Data=="Wayloom guest: initialized" || e.Data=="Wayloom guest: resumed") booted=true;
-                    Record(e.Data);
-                };
+                vm.OutputDataReceived += (s,e)=>Record(e.Data);
                 vm.ErrorDataReceived += (s,e)=>Record(e.Data);
                 vm.BeginOutputReadLine(); vm.BeginErrorReadLine();
+                serial=new NamedPipeClientStream(".",pipe,PipeDirection.InOut);
+                serial.Connect(12000);
+                uint server;
+                if (!GetNamedPipeServerProcessId(serial.SafePipeHandle,out server) || server!=(uint)vm.Id)
+                    throw new IOException("无法确认飞连虚拟机的串口连接。");
+                var channel=serial;
+                reader=Task.Run(()=>{
+                    try {
+                        using(var lines=new StreamReader(channel,Runtime.Utf8,false,4096,true)) {
+                            string line;
+                            while((line=lines.ReadLine())!=null) {
+                                if(line.EndsWith("Wayloom guest: initialized") || line.EndsWith("Wayloom guest: resumed")) booted=true;
+                                Record(line);
+                            }
+                        }
+                    } catch(IOException e) { Record(e.Message); }
+                });
                 var elapsed = Stopwatch.StartNew();
                 while (elapsed.Elapsed.TotalSeconds<120) {
                     if (vm.HasExited) { vm.WaitForExit(); throw new IOException("飞连运行环境已退出。日志 "+log); }
@@ -142,15 +163,21 @@ namespace Wayloom {
             bool forced=false;
             try {
                 if (vm!=null && !vm.HasExited) {
-                    try { vm.StandardInput.Write("poweroff\n"); vm.StandardInput.Flush(); }
-                    catch (IOException e) { Record(e.Message); }
-                    if (!vm.WaitForExit(15000)) { forced=true; vm.Kill(); }
+                    if (serial!=null && serial.IsConnected) {
+                        try {
+                            byte[] command=Encoding.ASCII.GetBytes("poweroff\n");
+                            serial.Write(command,0,command.Length); serial.Flush();
+                        } catch (IOException e) { Record(e.Message); }
+                    }
+                    if (!vm.WaitForExit(booted?15000:1500)) { forced=true; vm.Kill(); }
                 }
             } finally {
                 if (job!=null) { job.Dispose(); job=null; }
                 if (vm!=null) {
                     try { vm.WaitForExit(); } finally { vm.Dispose(); vm=null; }
                 }
+                if (reader!=null) { reader.Wait(3000); reader=null; }
+                if (serial!=null) { serial.Dispose(); serial=null; }
                 if (active!=null) { File.Delete(Path.Combine(Folder(active),"bootstrap.tar")); active=null; }
             }
             if (forced) throw new IOException("飞连未能及时关闭，已结束本次虚拟机。日志 "+log);

@@ -1,11 +1,8 @@
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use std::{
-    fs,
-    path::Path,
-};
 #[cfg(not(windows))]
 use std::path::PathBuf;
+use std::{fs, path::Path};
 
 pub(crate) fn definition(tag: &str, cache_root: Option<&Path>) -> Result<Value> {
     let contents: &[u8] = match tag {

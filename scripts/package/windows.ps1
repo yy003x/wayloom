@@ -37,7 +37,7 @@ try {
     Copy-Item compose.yaml,packaging/windows/compose.windows.yaml,config/corplink.example.json,config/sing-box/profile.example.json,config/sing-box/profile.routing.example.json $out
     Copy-Item packaging/windows/README.md "$out/README.md"
     $source = New-Item -ItemType Directory -Path "$out/source"
-    Fetch-Checked 'https://codeload.github.com/SagerNet/sing-box/tar.gz/refs/tags/v1.14.8' "$source/sing-box-1.14.8.tar.gz" '253d963ad2a3faca734a0fdb83eaa4fcb56b90462b1ffa0a5785b173a1976da'
+    Fetch-Checked 'https://codeload.github.com/SagerNet/sing-box/tar.gz/refs/tags/v1.14.8' "$source/sing-box-1.14.8.tar.gz" '253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2'
     git archive --format=tar.gz --prefix=wayloom/ -o "$source/wayloom.tar.gz" HEAD
     if ($LASTEXITCODE) { throw '源码归档失败' }
     git rev-parse HEAD | Set-Content -Encoding ascii "$source/revision.txt"

@@ -1,11 +1,11 @@
 mod clash;
+#[cfg(not(windows))]
+use crate::{ApplyMode, Change};
 use crate::{
     Controller, Profile,
     config::{EXAMPLE, RoutingMode, Rule},
 };
 use anyhow::{Context, Result, ensure};
-#[cfg(not(windows))]
-use crate::{ApplyMode, Change};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

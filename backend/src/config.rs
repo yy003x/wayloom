@@ -585,7 +585,11 @@ impl Snapshot {
         self.render_config(ipv6, None)
     }
 
-    pub(crate) fn render_config(&self, ipv6: bool, cache_root: Option<&std::path::Path>) -> Result<Value> {
+    pub(crate) fn render_config(
+        &self,
+        ipv6: bool,
+        cache_root: Option<&std::path::Path>,
+    ) -> Result<Value> {
         let p = &self.profile;
         p.validate()?;
         let combined;

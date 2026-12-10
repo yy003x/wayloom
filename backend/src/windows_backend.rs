@@ -1,5 +1,9 @@
 use anyhow::{Context, Result, ensure};
-use std::{fs, io::Write, path::{Path, PathBuf}};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 pub struct Controller {
     pub profile_path: PathBuf,
@@ -16,7 +20,9 @@ pub fn private_write(path: &Path, data: &[u8]) -> Result<()> {
 
 impl Controller {
     fn profile_text(&self) -> Result<String> {
-        Ok(fs::read_to_string(&self.profile_path)?.trim_start_matches('\u{feff}').to_owned())
+        Ok(fs::read_to_string(&self.profile_path)?
+            .trim_start_matches('\u{feff}')
+            .to_owned())
     }
     pub fn profile(&self) -> Result<Profile> {
         Ok(serde_json::from_str(&self.profile_text()?)?)
@@ -26,16 +32,30 @@ impl Controller {
         private_write(target, &serde_json::to_vec_pretty(&candidate)?)
     }
 
-    pub fn render_to(&self, target: &Path, secret: String, ipv6: bool, loopback: &str) -> Result<()> {
+    pub fn render_to(
+        &self,
+        target: &Path,
+        secret: String,
+        ipv6: bool,
+        loopback: &str,
+    ) -> Result<()> {
         let mut profile = self.profile()?;
         // 用户代理设置由桌面进程单独保存和释放。内核只负责转发。
         profile.system_proxy = false;
-        let snapshot = Snapshot { profile, secret, passwords: Default::default(), password_revisions: Default::default() };
+        let snapshot = Snapshot {
+            profile,
+            secret,
+            passwords: Default::default(),
+            password_revisions: Default::default(),
+        };
         let root = target.parent().context("缺少运行目录")?;
         let mut cfg = snapshot.render_config(ipv6, Some(root))?;
         for outbound in cfg["outbounds"].as_array_mut().context("缺少出口")? {
             if let Some(host) = outbound["server"].as_str()
-                && (host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()))
+                && (host == "localhost"
+                    || host
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback()))
             {
                 ensure!(!loopback.is_empty(), "未找到 Windows 回环网卡");
                 outbound["bind_interface"] = loopback.into();

@@ -6,6 +6,21 @@ Write-Host "WSL feature: $($feature.State); QEMU accelerator: TCG"
 Get-Service docker,com.docker.service -ErrorAction SilentlyContinue | Where-Object Status -eq Running | Stop-Service
 # 模拟干净的用户环境，防止构建机已有的 MSYS2、Docker 或 QEMU 为发行包补齐依赖。
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+$qemu = Start-Process "$bundle/corplink-vm/qemu-system-x86_64.exe" -ArgumentList '--version' -PassThru -RedirectStandardOutput "$env:TEMP/wayloom-qemu.out" -RedirectStandardError "$env:TEMP/wayloom-qemu.err"
+if (!$qemu.WaitForExit(15000)) {
+    # Windows 加载器可能以对话框报告组件错误，CI 没有交互桌面可供点击。
+    Add-Type -AssemblyName UIAutomationClient
+    $root = [Windows.Automation.AutomationElement]::RootElement
+    $filter = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$qemu.Id)
+    foreach ($dialog in $root.FindAll([Windows.Automation.TreeScope]::Children,$filter)) {
+        Write-Host $dialog.Current.Name
+        foreach ($child in $dialog.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)) { Write-Host $child.Current.Name }
+    }
+    $qemu.Kill()
+    throw '随包 QEMU 无法启动'
+}
+Get-Content "$env:TEMP/wayloom-qemu.out","$env:TEMP/wayloom-qemu.err"
+if ($qemu.ExitCode -ne 0) { throw ('QEMU 加载失败 0x{0:X8}' -f $qemu.ExitCode) }
 $company = 'Wayloom-Portable-CI'
 $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($company))).ToLowerInvariant()
 $dir = Join-Path "$env:LOCALAPPDATA/Wayloom/corplink" $hash

@@ -113,8 +113,15 @@ namespace Wayloom {
                 vm.OutputDataReceived += (s,e)=>Record(e.Data);
                 vm.ErrorDataReceived += (s,e)=>Record(e.Data);
                 vm.BeginOutputReadLine(); vm.BeginErrorReadLine();
-                serial=new NamedPipeClientStream(".",pipe,PipeDirection.InOut);
-                serial.Connect(12000);
+                serial=new NamedPipeClientStream(".",pipe,PipeDirection.InOut,PipeOptions.Asynchronous);
+                var opening=Stopwatch.StartNew();
+                while (!serial.IsConnected) {
+                    if (vm.HasExited) { vm.WaitForExit(); throw new IOException(String.Format("飞连运行环境启动失败（0x{0:X8}）。日志 {1}",vm.ExitCode,log)); }
+                    try { serial.Connect(250); }
+                    catch (TimeoutException) {
+                        if (opening.Elapsed.TotalSeconds>=15) throw new TimeoutException("飞连运行环境未能打开控制串口。日志 "+log);
+                    }
+                }
                 uint server;
                 if (!GetNamedPipeServerProcessId(serial.SafePipeHandle,out server) || server!=(uint)vm.Id)
                     throw new IOException("无法确认飞连虚拟机的串口连接。");

@@ -1,0 +1,99 @@
+#!/bin/sh
+# 所有接口和路由变更都发生在这台专用来宾内。
+set -eu
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+exec </dev/ttyS0 >/dev/ttyS0 2>&1
+/bin/busybox mount -t proc proc /proc
+export PATH=/wayloom-bin:/usr/sbin:/usr/bin:/sbin:/bin
+/bin/busybox --install -s /wayloom-bin
+finish() {
+    status=$?
+    trap - EXIT
+    if [ "$status" -ne 0 ]; then echo "Wayloom guest: failed ($status)"; fi
+    cd /
+    sync
+    if mountpoint -q /data; then umount /data; fi
+    poweroff -f
+}
+trap finish EXIT
+mount -t sysfs sysfs /sys
+sh /load-modules
+for device in /dev/vda /dev/vdb /dev/net/tun /sys/class/net/eth0; do
+    attempts=0
+    while [ ! -e "$device" ]; do
+        attempts=$((attempts + 1))
+        if [ "$attempts" -ge 50 ]; then echo "Missing $device"; exit 1; fi
+        sleep 0.1
+    done
+done
+umask 077
+mount -t ext4 -o noatime,nodev,nosuid /dev/vda /data
+mkdir -p /run/seed /run/secrets
+tar xf /dev/vdb -C /run/seed
+login_id=$(cat /run/seed/login-id)
+previous=tps
+if [ -f /data/.login-id ]; then previous=$(cat /data/.login-id); fi
+if [ ! -e /data/config.json ]; then
+    if [ -f /run/seed/control-ca.pem ]; then cp /run/seed/control-ca.pem /data/; fi
+    if [ -f /run/seed/config.json ]; then
+        for cookie in /run/seed/*_cookies.json; do
+            if [ -f "$cookie" ]; then cp "$cookie" /data/; fi
+        done
+        cp /run/seed/config.json /data/.next-config
+    else
+        cp /run/seed/fresh.json /data/.next-config
+    fi
+    mv /data/.next-config /data/config.json
+    state=initialized
+else
+    state=resumed
+fi
+if [ "$previous" != "$login_id" ]; then
+    rm -f /data/*_cookies.json
+    cp /run/seed/fresh.json /data/.next-config
+    mv /data/.next-config /data/config.json
+fi
+printf '%s' "$login_id" > /data/.next-login
+mv /data/.next-login /data/.login-id
+export FEILIAN_LOGIN_METHOD=tps CORPLINK_AUTH_LISTEN=0.0.0.0:18080
+if [ "$login_id" != tps ]; then
+    # 来宾关闭串口回显后才请求凭据，秘密仅写入 initramfs，关机即释放。
+    stty -echo -icanon
+    echo "Wayloom guest: waiting for login"
+    IFS= read -r encoded
+    printf '%s' "$encoded" | base64 -d > /run/secrets/wayloom-corplink
+    unset encoded
+    test -s /run/secrets/wayloom-corplink
+    export FEILIAN_LOGIN_METHOD=password-file WAYLOOM_PASSWORD_ID="$login_id"
+fi
+echo "Wayloom guest: $state"
+ip link set lo up
+ip link set eth0 up
+ip address add 10.0.2.15/24 dev eth0
+ip route add default via 10.0.2.2
+printf 'nameserver 10.0.2.3\n' > /etc/resolv.conf
+cd /data
+/usr/local/bin/corplink /data/config.json &
+provider=$!
+# 串口连接仅由启动它的托盘进程持有。先通知飞连正常断开，再卸载企业数据盘。
+(
+    cd /
+    while IFS= read -r command; do
+        if [ "$command" = poweroff ]; then
+            kill -TERM "$provider" 2>/dev/null || true
+            # 授权交互中的客户端也要能停止，让 PID 1 有机会干净地卸载数据盘。
+            for _ in 1 2 3 4 5; do
+                sleep 1
+                kill -0 "$provider" 2>/dev/null || exit 0
+            done
+            kill -KILL "$provider" 2>/dev/null || true
+            exit 0
+        fi
+    done
+) </dev/ttyS0 &
+reader=$!
+result=0
+wait "$provider" || result=$?
+kill "$reader" 2>/dev/null || true
+wait "$reader" 2>/dev/null || true
+exit "$result"

@@ -46,7 +46,7 @@ xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -mo
 xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
     -file-prefix-map "$root=/src/wayloom" apps/macos/health/{types,tool,probe}.swift \
     -o "$bundle/Helpers/wayloom-health"
-python3 "$root/scripts/package/bundle.py" "$bundle" "$mode" "$stage"
+python3 "$root/scripts/package/bundle.py" "$bundle" "$mode"
 sign_app "$app" "$stage"
 if [[ $mode == app ]]; then
     output="$LOCAL_PROXY_WORK_DIR/Wayloom.app"
@@ -61,7 +61,6 @@ out="$LOCAL_PROXY_WORK_DIR"
 if [[ $mode == dmg ]]; then
     name=wayloom-arm64.dmg
     out="$root/dist"
-    mv "$stage/sing-box-source.tar.gz" "$stage/payload/"
 fi
 mv "$app" "$stage/payload/"
 ln -s /Applications "$stage/payload/Applications"

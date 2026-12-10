@@ -1,30 +1,21 @@
-# Wayloom v1.0.1
+# Wayloom v1.0.2
 
-Wayloom 是 Mac 上的菜单栏网络分流工具，可按域名和网段将流量送往个人代理、飞连内网或直连。
+## macOS Apple Silicon
 
-**Apple Silicon（M 系列） · macOS 15.0 及以上 · Build 27 · sing-box 1.14.8**
+[下载 wayloom-arm64.dmg](https://github.com/yy003x/wayloom/releases/download/v1.0.2/wayloom-arm64.dmg) · [使用说明](https://github.com/yy003x/wayloom/blob/v1.0.2/README.md)
 
-[下载 wayloom-arm64.dmg](https://github.com/yy003x/wayloom/releases/download/v1.0.1/wayloom-arm64.dmg) · [使用手册](https://github.com/yy003x/wayloom/blob/v1.0.1/README.md) · [分流配置示例](https://github.com/yy003x/wayloom/blob/v1.0.1/config/sing-box/profile.routing.example.json)
+支持 macOS 15.0 及以上，Build 28，内置 sing-box 1.14.8。打开 DMG，将 Wayloom 拖入「应用程序」。升级前请保存正在编辑的配置并退出旧版。
 
-## 更新内容
+安装窗口只显示 Wayloom.app 和 Applications。右击已安装的 App，选择「显示包内容」，即可在 `Contents/Resources/sing-box-source.tar.gz` 中找到内核源码、Homebrew 构建配方和补丁。
 
-- **局域网 DNS。** 可在「节点规则 → 可视化编辑 → 基础 → DNS」填写需要探测的完整主机名，名单默认为空。每次探测最多等待 250 毫秒。只有同一地址族的应答全部属于内网网段时才直连，未命中时继续按原域名分流。
-- **代理状态。** 服务通过启动或切换检查后，Wayloom 才记录配置已生效。如果写入记录时意外退出，下次打开会继续完成写入。
-- **导入预览。** 应用前可选择代理模式，查看该模式下实际生效的规则数。默认出口跟随选择器时，预览会分别显示配置默认成员和可读取的当前运行成员。
-- **飞连内网。** 内网健康探测地址和控制面 CA 按企业识别码保存。切换企业后使用对应企业的设置，切回时会恢复原设置。
+飞连支持飞书授权，以及企业开放的 v1 账号密码登录。企业下发的网关证书用于校验动态节点。正式包使用项目离线自签证书 `Wayloom Public Release`，未经 Apple 公证。[Apple 首次打开说明](https://support.apple.com/zh-cn/102445)
 
-## 下载与更新
+DMG 共 123,797,166 字节，SHA-256 为 `1d57d4c5a3a11a35349094d65c6cbc9034276839eb5c53a6127c3d6e0a01ad0f`。
 
-1. 下载 `wayloom-arm64.dmg`。已有用户也可在 App 中检查更新。运行下面的命令可核对下载文件的 SHA-256。
-2. 打开映像，将 `Wayloom.app` 拖入「应用程序」。升级时先保存编辑中的配置并退出旧版界面，再替换 App。个人配置保存在 `~/.config/wayloom/`。
-3. 从「应用程序」打开 Wayloom。安装包沿用项目离线自签证书，未经 Apple 公证。系统提示验证开发者时，可核对下方校验值后，为 Wayloom 单独批准打开。已启用 TUN 的用户看到后台更新提示时，按 macOS 提示授权即可。[Apple 首次打开说明](https://support.apple.com/zh-cn/102445)
+## Windows 11 x64
 
-```sh
-shasum -a 256 ~/Downloads/wayloom-arm64.dmg
-```
+[下载 wayloom-windows-x64.zip](https://github.com/yy003x/wayloom/releases/download/v1.0.2/wayloom-windows-x64.zip) · [Windows 使用说明](https://github.com/yy003x/wayloom/blob/v1.0.2/packaging/windows/README.md)
 
-| 下载文件 | 字节数 | SHA-256 |
-| --- | ---: | --- |
-| `wayloom-arm64.dmg` | 122,650,210 | `1a554889dda75b8d724cd6b41186f1e14870f705b0c1b922207436f4e29e6d87` |
+将 ZIP 完整解压后双击 `Wayloom.exe`。飞连运行环境已内置，无需安装 Docker Desktop 或启用 WSL。只在使用整机 TUN 时需要以管理员身份启动。Windows 程序未做 Authenticode 签名。
 
-发行证书名称为 `Wayloom Public Release`，证书 SHA-1 指纹为 `3D41E9D359E0AF88CBFB676C2E2A1934A9983C8F`。DMG 根目录包含与内置 sing-box 对应的源码、构建配方和补丁。
+在「飞连内网」中填写企业识别码，选择飞书授权或账号密码。选择账号密码时，凭据由当前 Windows 用户加密保存，飞连启动时通过专用管道读取。从 Docker 版迁移时请先停止旧版，再重新输入密码。

@@ -47,7 +47,7 @@ def set_minimum(bundle):
     print(f"安装包最低版本为 macOS {minimum}")
 
 
-def pack_source(resources, stage):
+def pack_source(resources):
     source = Path(os.environ["SING_BOX_SOURCE_DIR"]).resolve(strict=True)
     formula = (resources / "sing-box.rb").read_bytes()
     if (source / "sing-box.rb").read_bytes() != formula:
@@ -63,9 +63,9 @@ def pack_source(resources, stage):
     with (source / archive["fileName"]).open("rb") as stream:
         if hashlib.sha256(stream.read()).hexdigest() != expected:
             raise ValueError("sing-box 上游源码归档与已安装内核的 SBOM 不一致")
-    if stage.resolve().is_relative_to(source):
+    if resources.resolve().is_relative_to(source):
         raise ValueError("请选择独立的对应源码目录")
-    with tarfile.open(stage / "sing-box-source.tar.gz", "w:gz") as output:
+    with tarfile.open(resources / "sing-box-source.tar.gz", "w:gz") as output:
         # 只归档配方指定的文件，避免将本机目录、用户名和组名打进发布包。
         for name in ["sing-box.rb", archive["fileName"], *patches]:
             entry = source / name
@@ -76,7 +76,7 @@ def pack_source(resources, stage):
             with entry.open("rb") as stream:
                 output.addfile(item, stream)
     sources = [
-        "DMG 根目录的 sing-box-source.tar.gz 包含内核源码、Homebrew 构建配方和补丁。",
+        "本目录中的 sing-box-source.tar.gz 包含内核源码、Homebrew 构建配方和补丁。",
         "Go 依赖由上游源码中的 go.mod 与 go.sum 固定，可在源码目录执行 go mod download 获取。",
         "配方中使用的 Git 源码如下。检出指定提交后执行 git submodule update --init --recursive。",
     ]
@@ -85,7 +85,7 @@ def pack_source(resources, stage):
     (resources / "sing-box-source.txt").write_text("\n".join(sources) + "\n")
 
 
-bundle, mode, stage = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+bundle, mode = Path(sys.argv[1]), sys.argv[2]
 set_minimum(bundle)
 if mode == "dmg":
-    pack_source(bundle / "Resources", stage)
+    pack_source(bundle / "Resources")

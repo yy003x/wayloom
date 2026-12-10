@@ -21,7 +21,12 @@ try {
     Copy-Item "$target/x86_64-pc-windows-msvc/release/wayloom.exe" "$out/wayloom-cli.exe"
     $compiler = "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     $sources = @(Get-ChildItem apps/windows/*.cs | ForEach-Object FullName)
-    & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$out/Wayloom.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll $sources
+    $cliVersion = & "$out/wayloom-cli.exe" --version
+    if ($LASTEXITCODE -or $cliVersion -notmatch '^wayloom (\d+\.\d+\.\d+)$') { throw '无法获取客户端版本' }
+    $versionSource = Join-Path $scratch 'AssemblyVersion.cs'
+    "[assembly: System.Reflection.AssemblyVersion(`"$($Matches[1]).0`")]" | Set-Content -Encoding ascii $versionSource
+    $sources += $versionSource
+    & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$out/Wayloom.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $sources
     if ($LASTEXITCODE) { throw 'Windows 托盘程序构建失败' }
     $archive = Join-Path $scratch 'sing-box.zip'
     Fetch-Checked 'https://github.com/SagerNet/sing-box/releases/download/v1.14.8/sing-box-1.14.8-windows-amd64.zip' $archive '2d92eebbfe43cba7830eabac506309a97bf7ba6b2e8ba54543dc49baf3fb84f6'
@@ -34,7 +39,7 @@ try {
     Copy-Item providers/corplink/LICENSE "$licenses/corplink.txt"
     Copy-Item providers/corplink/NOTICE.md "$licenses/corplink-notice.md"
     Copy-Item providers/corplink/vendor/boringtun/LICENSE.md "$licenses/boringtun.md"
-    Copy-Item compose.yaml,packaging/windows/compose.windows.yaml,packaging/windows/compose.windows.password.yaml,config/corplink.example.json,config/sing-box/profile.example.json,config/sing-box/profile.routing.example.json $out
+    Copy-Item config/corplink.example.json,config/sing-box/profile.example.json,config/sing-box/profile.routing.example.json $out
     Copy-Item packaging/windows/README.md "$out/README.md"
     $source = New-Item -ItemType Directory -Path "$out/source"
     Fetch-Checked 'https://codeload.github.com/SagerNet/sing-box/tar.gz/refs/tags/v1.14.8' "$source/sing-box-1.14.8.tar.gz" '253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2'

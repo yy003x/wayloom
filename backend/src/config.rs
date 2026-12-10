@@ -779,7 +779,11 @@ impl Snapshot {
             // 虚拟机和网关的外层连接必须先于用户配置的公司网段分流。
             for condition in [
                 if cfg!(windows) {
-                    json!({"process_name":["com.docker.backend.exe"]})
+                    let exe = std::env::current_exe()?;
+                    let base = exe
+                        .parent()
+                        .ok_or_else(|| anyhow::anyhow!("无法定位 Windows 程序目录"))?;
+                    json!({"process_path":[base.join("corplink-vm").join("qemu-system-x86_64.exe")]})
                 } else {
                     json!({"process_name":["limactl"]})
                 },

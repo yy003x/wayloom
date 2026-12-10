@@ -1,11 +1,11 @@
-# Wayloom v1.0.3
+# Wayloom v1.0.4
 
-macOS Apple Silicon · 构建 30 · 支持 macOS 15.0 及以上。
+macOS Apple Silicon · 构建 31 · 支持 macOS 15.0 及以上。
 
-本版用于验证从 v1.0.2 构建 29 到构建 30 的自动升级。打开 Wayloom 的「设置 → 软件更新」，确认「自动下载更新并重启」已开启，点击「检查更新…」即可立即测试。Wayloom 会在后台下载并验证更新，等待当前编辑和操作结束，再安装并重启。重新打开面板后，左下角应显示 **v1.0.3**。
+修复飞连已有配置时，重新保存登录设置或切换企业会出现的 `jq: array … and object … cannot be added` 错误。本版沿用现有配置目录。升级后可以直接重试「保存并连接」，原有 `config.json` 可继续使用。
 
-首次安装或使用构建 28 及更早版本时，请手动安装 DMG。安装包使用项目离线自签证书，未经 Apple 公证。[下载 macOS 安装包](https://github.com/yy003x/wayloom/releases/download/v1.0.3/wayloom-arm64.dmg)
+使用 v1.0.3 或 v1.0.2 构建 29 的用户，可在「设置 → 软件更新」点击「检查更新…」。首次安装或使用更早构建时，请手动下载安装包。DMG 使用项目离线自签证书，未经 Apple 公证。[下载 macOS 安装包](https://github.com/yy003x/wayloom/releases/download/v1.0.4/wayloom-arm64.dmg)
 
-DMG 大小为 125,490,182 字节，SHA-256 为 `266302fea0cb80b2a6952200f57aad25b2d9fcbaa584aa0c62f90497a50415fa`。
+DMG 大小为 125,489,977 字节，SHA-256 为 `6cf3fd8470516d4cef6b30e2c96ff00c2f744bb29073357d229bd5eaecb17fff`。
 
-Windows 11 x64 的当前安装包见 [v1.0.2 发布页](https://github.com/yy003x/wayloom/releases/tag/v1.0.2)。
+Windows 11 x64 的安装包见 [v1.0.2 发布页](https://github.com/yy003x/wayloom/releases/tag/v1.0.2)。

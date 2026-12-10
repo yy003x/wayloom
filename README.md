@@ -2,7 +2,7 @@
 
 Wayloom 是 Apple Silicon Mac 上的菜单栏网络分流工具。它用 sing-box 把流量送往直连、个人代理或飞连内网。你可以只让一个应用使用本地代理，也可以通过系统代理或 TUN 接管整机流量，再从面板查看每条连接实际使用的出口。
 
-**v1.0.3 · Apple Silicon（M 系列）· macOS 15.0 或更高版本。** [下载 wayloom-arm64.dmg](https://github.com/yy003x/wayloom/releases/download/v1.0.3/wayloom-arm64.dmg) · [发布说明和文件校验值](RELEASES.md)
+**v1.0.4 · Apple Silicon（M 系列）· macOS 15.0 或更高版本。** [下载 wayloom-arm64.dmg](https://github.com/yy003x/wayloom/releases/download/v1.0.4/wayloom-arm64.dmg) · [发布说明和文件校验值](RELEASES.md)
 
 **Windows 11 x64** 免安装包提供本地代理、系统代理、TUN 和飞连内网。飞连运行环境随包提供，完整解压后打开 `Wayloom.exe` 即可。[下载 Windows x64 免安装包](https://github.com/yy003x/wayloom/releases/download/v1.0.2/wayloom-windows-x64.zip) · [Windows 使用说明](packaging/windows/README.md)
 
@@ -44,7 +44,7 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:2080 \
 
 个人配置位于 `~/.config/wayloom/profile.json`。「节点规则」提供可视化编辑、完整 JSON 编辑和校验。「节点密码」将密码或 VLESS UUID 写入相应节点，运行中修改后点击「应用个人配置」使其生效。
 
-| 内容 | v1.0.3 支持 |
+| 内容 | v1.0.4 支持 |
 | --- | --- |
 | 节点 | SOCKS5、HTTP、Shadowsocks、Trojan、VLESS。TLS、WebSocket、gRPC、REALITY 等选项取决于节点协议 |
 | 出口组 | 手动选择组和按 URL 响应时间选择的自动组。成员可以是 `direct`、节点或另一个出口组 |

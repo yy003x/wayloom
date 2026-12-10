@@ -131,10 +131,10 @@ configure_company() (
         old_id=$(password_id "$conf")
         previous=$(jq -er '.company_name' "$conf")
         jq --slurpfile defaults "$root/config/corplink.example.json" --arg company "$company" '
-            ["interface_name", "device_name", "socks5_listen", "socks5_username", "socks5_password",
-             "route_mode", "force_protocol", "vpn_select_strategy", "vpn_additional_routes",
-             "vpn_additional_domains", "vpn_allowed_routes", "vpn_disallowed_routes"] +
-             (if .company_name==$company then ["server","directory_gateway_tls"] else [] end) as $local |
+            (["interface_name", "device_name", "socks5_listen", "socks5_username", "socks5_password",
+              "route_mode", "force_protocol", "vpn_select_strategy", "vpn_additional_routes",
+              "vpn_additional_domains", "vpn_allowed_routes", "vpn_disallowed_routes"] +
+             (if .company_name==$company then ["server","directory_gateway_tls"] else [] end)) as $local |
             $defaults[0] + with_entries(select(.value != null and (.key as $k | $local | index($k) != null)))
             + {company_name:$company}' "$conf" >"$stage/config.json"
     else

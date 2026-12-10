@@ -28,7 +28,8 @@ jq -e '.force_protocol=="tcp" and .route_mode=="split" and .platform=="lark"' co
 sandbox=$(mktemp -d)
 trap 'rm -rf "$sandbox"' EXIT
 export CORPLINK_DATA_DIR="$sandbox/config" CORPLINK_STATE_DIR="$sandbox/state"
-/bin/bash -eu <<'CHECK_COMPANY'
+# 与 App 一样优先使用 macOS 自带的 jq，覆盖不同版本的表达式优先级差异。
+PATH="/usr/bin:/bin:$PATH" /bin/bash -eu <<'CHECK_COMPANY'
     source scripts/corplink/common.sh
     mkdir -p "$CORPLINK_DATA_DIR"
     configure_company first

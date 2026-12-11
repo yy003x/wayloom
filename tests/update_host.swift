@@ -14,13 +14,21 @@ import CryptoKit
     let directory = Bundle.main.bundleURL.deletingLastPathComponent()
     let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as! String
     let app = NSApplication.shared
-    let delegate = UpdateChecker()
-    app.delegate = delegate
-    delegate.editingOrBusy = { FileManager.default.fileExists(atPath: directory.appendingPathComponent("editing").path) }
-    let observation = delegate.$message.sink { text in
-      try? text.write(to: directory.appendingPathComponent("status"), atomically: true, encoding: .utf8)
+    let status = directory.appendingPathComponent("status")
+    let editing = directory.appendingPathComponent("editing")
+    @MainActor func poll() {
+      guard let reply = wayloomUpdate("activity", FileManager.default.fileExists(atPath: editing.path) ? 1 : 0) else { return }
+      defer { free(reply) }
+      let data = Data(String(cString: reply).utf8)
+      if let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+         let message = result["message"] as? String {
+        try? message.write(to: status, atomically: true, encoding: .utf8)
+      }
     }
     try String(ProcessInfo.processInfo.processIdentifier).write(to: directory.appendingPathComponent("pid-" + build), atomically: true, encoding: .utf8)
-    withExtendedLifetime((delegate, observation)) { app.run() }
+    Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
+      MainActor.assumeIsolated { poll() }
+    }
+    app.run()
   }
 }

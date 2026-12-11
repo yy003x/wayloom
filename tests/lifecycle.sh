@@ -61,6 +61,45 @@ PATH="/usr/bin:/bin:$PATH" /bin/bash -eu <<'CHECK_COMPANY'
     configure_company different
     jq -e '(.server == null) and (has("directory_gateway_tls")|not)' "$conf" >/dev/null
 CHECK_COMPANY
+/bin/bash -eu <<'CHECK_STORAGE'
+    source scripts/corplink/storage-guard.sh
+    root=$(mktemp -d)
+    trap 'rm -rf "$root"' EXIT
+    login="$root/login"
+    images="$root/docker"
+    state="$login/state"
+    mkdir -p "$state" "$images"
+    lock="$images/service.lock"
+    legacy="$state/service.lock"
+    touch "$lock" "$legacy"
+    # 用与旧 App 相同的 BSD 锁占住普通文件，确保迁移不会绕过它。
+    exec 9<"$legacy"
+    /usr/bin/lockf 9
+    /usr/bin/lockf -k "$lock" /bin/bash -eu -c '
+        source scripts/corplink/storage-guard.sh
+        restore_service_lock "$1" "$2"
+    ' guard "$lock" "$state" 9<&- &
+    guard_pid=$!
+    for ((i=0; i<100; i++)); do
+        [[ ! -L $state/.service.lock.next ]] || break
+        sleep 0.05
+    done
+    [[ -L $state/.service.lock.next && ! -L $legacy ]]
+    exec 9<&-
+    wait "$guard_pid"
+    [[ -L $legacy && $legacy -ef $lock && ! -e $state/.service.lock.previous ]]
+
+    identity="$images/corplink-directory"
+    printf 'previous\n' >"$identity"
+    touch "$identity.pending"
+    current=$(stat -f '%d:%i' "$login")
+    finish_directory_recovery "$login" "$identity" "$current" Stopped colima
+    [[ $(cat "$identity") == previous && -f $identity.pending && ! -e $login/.storage-present ]]
+    if finish_directory_recovery "$login" "$identity" "$current" Running "missing-$(uuidgen)" 2>/dev/null; then exit 1; fi
+    [[ $(cat "$identity") == previous && -f $identity.pending && ! -e $login/.storage-present ]]
+    finish_directory_recovery "$login" "$identity" "$current" Absent colima
+    [[ $(cat "$identity") == "$current" && ! -e $identity.pending && -f $login/.storage-present ]]
+CHECK_STORAGE
 /bin/bash -eu <<'CHECK_INTENT'
     source scripts/corplink/common.sh
     if desired; then exit 1; fi

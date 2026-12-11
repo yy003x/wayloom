@@ -110,6 +110,7 @@ impl Config {
     /// 读取配置并补齐设备 ID 与密钥；有补齐时立即保存。
     pub fn load(path: impl AsRef<Path>) -> Result<Config> {
         let path = path.as_ref();
+        clean_interrupted_writes(path).context("清理中断写入的配置和会话文件")?;
         let text = fs::read_to_string(path).with_context(|| format!("读取 {}", path.display()))?;
         let mut conf: Config = serde_json::from_str(&text).map_err(|e| {
             anyhow::anyhow!("配置格式错误：{} 第 {} 行第 {} 列", path.display(), e.line(), e.column())
@@ -189,16 +190,49 @@ impl Config {
     }
 }
 
+fn data_directory(path: &Path) -> &Path {
+    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+fn clean_interrupted_writes(path: &Path) -> io::Result<()> {
+    let dir = data_directory(path);
+    let directory = fs::File::open(dir)?;
+    // 写入者在创建临时文件前持共享锁。进程退出时内核释放锁，下一次启动即可回收残留。
+    directory.lock()?;
+    let config_name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "缺少文件名"))?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(stem) = name.as_encoded_bytes().strip_prefix(b".").and_then(|s| s.strip_suffix(b".tmp")) else {
+            continue;
+        };
+        let mut parts = stem.rsplitn(2, |&c| c == b'.');
+        let nonce = parts.next().unwrap_or_default();
+        let Some(target) = parts.next() else { continue };
+        if nonce.len() == 16 && nonce.iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
+            && (target == config_name.as_encoded_bytes() || target.strip_suffix(b"_cookies.json").is_some_and(|s| !s.is_empty()))
+            && entry.file_type()?.is_file()
+        {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// 以 0600 权限原子替换文件。
 pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+    let directory = fs::File::open(data_directory(path))?;
+    directory.lock_shared()?;
     let mut tmp_name = std::ffi::OsString::from(".");
     tmp_name.push(path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "缺少文件名"))?);
-    tmp_name.push(".tmp");
+    tmp_name.push(format!(".{:016x}.tmp", rand::random::<u64>()));
     let tmp = path.with_file_name(tmp_name);
-    let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    fs::rename(&tmp, path)
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let result = file.write_all(data).and_then(|()| file.sync_all()).and_then(|()| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -212,6 +246,63 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn concurrent_writers_publish_complete_files() {
+        let dir = temp_dir("concurrent");
+        let path = dir.join("config.json");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for byte in 0..8 {
+                let (start, path) = (&start, &path);
+                scope.spawn(move || {
+                    let data = vec![byte; 16384];
+                    start.wait();
+                    write_atomic(path, &data).unwrap();
+                });
+            }
+        });
+        let data = fs::read(&path).unwrap();
+        assert_eq!(data.len(), 16384);
+        assert!(data.iter().all(|byte| *byte == data[0]));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn startup_waits_for_writers_and_cleans_only_abandoned_credentials() {
+        let dir = temp_dir("interrupted-writes");
+        let config = dir.join("config.json");
+        fs::write(&config, r#"{"company_name":"c"}"#).unwrap();
+        let orphan = dir.join(".config.json.0123456789abcdef.tmp");
+        let old_cookie = dir.join(".previous_cookies.json.1111111111111111.tmp");
+        let unrelated = dir.join(".notes.json.1111111111111111.tmp");
+        let invalid = dir.join(".config.json.personal.tmp");
+        let active = dir.join(".corplink_cookies.json.2222222222222222.tmp");
+        for item in [&orphan, &old_cookie, &unrelated, &invalid, &active] {
+            fs::write(item, b"test").unwrap();
+        }
+        let directory = fs::File::open(&dir).unwrap();
+        directory.lock_shared().unwrap();
+        std::thread::scope(|scope| {
+            let (started, waiting) = std::sync::mpsc::channel();
+            let (finished, result) = std::sync::mpsc::channel();
+            let load = scope.spawn(move || {
+                started.send(()).unwrap();
+                Config::load(&config).unwrap();
+                finished.send(()).unwrap();
+            });
+            waiting.recv().unwrap();
+            assert_eq!(result.recv_timeout(std::time::Duration::from_millis(100)), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+            fs::rename(&active, dir.join("corplink_cookies.json")).unwrap();
+            drop(directory);
+            load.join().unwrap();
+        });
+        assert!(!orphan.exists() && !old_cookie.exists());
+        assert!(unrelated.exists() && invalid.exists());
+        assert_eq!(fs::read(dir.join("corplink_cookies.json")).unwrap(), b"test");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

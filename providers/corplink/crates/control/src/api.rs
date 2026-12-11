@@ -198,11 +198,9 @@ impl Api {
 
     fn save_cookies(&self) -> Result<()> {
         let mut data = Vec::new();
-        self.cookies
-            .lock()
-            .unwrap()
-            .save_json(&mut data)
-            .map_err(|e| anyhow::anyhow!("序列化 cookie: {e}"))?;
+        // 持锁直到替换完成，避免较早的快照在较新的快照之后落盘。
+        let store = self.cookies.lock().unwrap();
+        store.save_json(&mut data).map_err(|e| anyhow::anyhow!("序列化 cookie: {e}"))?;
         write_atomic(&self.cookie_file, &data).with_context(|| format!("写入 {}", self.cookie_file.display()))
     }
 

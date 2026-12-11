@@ -40,7 +40,7 @@ cp "$prefix/LICENSE" "$bundle/Resources/sing-box-license.txt"
 mkdir "$bundle/Resources/rule-data"
 cp config/sing-box/rules/*.txt "$bundle/Resources/rule-data/"
 cp packaging/macos/GPL-3.0.txt "$prefix/.brew/sing-box.rb" "$prefix/sbom.spdx.json" "$bundle/Resources/"
-/bin/bash "$root/scripts/package/corplink.sh" "$bundle/Resources/corplink" "$mode"
+/bin/bash "$root/scripts/package/corplink.sh" "$bundle/Resources/corplink"
 sparkle=$(/bin/bash "$root/scripts/package/sparkle.sh")
 xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
     -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' \

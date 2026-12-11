@@ -5,19 +5,16 @@ dest=$1
 context=$(/bin/bash "$root/scripts/corplink/build-context.sh")
 stage=$(mktemp -d "$TMPDIR/lima-runtime.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-tag=local-proxy/corplink:local
-if [[ $2 == dmg || $(docker --context "$context" image inspect -f '{{index .Config.Labels "io.wayloom.corplink.password-file"}}' "$tag" 2>/dev/null) != 1 ]]; then
-    # 公开包始终从源码构建。本机包复用所选构建环境的镜像，首次使用时补齐。
-    client_config=${DOCKER_CONFIG:-$HOME/.docker}
-    if [[ $client_config != /* ]]; then client_config="$PWD/$client_config"; fi
-    export BUILDX_CONFIG="${BUILDX_CONFIG:-$client_config/buildx}"
-    export DOCKER_CONFIG="$stage/docker"
-    mkdir "$DOCKER_CONFIG"
-    for dir in contexts cli-plugins; do
-        if [[ -d $client_config/$dir ]]; then ln -s "$client_config/$dir" "$DOCKER_CONFIG/$dir"; fi
-    done
-    # 保留构建所需的插件、代理及 Docker Hub 文件凭据。空配置会触发 Docker 查找系统凭据助手。
-    python3 - "$client_config/config.json" "$DOCKER_CONFIG/config.json" <<'PY'
+client_config=${DOCKER_CONFIG:-$HOME/.docker}
+if [[ $client_config != /* ]]; then client_config="$PWD/$client_config"; fi
+export BUILDX_CONFIG="${BUILDX_CONFIG:-$client_config/buildx}"
+export DOCKER_CONFIG="$stage/docker"
+mkdir "$DOCKER_CONFIG"
+for dir in contexts cli-plugins; do
+    if [[ -d $client_config/$dir ]]; then ln -s "$client_config/$dir" "$DOCKER_CONFIG/$dir"; fi
+done
+# 保留构建所需的插件、代理及 Docker Hub 文件凭据。空配置会触发 Docker 查找系统凭据助手。
+python3 - "$client_config/config.json" "$DOCKER_CONFIG/config.json" <<'PY'
 import json
 import os
 import sys
@@ -35,18 +32,15 @@ os.umask(0o077)
 with target.open("x") as output:
     json.dump(config, output)
 PY
-    builder=(docker --context "$context" buildx)
-    if ! "${builder[@]}" version >/dev/null 2>&1; then
-        builder=("$(brew --prefix)/lib/docker/cli-plugins/docker-buildx")
-    fi
-    image_args=(--iidfile "$stage/image.id")
-    if [[ $2 != dmg ]]; then image_args+=(-t "$tag"); fi
-    DOCKER_CONTEXT="$context" "${builder[@]}" build --builder "$context" --target runtime --platform linux/arm64 \
-        --build-arg "BUILD_JOBS=${CORPLINK_BUILD_JOBS:-1}" --load \
-        "${image_args[@]}" "$root/providers/corplink"
-    tag=$(cat "$stage/image.id")
+builder=(docker --context "$context" buildx)
+if ! "${builder[@]}" version >/dev/null 2>&1; then
+    builder=("$(brew --prefix)/lib/docker/cli-plugins/docker-buildx")
 fi
-image=$(docker --context "$context" image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$tag")
+# 由 BuildKit 按当前源码复用构建层，已有的本地标签可能属于其他版本。
+DOCKER_CONTEXT="$context" "${builder[@]}" build --builder "$context" --target runtime --platform linux/arm64 \
+    --build-arg "BUILD_JOBS=${CORPLINK_BUILD_JOBS:-1}" --load --iidfile "$stage/image.id" \
+    "$root/providers/corplink"
+image=$(docker --context "$context" image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$(cat "$stage/image.id")")
 [[ $image == *' linux/arm64' ]] || { echo '飞连镜像必须为 linux/arm64。' >&2; exit 1; }
 mkdir -p "$dest"/{bin,licenses,share/lima,scripts/corplink,config}
 for binary in colima docker docker-compose; do

@@ -42,8 +42,12 @@ def exercise(work):
     private = work / "test.key"
     public = run(binary, "--generate-test-key", private)
     info = plistlib.loads(Path("packaging/macos/info.plist").read_bytes())
+    previous_version, previous_build = "1.0.4", "31"
+    version, build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
+    assert int(build) > int(previous_build), "Sparkle 要求候选构建号高于已发布的构建号"
     info.update(CFBundleIdentifier="io.localproxy.update-test." + uuid.uuid4().hex, CFBundleExecutable="UpdateTest",
-                CFBundleName="Wayloom Update Test", CFBundleVersion="29", SUPublicEDKey=public, SUFeedURL=url + "appcast.xml")
+                CFBundleName="Wayloom Update Test", CFBundleShortVersionString=previous_version,
+                CFBundleVersion=previous_build, SUPublicEDKey=public, SUFeedURL=url + "appcast.xml")
     info["NSAppTransportSecurity"] = {"NSAllowsLocalNetworking": True}
     (c / "Info.plist").write_bytes(plistlib.dumps(info))
     run("codesign", "--force", "--sign", "-", app)
@@ -51,7 +55,7 @@ def exercise(work):
     payload.mkdir()
     candidate = payload / app.name
     run("ditto", app, candidate)
-    info["CFBundleVersion"] = "30"
+    info.update(CFBundleShortVersionString=version, CFBundleVersion=build)
     (candidate / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     run("codesign", "--force", "--sign", "-", candidate)
     (payload / "Applications").symlink_to("/Applications")
@@ -63,13 +67,15 @@ def exercise(work):
     try:
         run("open", "-gn", app)
         wait_for(lambda: (work / "status").exists() and "完成当前编辑" in (work / "status").read_text(), work)
-        assert (work / "pid-29").is_file() and not (work / "pid-30").exists()
+        previous_pid, new_pid = work / f"pid-{previous_build}", work / f"pid-{build}"
+        assert previous_pid.is_file() and not new_pid.exists()
         hold.unlink()
-        wait_for(lambda: (work / "pid-30").is_file(), work)
-        assert (work / "pid-29").read_text() != (work / "pid-30").read_text()
-        assert plistlib.loads((c / "Info.plist").read_bytes())["CFBundleVersion"] == "30"
+        wait_for(new_pid.is_file, work)
+        assert previous_pid.read_text() != new_pid.read_text()
+        installed = plistlib.loads((c / "Info.plist").read_bytes())
+        assert (installed["CFBundleShortVersionString"], installed["CFBundleVersion"]) == (version, build)
         run("codesign", "--verify", "--strict", "--deep", app)
-        print("真实签名更新通过：后台下载 DMG，保留编辑中的构建 29，结束编辑后自动安装并重启至构建 30。")
+        print(f"Sparkle 测试应用已从 {previous_version}（{previous_build}）自动安装并重启至 {version}（{build}）。")
     finally:
         server.shutdown()
         for receipt in work.glob("pid-*"):

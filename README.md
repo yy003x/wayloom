@@ -2,9 +2,9 @@
 
 Wayloom 是 Apple Silicon Mac 上的菜单栏网络分流工具。它用 sing-box 把流量送往直连、个人代理或飞连内网。你可以只让一个应用使用本地代理，也可以通过系统代理或 TUN 接管整机流量，再从面板查看每条连接实际使用的出口。
 
-**v1.0.4 · Apple Silicon（M 系列）· macOS 15.0 或更高版本。** [下载 wayloom-arm64.dmg](https://github.com/yy003x/wayloom/releases/download/v1.0.4/wayloom-arm64.dmg) · [发布说明和文件校验值](RELEASES.md)
+**Apple Silicon（M 系列）· macOS 15.0 或更高版本。** [下载最新版 DMG](https://github.com/yy003x/wayloom/releases/latest/download/wayloom-arm64.dmg) · [发布说明和文件校验值](RELEASES.md)
 
-**Windows 11 x64** 免安装包提供本地代理、系统代理、TUN 和飞连内网。飞连运行环境随包提供，完整解压后打开 `Wayloom.exe` 即可。[下载 Windows x64 免安装包](https://github.com/yy003x/wayloom/releases/download/v1.0.2/wayloom-windows-x64.zip) · [Windows 使用说明](packaging/windows/README.md)
+**Windows 11 x64** 免安装包提供本地代理、系统代理、TUN 和飞连内网。在最新发行页选择 `wayloom-windows-x64.zip`，完整解压后打开 `Wayloom.exe`。若该版只发布了 macOS，可从发布说明下载已有的 Windows 包。[最新发行页](https://github.com/yy003x/wayloom/releases/latest) · [Windows 安装包和校验值](RELEASES.md#windows-11-x64) · [Windows 使用说明](packaging/windows/README.md)
 
 ## 安装和第一次连接
 
@@ -44,7 +44,7 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:2080 \
 
 个人配置位于 `~/.config/wayloom/profile.json`。「节点规则」提供可视化编辑、完整 JSON 编辑和校验。「节点密码」将密码或 VLESS UUID 写入相应节点，运行中修改后点击「应用个人配置」使其生效。
 
-| 内容 | v1.0.4 支持 |
+| 内容 | 支持范围 |
 | --- | --- |
 | 节点 | SOCKS5、HTTP、Shadowsocks、Trojan、VLESS。TLS、WebSocket、gRPC、REALITY 等选项取决于节点协议 |
 | 出口组 | 手动选择组和按 URL 响应时间选择的自动组。成员可以是 `direct`、节点或另一个出口组 |
@@ -184,6 +184,8 @@ Rust、Swift 和测试的宿主机缓存放在按用户和工作区区分的临�
 
 公开包由 `make build dmg` 生成到 `dist/wayloom-arm64.dmg`。发布者需在 `PATH` 中提供 `rcodesign`，并通过 `WAYLOOM_SIGNING_P12` 和 `WAYLOOM_SIGNING_PASSWORD_FILE` 指定仓库外的 PKCS#12 证书及口令文件。脚本校验证书指纹、各可执行文件的架构和最低系统版本、App 和 DMG 签名以及磁盘映像。可用 `SING_BOX_SOURCE_DIR` 指定与固定内核对应的源码材料。
 
-每个 macOS 更新都要递增 `packaging/macos/info.plist` 的 `CFBundleVersion`。打包时使用与 App 内置公钥配对的 Ed25519 私钥签署更新包和 `dist/appcast.xml`。私钥默认位于 `~/.local/share/wayloom-release/sparkle/ed25519.key`，可通过 `WAYLOOM_UPDATE_KEY_FILE` 指定。将同一次构建的 DMG 和 appcast.xml 一起上传到对应的 GitHub Release，再将该版本设为 Latest。需要在 macOS 图形会话中验证自动升级时，执行 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash scripts/dev-env.sh python3 tests/update_install.py`。
+每个 macOS 更新都要递增 `packaging/macos/info.plist` 的 `CFBundleVersion`。打包时使用与 App 内置公钥配对的 Ed25519 私钥签署更新包和 `dist/appcast.xml`。私钥默认位于 `~/.local/share/wayloom-release/sparkle/ed25519.key`，可通过 `WAYLOOM_UPDATE_KEY_FILE` 指定。需要在 macOS 图形会话中验证自动升级时，执行 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash scripts/dev-env.sh python3 tests/update_install.py`。
+
+双平台发布时，将 DMG、配套的 `appcast.xml` 和同一提交通过 Windows 工作流验收的 ZIP 上传到同一个版本标签。在两个最终安装包所在目录运行 `shasum -a 256 wayloom-arm64.dmg wayloom-windows-x64.zip` 和 `wc -c wayloom-arm64.dmg wayloom-windows-x64.zip`，用各文件的实际结果和该标签的下载链接更新 [RELEASES.md](RELEASES.md)，再将该版本设为 Latest。
 
 `apps/macos/app` 提供菜单栏和控制面板，`apps/macos/health` 执行网络探测，`apps/cli` 与 `backend` 负责配置、分流和后台服务，`providers/corplink` 包含飞连运行时。在 Finder 里右击 Wayloom.app，选择「显示包内容」，即可在 Contents/Resources 中找到 sing-box 对应源码、Homebrew 配方、补丁、GPL 文本和 SBOM。[第三方组件声明](providers/corplink/NOTICE.md) · [sing-box 许可证](packaging/macos/GPL-3.0.txt)

@@ -525,7 +525,8 @@ impl Profile {
                     && r.domain_suffix.is_empty()
                     && r.domain_keyword.is_empty()
                     && r.ip_cidr.is_empty()
-                    && r.rule_set.is_empty()),
+                    && r.rule_set.is_empty()
+                    && r.network.is_none()),
                 "分流规则缺少匹配条件"
             );
             ensure!(

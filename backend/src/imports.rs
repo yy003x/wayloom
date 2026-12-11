@@ -193,7 +193,20 @@ impl Controller {
             serde_json::from_value::<Profile>(doc)
                 .map_err(|_| anyhow::anyhow!("Wayloom 配置字段无效"))?
         } else {
-            clash::convert(&doc, policy == Template::Original, &mut issues)?
+            let mut p = clash::convert(&doc, policy == Template::Original, &mut issues)?;
+            if policy == Template::Original
+                && !req.refresh
+                && req.mode.is_none()
+                && let Some(mode) = doc.get("mode")
+            {
+                match mode.as_str().map(str::to_ascii_lowercase).as_deref() {
+                    Some("direct") => p.mode = RoutingMode::Direct,
+                    Some("global") => p.mode = RoutingMode::Global,
+                    Some("rule") => p.mode = RoutingMode::Rule,
+                    _ => issues.push("Clash 代理模式需要 rule、global 或 direct".into()),
+                }
+            }
+            p
         };
         p.subscription = None;
         if req.url.is_some() || req.refresh {
@@ -488,6 +501,7 @@ proxy-groups:
 rules:
   - 'AND,((NETWORK,UDP),(IP-CIDR,192.0.2.0/24,no-resolve)),REJECT'
   - 'DOMAIN-KEYWORD,office,Choice'
+  - 'NETWORK,UDP,REJECT'
   - 'MATCH,Choice'
 "#,
         );
@@ -499,6 +513,13 @@ rules:
         assert_eq!(preview["nodes"], 5);
         assert_eq!(preview["issues"], json!([]));
         let mut s = c.snapshot(candidate.profile)?;
+        let config = s.render_in(dir.path())?;
+        assert!(
+            config["route"]["rules"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"network":"udp","action":"reject"}))
+        );
         template_rules(&mut s.profile, Template::China)?;
         let config = s.render_in(dir.path())?;
         assert!(
@@ -510,6 +531,39 @@ rules:
                     && std::path::Path::new(r["path"].as_str().unwrap()).starts_with(dir.path()))
         );
         c.check_snapshot(&s)
+    }
+
+    #[test]
+    fn clash_import_respects_source_mode_and_user_selection() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let c = controller(dir.path(), &empty_profile()?)?;
+        let data = "proxies: [{name: web, type: http, server: localhost, port: 9443}]\nrules: ['MATCH,web']";
+        for (mode, expected) in [
+            ("Direct", RoutingMode::Direct),
+            ("GLOBAL", RoutingMode::Global),
+            ("rule", RoutingMode::Rule),
+        ] {
+            let result = c.import_candidate(&request(&format!("{data}\nmode: {mode}")))?;
+            assert!(result.issues.is_empty() && result.profile.mode == expected);
+        }
+        let mut req = request(&format!("{data}\nmode: unknown"));
+        assert!(!c.import_candidate(&req)?.issues.is_empty());
+        req.mode = Some(RoutingMode::Direct);
+        req.url = Some("https://subscription.test/file".into());
+        let first = c.import_candidate(&req)?;
+        assert!(first.issues.is_empty() && first.profile.mode == RoutingMode::Direct);
+        private_write(&c.profile_path, &serde_json::to_vec(&first.profile)?)?;
+        req.source_id = first.profile.subscription.as_ref().map(|s| s.id.clone());
+        req.mode = None;
+        req.refresh = true;
+        req.data = format!("{data}\nmode: global");
+        let refreshed = c.import_candidate(&req)?;
+        assert!(refreshed.issues.is_empty() && refreshed.profile.mode == RoutingMode::Direct);
+        req.refresh = false;
+        req.template = Template::Basic;
+        let templated = c.import_candidate(&req)?;
+        assert!(templated.issues.is_empty() && templated.profile.mode == RoutingMode::Rule);
+        Ok(())
     }
 
     #[test]

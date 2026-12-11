@@ -1308,7 +1308,7 @@ struct RuleRow: View {
 
   private var summary: String {
     let values = entry.matches
-    guard !values.isEmpty else { return "无匹配条件" }
+    guard !values.isEmpty else { return entry.network == nil ? "无匹配条件" : "所有目标地址" }
     let shown = values.prefix(4).joined(separator: "  ·  ")
     return values.count > 4 ? "\(shown)  ·  +\(values.count - 4)" : shown
   }

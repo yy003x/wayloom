@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$OutputDirectory)
+param([Parameter(Mandatory)][string]$OutputDirectory, [switch]$SharedDesktop)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $out = [IO.Path]::GetFullPath($OutputDirectory)
@@ -26,8 +26,18 @@ try {
     $versionSource = Join-Path $scratch 'AssemblyVersion.cs'
     "[assembly: System.Reflection.AssemblyVersion(`"$($Matches[1]).0`")]" | Set-Content -Encoding ascii $versionSource
     $sources += $versionSource
-    & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$out/Wayloom.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $sources
+    & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$out/Wayloom.Platform.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $sources
     if ($LASTEXITCODE) { throw 'Windows 托盘程序构建失败' }
+    if ($SharedDesktop) {
+        npm.cmd --prefix apps/desktop/frontend ci --no-audit --no-fund
+        if ($LASTEXITCODE) { throw '共享桌面依赖安装失败' }
+        npm.cmd --prefix apps/desktop/frontend run build
+        if ($LASTEXITCODE) { throw '共享页面构建失败' }
+        go -C apps/desktop build -tags production -mod=readonly -trimpath -ldflags '-H windowsgui' -o "$out/Wayloom.exe" .
+        if ($LASTEXITCODE) { throw '共享桌面构建失败' }
+    } else {
+        Copy-Item "$out/Wayloom.Platform.exe" "$out/Wayloom.exe"
+    }
     $archive = Join-Path $scratch 'sing-box.zip'
     Fetch-Checked 'https://github.com/SagerNet/sing-box/releases/download/v1.14.8/sing-box-1.14.8-windows-amd64.zip' $archive '2d92eebbfe43cba7830eabac506309a97bf7ba6b2e8ba54543dc49baf3fb84f6'
     Expand-Archive $archive "$scratch/kernel"
@@ -36,6 +46,7 @@ try {
     $licenses = New-Item -ItemType Directory -Path "$out/licenses"
     Copy-Item "$kernel/LICENSE" "$licenses/sing-box.txt"
     Copy-Item packaging/macos/GPL-3.0.txt,config/sing-box/rules/*LICENSE.txt,config/sing-box/rules/NOTICE.txt $licenses
+    Copy-Item apps/desktop/frontend/packages/MZ-GUI-LICENSE "$licenses/MZ-GUI.txt"
     Copy-Item providers/corplink/LICENSE "$licenses/corplink.txt"
     Copy-Item providers/corplink/NOTICE.md "$licenses/corplink-notice.md"
     Copy-Item providers/corplink/vendor/boringtun/LICENSE.md "$licenses/boringtun.md"

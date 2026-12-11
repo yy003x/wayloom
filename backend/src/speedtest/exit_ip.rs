@@ -1,6 +1,4 @@
-use crate::{
-    Controller, Profile, Snapshot, config::RoutingMode, manager, platform::macos, service,
-};
+use crate::{Controller, Snapshot, manager, platform::macos, service};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -10,40 +8,6 @@ use std::{
     os::unix::{fs::MetadataExt, process::CommandExt},
     process::Command,
 };
-
-impl Profile {
-    fn exit_ip_targets(&self) -> Vec<&str> {
-        match self.mode {
-            RoutingMode::Direct => return vec!["direct"],
-            RoutingMode::Global => return vec![self.default_selection()],
-            RoutingMode::Rule => {}
-        }
-        let mut routed = Vec::new();
-        for tag in std::iter::once(self.fallback.as_str()).chain(
-            self.local_rules
-                .iter()
-                .chain(&self.rules)
-                .map(|r| r.outbound.as_str()),
-        ) {
-            if !tag.is_empty() && tag != "direct" && !routed.contains(&tag) {
-                routed.push(tag);
-            }
-        }
-        // 分流可以同时引用多个独立选择器。固定路由的节点没有组内选择，不挤占所选出口的位置。
-        let groups: Vec<_> = routed
-            .iter()
-            .copied()
-            .filter(|tag| *tag == "selected" || self.groups.iter().any(|g| g.tag == *tag))
-            .collect();
-        if !groups.is_empty() {
-            groups
-        } else if routed.is_empty() {
-            vec!["direct"]
-        } else {
-            routed
-        }
-    }
-}
 
 impl Controller {
     pub(crate) fn selection_context(&self) -> Result<Option<(Snapshot, Value, u64)>> {
@@ -136,6 +100,7 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Profile, config::RoutingMode};
 
     #[test]
     fn follows_the_live_group_even_when_the_probe_site_routes_direct() -> Result<()> {

@@ -1,6 +1,6 @@
 use super::{
     ipv6,
-    macos::{job_loaded, kernel, output},
+    macos::{app_bundle, job_loaded, kernel, output},
     network_watch, release, service, tun,
 };
 use crate::Snapshot;
@@ -27,12 +27,12 @@ use std::{
 const ROOT: &str = "/private/var/db/io.localproxy.manager";
 const SOCKET: &str = "/private/var/run/io.localproxy.manager.sock";
 const INSTALLED: &str = "/Library/LaunchDaemons/io.localproxy.manager.plist";
-const MANAGER_PLIST: &str = include_str!("../../../launchd/io.localproxy.manager.plist");
-const TUN_PLIST: &str = include_str!("../../../launchd/io.localproxy.singbox-tun.plist");
+const MANAGER_PLIST: &str = include_str!("../../../../launchd/io.localproxy.manager.plist");
+const TUN_PLIST: &str = include_str!("../../../../launchd/io.localproxy.singbox-tun.plist");
 const JOB_SCRIPT: &str = concat!(
-    include_str!("../../../scripts/sing-box-job.sh"),
+    include_str!("../../../../scripts/sing-box-job.sh"),
     "\n",
-    include_str!("../../../scripts/sing-box-tun.sh")
+    include_str!("../../../../scripts/sing-box-tun.sh")
 );
 const LIMIT: u64 = 8 << 20;
 const PROTOCOL_VERSION: &str = "22";
@@ -114,9 +114,9 @@ fn installer(action: &str) -> Result<()> {
     let mut cmd = Command::new("/usr/bin/osascript");
     cmd.args([
         "-e",
-        include_str!("../../../scripts/sing-box-admin.applescript"),
+        include_str!("../../../../scripts/sing-box-admin.applescript"),
         "--",
-        include_str!("../../../scripts/sing-box-manager.sh"),
+        include_str!("../../../../scripts/sing-box-manager.sh"),
         "local-proxy-manager",
         action,
     ])
@@ -263,6 +263,20 @@ impl HelperStatus {
             Self::Reload => "运行中的 TUN 待更新",
         }
     }
+}
+
+pub(crate) fn bundled_status() -> Result<&'static str> {
+    let exe = std::env::current_exe()?;
+    let Some(bundle) = app_bundle(&exe) else {
+        return setup_status();
+    };
+    let build = output(
+        Command::new("/usr/bin/plutil")
+            .args(["-extract", "WayloomTUNBuild", "raw", "-o", "-", "--"])
+            .arg(bundle.join("Contents/Info.plist")),
+    )
+    .context("无法读取随包 TUN 服务版本")?;
+    Ok(helper_status(Some(build.trim()))?.label())
 }
 
 pub fn setup_status() -> Result<&'static str> {

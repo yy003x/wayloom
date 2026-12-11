@@ -136,19 +136,17 @@ namespace Wayloom {
         }
         void Download(bool refresh) {
             string url=subscription.Text.Trim();
+            string sourceId=null;
             if(refresh) {
                 var p=Runtime.Json.Deserialize<Dictionary<string,object>>(saved);
                 object sub;
                 if(!p.TryGetValue("subscription",out sub)) throw new InvalidOperationException("尚未保存订阅。");
-                url=(string)((Dictionary<string,object>)sub)["url"];
+                sourceId=(string)((Dictionary<string,object>)sub)["id"];
             }
-            Uri u;
-            if(!Uri.TryCreate(url,UriKind.Absolute,out u) || u.Scheme!="https" || url.IndexOfAny(new[]{'"','\\','\r','\n'})>=0)
-                throw new ArgumentException("请输入有效的 HTTPS 订阅地址。");
             Preview(()=>{
-                string data=Runtime.Run(Runtime.Curl,new[]{"-q","--globoff","--silent","--show-error","--fail","--location",
-                    "--proto","=https","--proto-redir","=https","--max-filesize","4194304","--max-time","30","--config","-"},"url = \""+url+"\"\n");
-                return runtime.Import(data,url,refresh);
+                var source=new Dictionary<string,string>{{refresh?"source_id":"url",refresh?sourceId:url}};
+                string data=Runtime.Run(Runtime.Helper,new[]{"desktop","fetch-subscription"},Runtime.Json.Serialize(source));
+                return runtime.Import(data,refresh?null:url,refresh,sourceId);
             });
         }
         void CheckCorp(bool automatic) {
@@ -182,10 +180,21 @@ namespace Wayloom {
     static class Program {
         [STAThread] static int Main(string[] args) {
             try {
+                if(args.Length!=0) {
+                    Console.SetIn(new StreamReader(Console.OpenStandardInput(),Runtime.Utf8));
+                    Console.SetOut(new StreamWriter(Console.OpenStandardOutput(),Runtime.Utf8){AutoFlush=true});
+                    Console.SetError(new StreamWriter(Console.OpenStandardError(),Runtime.Utf8){AutoFlush=true});
+                }
+                if(args.Length>=1 && (args[0]=="--desktop-session" || args[0]=="--desktop-call")) {
+                    return DesktopSession.MainAction(args);
+                }
                 if(args.Length==2 && args[0]=="--proxy-guard"){ProxySettings.Guard(Int32.Parse(args[1]));return 0;}
                 bool first;
                 using(var instance=new Mutex(true,@"Local\Wayloom.Tray."+System.Security.Principal.WindowsIdentity.GetCurrent().User.Value,out first)) {
-                    if(!first) {MessageBox.Show("Wayloom 已在运行，请从通知区域打开。");return 0;}
+                    if(!first) {
+                        if(args.Length!=0) throw new InvalidOperationException("请先退出已打开的 Wayloom 托盘。");
+                        MessageBox.Show("Wayloom 已在运行，请从通知区域打开。");return 0;
+                    }
                     Runtime.Init();
                     ProxySettings.Recover();
                     if((args.Length==2 || args.Length==3) && args[0]=="--check-corplink") {

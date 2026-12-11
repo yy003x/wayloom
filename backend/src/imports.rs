@@ -1,4 +1,5 @@
 mod clash;
+mod subscription;
 #[cfg(not(windows))]
 use crate::{ApplyMode, Change};
 use crate::{
@@ -13,6 +14,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     time::{SystemTime, UNIX_EPOCH},
 };
+pub use subscription::fetch_subscription;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -27,7 +29,7 @@ pub struct Subscription {
     pub template: Template,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportRequest {
     pub data: String,
@@ -122,7 +124,7 @@ fn outlet_label(profile: &Profile, tag: &str) -> String {
         .unwrap_or_else(|| tag.into())
 }
 
-fn live_selected_label(profile: &Profile, state: &Value) -> Result<String> {
+pub(crate) fn live_selected_label(profile: &Profile, state: &Value) -> Result<String> {
     let member = state["proxies"]["selected"]["now"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -142,7 +144,7 @@ impl Controller {
         let source = self.profile()?.subscription.context("尚未保存订阅")?;
         ensure!(
             expected.is_none_or(|id| id == source.id),
-            "订阅来源已更改，请重新下载"
+            crate::desktop::Failure::new("source_changed", "订阅来源已更改，请重新下载")
         );
         let url = source
             .url
@@ -155,13 +157,30 @@ impl Controller {
         Ok(url.to_owned())
     }
 
+    pub(crate) fn prepare_refresh(&self, source_id: &str) -> Result<ImportRequest> {
+        let url = self.subscription_url(Some(source_id))?;
+        let mut request = ImportRequest {
+            data: fetch_subscription(&url)?,
+            source_id: Some(source_id.to_owned()),
+            refresh: true,
+            ..Default::default()
+        };
+        let preview = self.preview_import(&request)?;
+        ensure!(
+            preview["issues"].as_array().is_some_and(Vec::is_empty),
+            "订阅更新需要确认，请在节点规则页重新预览"
+        );
+        request.base = Some(preview["base"].as_str().context("缺少配置版本")?.to_owned());
+        Ok(request)
+    }
+
     fn import_candidate(&self, req: &ImportRequest) -> Result<Candidate> {
         ensure!(req.data.len() <= 4 << 20, "导入文件超过 4 MiB");
         let text = self.profile_text()?;
         let base = crate::profile_revision(&text);
         ensure!(
             req.base.as_ref().is_none_or(|expected| expected == &base),
-            "本地配置已变化，请重新预览"
+            crate::desktop::Failure::new("profile_conflict", "本地配置已变化，请重新预览")
         );
         let current: Profile = serde_json::from_str(&text)?;
         let mut issues = Vec::new();
@@ -178,12 +197,14 @@ impl Controller {
                 .get("rules")
                 .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty));
         let policy = if req.refresh {
-            let source = current.subscription.as_ref().context("尚未保存订阅")?;
+            let source = current.subscription.as_ref().ok_or_else(|| {
+                crate::desktop::Failure::new("source_changed", "原订阅已移除，请重新选择来源")
+            })?;
             ensure!(
                 req.source_id.as_ref() == Some(&source.id)
                     && req.url.as_ref().is_none_or(|url| valid_url(url)
                         && format!("{:x}", Sha256::digest(url.as_bytes())) == source.id),
-                "订阅来源已更改，请重新下载"
+                crate::desktop::Failure::new("source_changed", "订阅来源已更改，请重新下载")
             );
             source.template
         } else {
@@ -378,30 +399,23 @@ impl Controller {
         })
     }
 
-    #[cfg(not(windows))]
     pub fn preview_import(&self, req: &ImportRequest) -> Result<Value> {
         let mut c = self.import_candidate(req)?;
         if c.issues.is_empty()
-            && let Err(e) = self
-                .snapshot(c.profile.clone())
-                .and_then(|s| self.check_snapshot(&s))
+            && let Err(e) = self.check_import_profile(&c.profile)
         {
             c.issues.push(format!("内核校验失败：{e}"));
         }
         let fallback = c.profile.effective_fallback();
-        let mut live_member = None;
-        let mut live_note = None;
-        if fallback == "selected" {
+        let (live_member, live_note) = if fallback == "selected" {
             // 候选与运行配置可能来自不同订阅，分别用各自的快照取得成员名称。
-            let live = self.selection_context().and_then(|context| {
-                let (active, state, _) = context.context("运行中的后台不支持读取出口选择")?;
-                live_selected_label(&active.profile, &state)
-            });
-            match live {
-                Ok(name) => live_member = Some(name),
-                Err(e) => live_note = Some(format!("{e:#}")),
+            match self.import_live_selection() {
+                Ok(name) => (Some(name), None),
+                Err(e) => (None, Some(format!("{e:#}"))),
             }
-        }
+        } else {
+            (None, None)
+        };
         let effective = if c.profile.mode.is_rule() {
             c.profile.rules.len() + c.profile.local_rules.len()
         } else {
@@ -417,6 +431,17 @@ impl Controller {
         )
     }
     #[cfg(not(windows))]
+    fn check_import_profile(&self, profile: &Profile) -> Result<()> {
+        self.check_snapshot(&self.snapshot(profile.clone())?)
+    }
+    #[cfg(not(windows))]
+    fn import_live_selection(&self) -> Result<String> {
+        let (active, state, _) = self
+            .selection_context()?
+            .context("运行中的后台不支持读取出口选择")?;
+        live_selected_label(&active.profile, &state)
+    }
+    #[cfg(not(windows))]
     pub fn apply_import(&self, req: ImportRequest) -> Result<String> {
         Change::Import(req).submit()
     }
@@ -427,7 +452,7 @@ impl Controller {
             ensure!(req.base.is_some(), "补录凭据前请先预览端点");
             ensure!(
                 c.supplied == req.credentials.len(),
-                "凭据端点已变化，请重新预览"
+                crate::desktop::Failure::new("endpoint_changed", "凭据端点已变化，请重新预览")
             );
         }
         Ok(c.profile)
@@ -481,6 +506,31 @@ mod tests {
             credentials: BTreeMap::new(),
             template: Template::Original,
         }
+    }
+
+    #[test]
+    fn previewed_import_persists_and_an_old_receipt_cannot_replace_it() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let c = controller(dir.path(), &empty_profile()?)?;
+        let mut req = request(
+            "proxies:\n  - {name: imported, type: socks5, server: 127.0.0.1, port: 12080}\nrules:\n  - MATCH,imported",
+        );
+        let preview = c.preview_import(&req)?;
+        assert_eq!(preview["issues"], json!([]));
+        req.base = Some(preview["base"].as_str().unwrap().to_owned());
+        let _lock = c.lock()?;
+        let candidate = c.imported_profile(&req)?;
+        // 隔离目录只验收真实内核校验和个人配置事务，系统托管由 launchd 回归覆盖。
+        c.with_saved_profile(Some(&candidate), || c.check())?;
+        assert_eq!(c.desktop_profile()?["nodes"][0]["tag"], "imported");
+        let saved = c.profile_text()?;
+        let conflict = c.imported_profile(&req).err().context("应拒绝旧预览")?;
+        assert_eq!(
+            crate::desktop::Failure::from_error(&conflict).code,
+            "profile_conflict"
+        );
+        assert_eq!(c.profile_text()?, saved);
+        Ok(())
     }
 
     #[test]

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Bundle)
+param([Parameter(Mandatory)][string]$Bundle, [switch]$SharedDesktop)
 $ErrorActionPreference = 'Stop'
 $bundle = (Resolve-Path $Bundle).Path
 $state = Join-Path $env:LOCALAPPDATA 'Wayloom'
@@ -13,7 +13,7 @@ $before = Proxy-State
 $p = Start-Process "$bundle/Wayloom.exe" -PassThru
 try {
     $limit = [DateTime]::UtcNow.AddSeconds(15)
-    # WinForms 初始化中也会创建无标题窗口，等待实际控制面板完成显示。
+    # 等待真实主窗口，排除初始化时创建的无标题窗口。
     while (!$p.HasExited -and $p.MainWindowTitle -ne 'Wayloom · 织路' -and [DateTime]::UtcNow -lt $limit) {
         Start-Sleep -Milliseconds 250
         $p.Refresh()
@@ -21,7 +21,59 @@ try {
     if ($p.MainWindowTitle -ne 'Wayloom · 织路') { throw "未找到 Wayloom 控制面板：$($p.MainWindowTitle)" }
     if ((Get-FileHash $profilePath).Hash -ne (Get-FileHash "$bundle/profile.default.json").Hash) { throw '首次启动未写入随包初始配置' }
     Write-Host "首次启动 OK: $($p.MainWindowTitle)"
+    $cli = Join-Path $bundle 'wayloom-cli.exe'
+    if ($SharedDesktop) {
+        $about = & $cli desktop about | ConvertFrom-Json
+        if ($LASTEXITCODE -or $about.platform -ne 'windows') { throw '共享桌面无法读取 Rust 后端版本' }
+        $password = [Guid]::NewGuid().ToString('N')
+        $data = "proxies:`n  - {name: desktop-import, type: socks5, server: 127.0.0.1, port: 17121, username: ci-user, password: $password}`nrules:`n  - MATCH,desktop-import"
+        $request = @{data=$data;template='original'}
+        $preview = $request | ConvertTo-Json -Compress | & $cli desktop preview-import | ConvertFrom-Json
+        if ($LASTEXITCODE -or $preview.nodes -ne 1 -or $preview.issues.Count) { throw '桌面导入预览失败' }
+        $request.base = $preview.base
+        $request | ConvertTo-Json -Compress | & $cli desktop apply-import
+        if ($LASTEXITCODE -or (Get-Content $profilePath -Raw | ConvertFrom-Json).nodes[0].tag -ne 'desktop-import') { throw '桌面导入未保存' }
+        $saved = (Get-FileHash $profilePath).Hash
+        $conflict = $request | ConvertTo-Json -Compress | & $cli desktop apply-import 2>&1 | Out-String
+        if (!$LASTEXITCODE -or $conflict -notmatch 'profile_conflict' -or (Get-FileHash $profilePath).Hash -ne $saved) { throw '旧预览未被正确拒绝' }
+        $desktopProfile = & $cli desktop profile | ConvertFrom-Json
+        $probe = @{target='direct'; kind='latency'; revision=$desktopProfile.revision; url='https://example.com/'} | ConvertTo-Json -Compress
+        $speed = $probe | & $cli desktop speed | ConvertFrom-Json
+        $sample = $speed.results[0]
+        if ($LASTEXITCODE -or $sample.delay_ms -lt 1 -or $sample.reused -isnot [bool]) { throw "节点延迟探测失败：$($sample.error)" }
+
+        & $cli desktop start
+        if ($LASTEXITCODE) { throw '共享会话启动 mixed 失败' }
+        try {
+            $previous = ('null' | & $cli desktop outlets | ConvertFrom-Json).revision
+            $cred = @{tag='desktop-import'; account=$desktopProfile.nodes[0].account; password=$null}
+            $cred | ConvertTo-Json -Compress | & $cli desktop credential
+            if ($LASTEXITCODE) { throw '删除测试节点凭据失败' }
+            $rejected = & $cli desktop restart 2>&1 | Out-String
+            if (!$LASTEXITCODE -or $rejected -notmatch '密码') { throw '无效候选配置未在重启前被拒绝' }
+            $stillRunning = ('null' | & $cli desktop outlets | ConvertFrom-Json).revision
+            if ($LASTEXITCODE -or !$previous -or $stillRunning -ne $previous) { throw '无效配置中断了原代理' }
+            $cred.password = $password
+            $cred | ConvertTo-Json -Compress | & $cli desktop credential
+            if ($LASTEXITCODE) { throw '恢复测试节点凭据失败' }
+            & $cli desktop restart
+            if ($LASTEXITCODE) { throw '有效配置未能重启' }
+            $current = ('null' | & $cli desktop outlets | ConvertFrom-Json).revision
+            if ($LASTEXITCODE -or !$current -or $current -eq $previous) { throw '成功重启后未建立新会话' }
+        } finally { & $cli desktop stop }
+    } else {
+        $elapsed = [Diagnostics.Stopwatch]::StartNew()
+        $legacy = & $cli status 2>&1 | Out-String
+        if (!$LASTEXITCODE -or $legacy -notmatch 'WinForms' -or $elapsed.Elapsed.TotalSeconds -gt 10) { throw '原生托盘未及时提示使用原生面板' }
+    }
 } finally { if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() } }
+if ($SharedDesktop) {
+    $owner = Get-Process -Name Wayloom.Platform -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $bundle 'Wayloom.Platform.exe') }
+    foreach ($process in $owner) {
+        if (!$process.WaitForExit(20000)) { throw '关闭宿主后控制进程未退出' }
+    }
+    Copy-Item "$bundle/profile.default.json" $profilePath -Force
+}
 $base = Get-Content $profilePath -Raw | ConvertFrom-Json
 foreach ($mode in @('mixed','system','tun')) {
     $base.system_proxy = $mode -eq 'system'

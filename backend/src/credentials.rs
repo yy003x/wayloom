@@ -43,15 +43,6 @@ impl Node {
 }
 
 impl Controller {
-    pub fn shareable_profile(&self) -> Result<Profile> {
-        let mut profile = self.profile()?;
-        for node in &mut profile.nodes {
-            node.password = None;
-        }
-        profile.subscription = None;
-        Ok(profile)
-    }
-
     pub fn credential_accounts(&self) -> Result<BTreeMap<String, String>> {
         Self::accounts_for(&self.profile()?)
     }
@@ -80,18 +71,7 @@ impl Controller {
     pub fn update_password(&self, tag: &str, expected: &str, value: Option<&str>) -> Result<()> {
         let _lock = self.lock()?;
         let mut profile = self.profile()?;
-        let node = profile
-            .nodes
-            .iter_mut()
-            .find(|n| n.tag == tag && n.requires_secret())
-            .context("请先选择需要认证的节点")?;
-        ensure!(
-            node.endpoint_key()? == expected,
-            "节点端点已变化，请重新读取并确认"
-        );
-        ensure!(value.is_none_or(|v| !v.is_empty()), "请填写节点密码或 UUID");
-        node.password = value.map(str::to_owned);
-        // 允许逐个补填密码。运行中的服务在用户应用完整配置时一起更新。
+        crate::edit::change_password(&mut profile, tag, expected, value)?;
         private_write(
             self.profile_location(),
             &serde_json::to_vec_pretty(&profile)?,

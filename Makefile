@@ -16,7 +16,7 @@ actions_colima := start stop
 actions_corplink := start stop stop-all auth check logs build rollback
 actions_watchdog := enable disable
 actions_sing-box := start stop apply check logs tun-check tun-on tun-off proxy-on proxy-off profile connections password trace latency-test speed-test install-helper uninstall-helper
-actions_build := app local-dmg dmg
+actions_build := app desktop local-dmg dmg
 actions_help := all
 actions_test := all tun images live updates
 
@@ -44,7 +44,11 @@ ifeq ($(action),)
 	@/bin/bash scripts/help.sh $(group)
 else
 ifeq ($(group),build)
+ifeq ($(action),desktop)
+	@/bin/bash scripts/package/desktop-macos.sh
+else
 	@/bin/bash scripts/package/macos.sh $(action)
+endif
 else ifeq ($(group),sing-box)
 	@/bin/bash scripts/sing-box.sh sing-box $(action)
 else

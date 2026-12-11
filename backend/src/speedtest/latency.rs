@@ -1,10 +1,23 @@
-use super::{Controller, macos};
+use super::Controller;
+#[cfg(not(windows))]
+use super::macos;
+#[cfg(windows)]
+#[path = "../platform/windows/latency.rs"]
+mod windows;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    fs::{File, Permissions},
-    io::{ErrorKind, Read, Seek, Write},
+    fs::File,
+    io::{Read, Seek, Write},
+    process::{Child, Command},
+    thread,
+    time::{Duration, Instant},
+};
+#[cfg(not(windows))]
+use std::{
+    fs::Permissions,
+    io::ErrorKind,
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::{
@@ -13,10 +26,9 @@ use std::{
             process::CommandExt,
         },
     },
-    process::{Child, Command},
-    thread,
-    time::{Duration, Instant},
 };
+#[cfg(windows)]
+use windows::via_outbound;
 
 const DEFAULT_URL: &str = "http://cp.cloudflare.com/generate_204";
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -35,6 +47,7 @@ impl Drop for ProbeChild {
     }
 }
 
+#[cfg(not(windows))]
 fn connect_outbound(
     config: &File,
     tag: &str,
@@ -63,42 +76,7 @@ fn connect_outbound(
     Ok(ProbeChild(command.spawn()?))
 }
 
-pub(super) fn dial_address(url: &str) -> Result<String> {
-    let (scheme, rest) = url.split_once("://").context("延迟测试需要 HTTP(S) 地址")?;
-    let port = match scheme {
-        "http" => 80,
-        "https" => 443,
-        _ => bail!("延迟测试需要 HTTP(S) 地址"),
-    };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    ensure!(
-        !host.is_empty()
-            && !host.contains('@')
-            && !host.starts_with(':')
-            && !url.contains('\\')
-            && !url.chars().any(|c| c.is_control() || c.is_whitespace()),
-        "延迟测试需要无凭据的 HTTP(S) 地址"
-    );
-    if let Some(literal) = host.strip_prefix('[') {
-        let (ip, suffix) = literal.split_once(']').context("无效的 IPv6 地址")?;
-        ip.parse::<std::net::Ipv6Addr>()
-            .context("无效的 IPv6 地址")?;
-        if suffix.is_empty() {
-            return Ok(format!("{host}:{port}"));
-        }
-        suffix
-            .strip_prefix(':')
-            .context("无效的地址端口")?
-            .parse::<u16>()
-            .context("无效的地址端口")?;
-    } else if let Some((name, explicit)) = host.split_once(':') {
-        ensure!(!name.is_empty(), "缺少测试主机名");
-        explicit.parse::<u16>().context("无效的地址端口")?;
-    } else {
-        return Ok(format!("{host}:{port}"));
-    }
-    Ok(host.to_owned())
-}
+use super::dial_address;
 
 #[derive(Serialize)]
 struct Transfer {
@@ -183,11 +161,12 @@ fn head_requests(url: &str) -> Result<Command> {
     let mut input = tempfile::tempfile()?;
     // 自定义网址可能带查询参数，只把内容通过匿名文件交给 curl。
     let quoted = serde_json::to_string(url)?;
+    let sink = if cfg!(windows) { "NUL" } else { "/dev/null" };
     for _ in 0..2 {
-        writeln!(input, "output = \"/dev/null\"\nurl = {quoted}")?;
+        writeln!(input, "output = \"{sink}\"\nurl = {quoted}")?;
     }
     input.rewind()?;
-    let mut curl = Command::new("/usr/bin/curl");
+    let mut curl = Command::new(crate::desktop::curl()?);
     // 给快连接的出口采样留出时间，curl 的单次传输计时排除两次 HEAD 之间的间隔。
     curl.args([
         "-q",
@@ -236,6 +215,7 @@ fn measure(mut curl: Command, mut connect: impl FnMut(&File) -> Result<()>) -> R
     measured_transfer(&metrics, &String::from_utf8_lossy(&diagnostics))
 }
 
+#[cfg(not(windows))]
 fn via_outbound(cfg: Value, tag: &str, url: &str) -> Result<Transfer> {
     let address = dial_address(url)?;
     // 使用短路径的私有 Unix 套接字，避免系统 TMPDIR 超过 sockaddr_un 的长度。
@@ -292,7 +272,14 @@ impl Controller {
 
     pub fn website_latency(&self, inlet: &str, url: &str) -> Result<Value> {
         let transfer = if inlet == "direct" {
+            #[cfg(not(windows))]
             let iface = crate::platform::ipv6::primary_physical_interface()?;
+            #[cfg(windows)]
+            let iface = self
+                .physical_interfaces()?
+                .into_iter()
+                .next()
+                .context("没有可用的物理网卡")?;
             // 域名解析与数据连接同时绑定系统当前物理出口，避免被正在运行的 TUN 再次分流。
             via_outbound(
                 json!({

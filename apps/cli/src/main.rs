@@ -1,7 +1,8 @@
 use anyhow::{Context, Result, bail, ensure};
-use std::io::{Read, Write, stdin};
-use std::process::{Command, Stdio};
-use wayloom_backend::imports::{ImportRequest, Template, template_draft, valid_url};
+use std::io::{Read, stdin};
+use wayloom_backend::imports::{
+    ImportRequest, Template, fetch_subscription as subscription, template_draft,
+};
 use wayloom_backend::{Controller, NetworkSwitch};
 fn read_input(limit: u64) -> Result<String> {
     let mut s = String::new();
@@ -11,52 +12,17 @@ fn read_input(limit: u64) -> Result<String> {
 }
 fn main() {
     if let Err(e) = run() {
-        eprintln!("{e:#}");
+        desktop::report(&e);
         std::process::exit(1);
     }
 }
 
-fn subscription(url: &str) -> Result<String> {
-    ensure!(valid_url(url), "订阅需要有效的 HTTPS 地址");
-    // 通过标准输入传递私有订阅地址，下载成功后才交给与本地文件相同的校验和应用流程。
-    let mut child = Command::new("/usr/bin/curl")
-        .args([
-            "-q",
-            "--globoff",
-            "--silent",
-            "--fail",
-            "--location",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-time",
-            "30",
-            "--max-filesize",
-            "4194304",
-            "--config",
-            "-",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    writeln!(child.stdin.take().unwrap(), "url = \"{url}\"")?;
-    let mut data = Vec::new();
-    child
-        .stdout
-        .take()
-        .unwrap()
-        .take(4194305)
-        .read_to_end(&mut data)?;
-    let ok = child.wait()?.success();
-    ensure!(data.len() <= 4194304 && ok, "订阅下载失败或超过 4 MiB");
-    Ok(String::from_utf8(data)?)
-}
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let cmd: Vec<_> = args.iter().map(String::as_str).collect();
     use wayloom_backend::{manager, service};
     match cmd.as_slice() {
+        ["desktop", action] => return desktop::run(action),
         ["--version"] => {
             println!("wayloom {}", env!("CARGO_PKG_VERSION"));
             return Ok(());

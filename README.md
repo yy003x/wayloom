@@ -167,6 +167,8 @@ Wayloom 直接从个人 JSON 读取节点密码、UUID 和订阅地址。供内�
 
 ## 从源码构建
 
+共享桌面使用同一份 React 页面、MZ-GUI 组件和 Rust 后端。macOS 运行 `make build desktop` 构建开发包，`WAYLOOM_SHARED_DESKTOP=1 make build app` 构建含 Sparkle 的完整候选 App。构建命令会打印产物位置。Windows 在仓库根目录运行 `./scripts/package/windows.ps1 -SharedDesktop -OutputDirectory <新目录>`，通过 `Wayloom.exe` 打开面板。飞连所需的 QEMU 和 guest 由 Windows 工作流装入完整 ZIP。共享宿主还需要 Go 1.26 或更高版本，以及 Node.js 24 和 npm。[落地计划与 Windows 11 验收](docs/plans/shared-desktop.md)
+
 在 Apple Silicon Mac 上准备 Xcode、Homebrew 和 Rust 1.89 或更高版本。App 和 Make 共用 Rust 控制程序。Make 优先使用已安装的 Wayloom，也可在没有安装 App 时从源码构建 CLI。
 
 飞连在 `default` 实例运行。源码编译飞连镜像、打包和常规容器测试默认使用独立的 `wayloom-build` 实例。第一次需要 Docker 时，脚本会以 2 个 CPU、4 GiB 内存、20 GiB 磁盘创建它，以后按需启动并复用镜像。已安装的 App 使用飞连时只需日常实例。

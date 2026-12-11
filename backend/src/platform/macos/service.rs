@@ -237,7 +237,7 @@ pub(crate) fn api(job: &str, port: u16, secret: &str, endpoint: &str) -> Result<
     api_for_pid(pid, port, secret, endpoint)
 }
 
-pub(super) fn api_for_pid(pid: u32, port: u16, secret: &str, endpoint: &str) -> Result<Value> {
+pub(crate) fn api_for_pid(pid: u32, port: u16, secret: &str, endpoint: &str) -> Result<Value> {
     let socket = TcpStream::connect(("127.0.0.1", port))?;
     socket.set_read_timeout(Some(Duration::from_secs(2)))?;
     socket.set_write_timeout(Some(Duration::from_secs(1)))?;
@@ -423,25 +423,7 @@ pub(crate) fn tun_api(endpoint: &str) -> Result<Value> {
     reply.map_err(anyhow::Error::msg)
 }
 
-pub(crate) fn outbound_chain<'a>(state: &'a Value, mut tag: &'a str) -> Result<Vec<&'a str>> {
-    let proxies = state["proxies"].as_object().context("控制端未返回出口组")?;
-    let mut chain = Vec::new();
-    loop {
-        ensure!(!chain.contains(&tag), "出口组选择形成循环");
-        chain.push(tag);
-        if tag == "direct" {
-            return Ok(chain);
-        }
-        let proxy = proxies
-            .get(tag)
-            .with_context(|| format!("控制端缺少出口 {tag}"))?;
-        match proxy["now"].as_str() {
-            Some("") => anyhow::bail!("出口组 {tag} 尚未选中节点"),
-            Some(next) => tag = next,
-            None => return Ok(chain),
-        }
-    }
-}
+pub(crate) use crate::diagnostics::outbound_chain;
 
 #[cfg(test)]
 mod tests {

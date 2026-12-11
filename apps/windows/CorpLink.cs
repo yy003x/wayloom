@@ -130,13 +130,17 @@ namespace Wayloom {
         }
 
         internal static string Start(string company,bool usePassword=false,string account="",string password="") {
+            return Connect(company,usePassword,account,password,false);
+        }
+        internal static string Connect(string company,bool usePassword,string account,string password,bool reconfigure) {
             company = company.Trim();
             if (company.Length==0 || company.Length>200) throw new ArgumentException("请输入飞连企业识别码。");
-            if (vm!=null && !vm.HasExited) {
+            if (!reconfigure && vm!=null && !vm.HasExited) {
                 if (active!=company || HasPassword(company)!=usePassword || account!="" || password!="")
                     throw new InvalidOperationException("请先停止当前飞连，再切换企业或登录方式。");
                 return "飞连已在运行。";
             }
+            string record=usePassword ? PasswordRecord(company,account.Trim(),password) : null;
             Stop();
             EnsurePort(1080); EnsurePort(18080);
             string dir = Folder(company);
@@ -145,7 +149,6 @@ namespace Wayloom {
             owner=File.Open(Path.Combine(Root,"vm.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
             try {
                 active=company; booted=false; log=Path.Combine(dir,"vm.log");
-                string record=usePassword ? PasswordRecord(company,account.Trim(),password) : null;
                 string loginId=record==null ? "tps" : Runtime.Json.Deserialize<Dictionary<string,string>>(record)["id"];
                 PrepareDisk(disk);
                 PrepareSeed(dir,company,seed,loginId);

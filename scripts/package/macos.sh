@@ -42,14 +42,23 @@ cp config/sing-box/rules/*.txt "$bundle/Resources/rule-data/"
 cp packaging/macos/GPL-3.0.txt "$prefix/.brew/sing-box.rb" "$prefix/sbom.spdx.json" "$bundle/Resources/"
 /bin/bash "$root/scripts/package/corplink.sh" "$bundle/Resources/corplink"
 sparkle=$(/bin/bash "$root/scripts/package/sparkle.sh")
-xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
-    -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' \
-    -file-prefix-map "$root=/src/wayloom" apps/macos/app/*.swift apps/macos/health/{types,tool,ipcheck}.swift -o "$bundle/MacOS/Wayloom"
+mkdir "$bundle/Frameworks"
+if [[ ${WAYLOOM_SHARED_DESKTOP:-0} == 1 ]]; then
+    /bin/bash scripts/package/shared-host.sh "$bundle/MacOS/Wayloom"
+    cp apps/desktop/frontend/packages/MZ-GUI-LICENSE "$bundle/Resources/"
+    xcrun --sdk macosx swiftc -O -target arm64-apple-macos15.0 -emit-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
+        -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker '@loader_path' \
+        -file-prefix-map "$root=/src/wayloom" apps/macos/app/updatechecker.swift apps/macos/updates/bridge.swift \
+        -o "$bundle/Frameworks/libWayloomUpdates.dylib"
+else
+    xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
+        -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' \
+        -file-prefix-map "$root=/src/wayloom" apps/macos/app/*.swift apps/macos/health/{types,tool,ipcheck}.swift -o "$bundle/MacOS/Wayloom"
+fi
 xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
     -file-prefix-map "$root=/src/wayloom" apps/macos/health/{types,tool,probe}.swift \
     -o "$bundle/Helpers/wayloom-health"
 python3 "$root/scripts/package/bundle.py" "$bundle" "$mode"
-mkdir "$bundle/Frameworks"
 ditto "$sparkle/Sparkle.framework" "$bundle/Frameworks/Sparkle.framework"
 cp "$sparkle/LICENSE" "$bundle/Resources/Sparkle-LICENSE"
 sign_app "$app" "$stage"

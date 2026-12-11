@@ -1,7 +1,9 @@
+#[cfg(not(windows))]
 mod exit_ip;
+mod group;
 mod latency;
 
-use crate::{Controller, Snapshot, config::RoutingMode, platform::macos};
+use crate::{Controller, Snapshot, config::RoutingMode};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -12,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum ExitTestKind {
     Latency,
@@ -27,13 +29,68 @@ pub struct PanelExitTest {
     revision: String,
 }
 
+pub(crate) fn dial_address(url: &str) -> Result<String> {
+    let (scheme, rest) = url.split_once("://").context("延迟测试需要 HTTP(S) 地址")?;
+    let port = match scheme {
+        "http" => 80,
+        "https" => 443,
+        _ => bail!("延迟测试需要 HTTP(S) 地址"),
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    ensure!(
+        !host.is_empty()
+            && !host.contains('@')
+            && !host.starts_with(':')
+            && !url.contains('\\')
+            && !url.chars().any(|c| c.is_control() || c.is_whitespace()),
+        "延迟测试需要无凭据的 HTTP(S) 地址"
+    );
+    if let Some(literal) = host.strip_prefix('[') {
+        let (ip, suffix) = literal.split_once(']').context("无效的 IPv6 地址")?;
+        ip.parse::<std::net::Ipv6Addr>()
+            .context("无效的 IPv6 地址")?;
+        if suffix.is_empty() {
+            return Ok(format!("{host}:{port}"));
+        }
+        suffix
+            .strip_prefix(':')
+            .context("无效的地址端口")?
+            .parse::<u16>()
+            .context("无效的地址端口")?;
+    } else if let Some((name, explicit)) = host.split_once(':') {
+        ensure!(!name.is_empty(), "缺少测试主机名");
+        explicit.parse::<u16>().context("无效的地址端口")?;
+    } else {
+        return Ok(format!("{host}:{port}"));
+    }
+    Ok(host.to_owned())
+}
+
+#[cfg(not(windows))]
+use crate::platform::macos;
+#[cfg(not(windows))]
+pub(crate) use macos::kernel;
+#[cfg(windows)]
+pub(crate) fn kernel() -> Result<std::path::PathBuf> {
+    Ok(std::env::current_exe()?.with_file_name("sing-box.exe"))
+}
+
 pub fn validate_latency_url(url: &str) -> Result<()> {
-    latency::dial_address(url).map(|_| ())
+    dial_address(url).map(|_| ())
+}
+
+pub(crate) fn probe_input(config: &Value) -> Result<std::fs::File> {
+    // sing-box 的 stdin 配置源两端均可用，进程终止后匿名文件由系统回收。
+    let mut file = tempfile::tempfile()?;
+    serde_json::to_writer(&file, config)?;
+    file.rewind()?;
+    Ok(file)
 }
 
 impl Controller {
     pub fn panel_exit_test(&self, test: PanelExitTest) -> Result<Option<Value>> {
         let text = {
+            #[cfg(not(windows))]
             let _lock = self.lock()?;
             self.profile_text()?
         };
@@ -52,6 +109,7 @@ impl Controller {
                     Self::measure_bandwidth(config, &test.tag, test.url.as_deref())
                 }
             });
+        #[cfg(not(windows))]
         let _lock = self.lock()?;
         if crate::profile_revision(&self.profile_text()?) != test.revision {
             return Ok(None);
@@ -63,7 +121,7 @@ impl Controller {
         self.node_probe_config(self.unresolved_snapshot(self.profile()?)?, tag)
     }
 
-    fn node_probe_config(&self, mut snapshot: Snapshot, tag: &str) -> Result<Value> {
+    pub(crate) fn node_probe_config(&self, mut snapshot: Snapshot, tag: &str) -> Result<Value> {
         // 只为被测节点读取凭据，沿用正式出口的 DNS、回环绑定和物理网卡选择。
         let p = &mut snapshot.profile;
         p.nodes.retain(|node| node.tag == tag);
@@ -79,14 +137,10 @@ impl Controller {
         p.local_rules.clear();
         p.selected = None;
         p.fallback = tag.to_owned();
-        p.validate()?;
-        let mut cfg = snapshot.render()?;
-        Ok(json!({
-            "log": {"level": "error"},
-            "dns": cfg["dns"].take(),
-            "outbounds": cfg["outbounds"].take(),
-            "route": cfg["route"].take(),
-        }))
+        #[cfg(not(windows))]
+        return snapshot.render_probe(macos::LOOPBACK_DEVICE);
+        #[cfg(windows)]
+        self.windows_probe_config(&snapshot)
     }
 
     pub fn speed_test(&self, tag: &str, config_url: Option<&str>) -> Result<Value> {
@@ -94,18 +148,20 @@ impl Controller {
     }
 
     fn measure_bandwidth(config: Value, tag: &str, config_url: Option<&str>) -> Result<Value> {
-        let mut command = Command::new(macos::kernel()?);
-        command.args([
-            "tools",
-            "networkquality",
-            "--disable-color",
-            "-c",
-            "/dev/stdin",
-            "--outbound",
-            tag,
-            "--max-runtime",
-            "10",
-        ]);
+        let mut command = Command::new(kernel()?);
+        command
+            .args([
+                "tools",
+                "networkquality",
+                "--disable-color",
+                "-c",
+                "stdin",
+                "--outbound",
+                tag,
+                "--max-runtime",
+                "10",
+            ])
+            .stdin(probe_input(&config)?);
         if let Some(url) = config_url {
             let host = url
                 .strip_prefix("https://")
@@ -120,12 +176,8 @@ impl Controller {
             );
             command.args(["--config-url", url]);
         }
-        let mut input = tempfile::tempfile()?;
-        serde_json::to_writer(&input, &config)?;
-        input.rewind()?;
         let mut report = tempfile::tempfile()?;
         let mut child = command
-            .stdin(input)
             .stdout(Stdio::null())
             .stderr(report.try_clone()?)
             .spawn()
@@ -203,7 +255,7 @@ fn read_summary(output: &str) -> Result<(u32, Option<Rate<'_>>, Option<Rate<'_>>
     Ok((latency, download, upload))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
     use crate::config::DEFAULT_PROFILE;

@@ -1,6 +1,8 @@
 mod credentials;
+#[path = "platform/macos/mod.rs"]
 mod platform;
-mod speedtest;
+use edit::PanelEdit;
+
 mod storage;
 use anyhow::{Context, Result, bail, ensure};
 pub use platform::{dns, manager, service};
@@ -10,7 +12,7 @@ use platform::{
     tun,
 };
 use serde_json::{Value, json};
-pub use speedtest::{PanelExitTest, validate_latency_url};
+
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -18,8 +20,7 @@ use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use storage::Record;
 
@@ -62,6 +63,7 @@ enum ApplyMode {
     EnableTun,
     Refresh,
     Start,
+    Restart,
 }
 
 impl Change {
@@ -81,74 +83,10 @@ impl Change {
             });
         }
         let result = child.output()?;
-        ensure!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr).trim()
-        );
-        Ok(String::from_utf8(result.stdout)?.trim_end().into())
-    }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum PanelEdit {
-    Changes {
-        tun: Option<bool>,
-        system_proxy: Option<bool>,
-        selected: Option<String>,
-        mode: Option<config::RoutingMode>,
-        #[serde(default)]
-        group_selections: BTreeMap<String, String>,
-    },
-    Replace {
-        base: String,
-        text: String,
-    },
-}
-
-impl PanelEdit {
-    fn merge(self, current: &str) -> Result<Profile> {
-        match self {
-            Self::Changes {
-                tun,
-                system_proxy,
-                selected,
-                mode,
-                group_selections,
-            } => {
-                let mut p: Profile = serde_json::from_str(current)?;
-                if let Some(v) = tun {
-                    p.tun = v;
-                }
-                if let Some(v) = system_proxy {
-                    p.system_proxy = v;
-                }
-                if let Some(v) = selected {
-                    p.selected = Some(v);
-                }
-                if let Some(mode) = mode {
-                    p.mode = mode;
-                }
-                for (tag, selection) in group_selections {
-                    let group = p
-                        .groups
-                        .iter_mut()
-                        .find(|g| g.tag == tag)
-                        .with_context(|| format!("节点组 {tag} 已改变，请重新读取设置"))?;
-                    ensure!(group.url_test.is_none(), "出口组 {tag} 由内核自动测速选择");
-                    group.selected = selection;
-                }
-                Ok(p)
-            }
-            Self::Replace { base, text } => {
-                ensure!(
-                    base == current,
-                    "配置已被其他入口修改，请重新读取后合并编辑"
-                );
-                Ok(serde_json::from_str(&text)?)
-            }
+        if !result.status.success() {
+            return Err(desktop::Failure::from_stderr(&result.stderr));
         }
+        Ok(String::from_utf8(result.stdout)?.trim_end().into())
     }
 }
 
@@ -427,48 +365,51 @@ impl Controller {
         )?;
         os::guard_network(s.profile.tun, s.profile.system_proxy)?;
         os::check_ports(&[s.profile.api_port, s.profile.mixed_port], switching)?;
-        if s.profile.tun {
-            tun::start(s)?;
-            if let Err(e) = self.sync_tun_proxy(&s.profile) {
-                self.stop_service(false)
-                    .with_context(|| format!("设置系统代理失败（{e:#}），撤销启动也失败"))?;
-                return Err(e);
-            }
-            return Ok(());
-        }
-        let runtime = s.render_in(&self.state_dir)?;
-        let timeout = mixed_ready_timeout(&runtime);
-        private_write(&self.path("runtime.json"), &serde_json::to_vec(&runtime)?)?;
-        if let Err(err) = os::start_mixed(&self.state_dir, &self.dir) {
-            if !os::loaded()? {
-                fs::remove_file(self.path("runtime.json"))?;
-            }
-            return Err(err);
-        }
-        // 首次启用在线规则集时，内核需要先下载规则才能开放控制口。
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
-            if self.api(s, "version").is_ok() {
-                if !s.profile.system_proxy {
-                    return Ok(());
-                }
-                match os::system_proxy(s.profile.mixed_port) {
-                    Ok(os::SystemProxy::Active) => return Ok(()),
-                    Ok(os::SystemProxy::Inactive) => {}
-                    Ok(os::SystemProxy::Other) => {
-                        self.stop_mixed()?;
-                        bail!("已有其他 macOS 系统代理，请先关闭后再启用本项目系统代理");
-                    }
-                    Err(err) => {
-                        self.stop_mixed()?;
-                        return Err(err);
+        let runtime = if s.profile.tun {
+            None
+        } else {
+            Some(s.render_in(&self.state_dir)?)
+        };
+        let timeout = runtime
+            .as_ref()
+            .map_or(Duration::from_secs(7), mixed_ready_timeout);
+        proxy::start(timeout, |step| {
+            match step {
+                proxy::Step::Launch if s.profile.tun => tun::start(s)?,
+                proxy::Step::Launch => {
+                    private_write(
+                        &self.path("runtime.json"),
+                        &serde_json::to_vec(runtime.as_ref().context("缺少本地内核运行配置")?)?,
+                    )?;
+                    if let Err(error) = os::start_mixed(&self.state_dir, &self.dir) {
+                        if !os::loaded()? {
+                            fs::remove_file(self.path("runtime.json"))?;
+                        }
+                        return Err(error);
                     }
                 }
+                proxy::Step::Probe => {
+                    let version = self.api(s, "version").unwrap_or(Value::Null);
+                    if !s.profile.tun && s.profile.system_proxy && version["version"].is_string() {
+                        match os::system_proxy(s.profile.mixed_port)? {
+                            os::SystemProxy::Inactive => return Ok(Value::Null),
+                            os::SystemProxy::Other => {
+                                bail!("已有其他 macOS 系统代理，请先关闭后再启用本项目系统代理")
+                            }
+                            os::SystemProxy::Active => {}
+                        }
+                    }
+                    return Ok(version);
+                }
+                proxy::Step::Activate if s.profile.tun => self.sync_tun_proxy(&s.profile)?,
+                proxy::Step::Activate => {}
+                proxy::Step::Rollback if s.profile.tun => {
+                    self.stop_service(false)?;
+                }
+                proxy::Step::Rollback => self.stop_mixed()?,
             }
-            thread::sleep(Duration::from_millis(120));
-        }
-        self.stop_mixed()?;
-        bail!("sing-box 或所请求的系统代理未就绪，见服务日志")
+            Ok(Value::Null)
+        })
     }
     fn stop_snapshot(&self, s: Option<&Snapshot>) -> Result<()> {
         self.release_listener_proxy(s)?;
@@ -607,7 +548,9 @@ impl Controller {
     fn apply_action(&self, op: &str, edit: Option<&str>) -> Result<String> {
         match op {
             "stop" => return self.stop_service(true),
-            "panel-sync-helper" => return self.sync_installed_helper(),
+            "panel-sync-helper" | "panel-install-helper" => {
+                return self.sync_installed_helper(op == "panel-install-helper");
+            }
             "panel-tun-on" => {
                 manager::install_for_app()?;
                 return self.apply_network(NetworkSwitch::Tun, Some(true));
@@ -621,11 +564,15 @@ impl Controller {
         };
         let mode = match op {
             "start" => ApplyMode::Start,
-            "panel-start" => {
+            "panel-start" | "panel-restart" => {
                 if p.tun && (!self.is_enabled()? || self.stop_record()?.is_some()) {
                     manager::install_for_app()?;
                 }
-                ApplyMode::Start
+                if op == "panel-restart" {
+                    ApplyMode::Restart
+                } else {
+                    ApplyMode::Start
+                }
             }
             "apply" => ApplyMode::Apply,
             _ => bail!("未知操作"),
@@ -633,8 +580,10 @@ impl Controller {
         self.apply_profile(p, mode, edit.is_some())
     }
 
-    fn sync_installed_helper(&self) -> Result<String> {
-        if !manager::update_if_installed()? {
+    fn sync_installed_helper(&self, install_missing: bool) -> Result<String> {
+        if install_missing {
+            manager::install()?;
+        } else if !manager::update_if_installed()? {
             return Ok("首次开启 TUN 时将安装服务".into());
         }
         // 在配置锁内核对实时状态。同步 App 时不能开启已停止的 TUN 或写入启动偏好。
@@ -813,10 +762,11 @@ impl Controller {
         mode: ApplyMode,
         mut old: Option<Snapshot>,
     ) -> Result<String> {
+        let start_requested = matches!(mode, ApplyMode::Start | ApplyMode::Restart);
         let mut resuming_tun = false;
         if let Some(record) = self.stop_record()? {
             // 有恢复能力的后台可重新接管缓存中的地址。
-            resuming_tun = mode == ApplyMode::Start
+            resuming_tun = start_requested
                 && new.profile.tun
                 && record.refresh_dns
                 && !self.is_enabled()?
@@ -851,7 +801,7 @@ impl Controller {
             self.save_applied(new)?;
             return Ok("订阅已更新，当前连接继续使用原内核".into());
         }
-        if mode != ApplyMode::Start
+        if !start_requested
             && on
             && current_build
             && let Some(active) = &old
@@ -875,7 +825,7 @@ impl Controller {
             return Ok("当前配置已生效".into());
         }
         let previous_tun = on && old.as_ref().is_some_and(|s| s.profile.tun) && tun::registered()?;
-        if new.profile.tun && !previous_tun && (on || mode == ApplyMode::Start) {
+        if new.profile.tun && !previous_tun && (on || start_requested) {
             if !on {
                 self.guard_transition(new, None)?;
             }
@@ -894,7 +844,7 @@ impl Controller {
             }
             self.guard_transition(new, old.as_ref())?;
         }
-        let should_run = on || mode == ApplyMode::Start;
+        let should_run = on || start_requested;
         let bytes = self.applied_bytes(new)?;
         let mut records = vec![(Record::Applied, Some(bytes.as_slice()))];
         if should_run {
@@ -912,7 +862,9 @@ impl Controller {
                 return self.replace_tun(
                     previous,
                     new,
-                    same_runtime && self.api(previous, "version").is_ok(),
+                    mode != ApplyMode::Restart
+                        && same_runtime
+                        && self.api(previous, "version").is_ok(),
                     mode,
                 );
             }
@@ -967,6 +919,33 @@ mod tests {
             storage::open(dir.path())?.profile()?.mixed_port,
             p.mixed_port
         );
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_restart_preserves_the_enabled_service_and_accepted_snapshot() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let c = storage::open(dir.path())?;
+        let accepted = c.snapshot(c.profile()?)?;
+        let applied = c.applied_bytes(&accepted)?;
+        c.with_records(
+            &[
+                (Record::Applied, Some(&applied)),
+                (Record::Enabled, Some(b"1")),
+            ],
+            || Ok(()),
+        )?;
+        let mut candidate = serde_json::to_value(&accepted.profile)?;
+        candidate["nodes"] =
+            json!([{"tag":"office","server":"127.0.0.1","port":1080,"username":"account"}]);
+        let candidate = serde_json::to_string(&candidate)?;
+        let err = c
+            .apply_action("panel-restart", Some(&candidate))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("密码"), "{err:#}");
+        assert!(c.is_enabled()?);
+        assert_eq!(fs::read(c.path("applied.json"))?, applied);
+        assert_eq!(c.profile_text()?, config::DEFAULT_PROFILE);
         Ok(())
     }
 
@@ -1237,7 +1216,7 @@ mod tests {
                 let v6 = loop {
                     match query("ipv6.test.", "AAAA") {
                         Err(_) if std::time::Instant::now() < deadline => {
-                            thread::sleep(Duration::from_millis(50))
+                            std::thread::sleep(Duration::from_millis(50))
                         }
                         result => break result?,
                     }

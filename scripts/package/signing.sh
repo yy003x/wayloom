@@ -41,6 +41,9 @@ sign_app() {
         if [[ $id == wayloom ]]; then id=local-proxy; fi
         sign_binary "$bin" "io.localproxy.$id"
     done
+    if [[ -f "$bundle/Frameworks/libWayloomUpdates.dylib" ]]; then
+        sign_binary "$bundle/Frameworks/libWayloomUpdates.dylib" io.localproxy.updates
+    fi
     # 后台按签名后的两个文件识别版本，封装 App 时保留这些独立签名。
     helper_hash=$(/usr/bin/shasum -a 256 < "$bundle/Helpers/wayloom")
     kernel_hash=$(/usr/bin/shasum -a 256 < "$bundle/Helpers/sing-box")

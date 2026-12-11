@@ -1,7 +1,7 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
-    println!("cargo:rerun-if-changed=src/platform/socket_peer.c");
+    println!("cargo:rerun-if-changed=src/platform/macos/socket_peer.c");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
@@ -19,7 +19,7 @@ fn main() {
             "-mmacosx-version-min=14.0",
             "-O2",
             "-c",
-            "src/platform/socket_peer.c",
+            "src/platform/macos/socket_peer.c",
             "-o",
         ])
         .arg(&object)

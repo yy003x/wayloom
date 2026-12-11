@@ -351,6 +351,7 @@ dependencies = [
  "serde_yaml_ng",
  "sha2",
  "tempfile",
+ "windows-sys",
 ]
 
 [[package]]

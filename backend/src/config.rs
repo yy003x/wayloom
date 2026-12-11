@@ -178,6 +178,14 @@ pub(crate) fn valid_tag(tag: &str) -> bool {
 }
 
 impl Node {
+    pub(crate) fn uses_loopback(&self) -> bool {
+        self.server == "localhost"
+            || self
+                .server
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    }
+
     pub(crate) fn is_corplink(&self) -> bool {
         self.protocol.is_socks()
             && self.tag == "corplink"
@@ -273,6 +281,7 @@ pub struct Snapshot {
     pub password_revisions: BTreeMap<String, String>,
 }
 
+#[cfg(not(windows))]
 impl Snapshot {
     pub(crate) fn tun_source(&self) -> Self {
         let mut source = self.clone();
@@ -579,17 +588,50 @@ impl Snapshot {
     #[cfg(not(windows))]
     pub fn render_in(&self, cache_root: &std::path::Path) -> Result<Value> {
         let ipv6 = self.profile.tun && crate::platform::ipv6::available()?;
-        self.render_config(ipv6, Some(cache_root))
+        self.render_config(
+            ipv6,
+            Some(cache_root),
+            crate::platform::macos::LOOPBACK_DEVICE,
+        )
     }
 
+    #[cfg(not(windows))]
     pub(crate) fn render_with_tun_ipv6(&self, ipv6: bool) -> Result<Value> {
-        self.render_config(ipv6, None)
+        self.render_config(ipv6, None, crate::platform::macos::LOOPBACK_DEVICE)
     }
 
     pub(crate) fn render_config(
         &self,
         ipv6: bool,
         cache_root: Option<&std::path::Path>,
+        loopback: &str,
+    ) -> Result<Value> {
+        ensure!(
+            (32..=128).contains(&self.secret.len())
+                && self
+                    .secret
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+            "控制令牌无效"
+        );
+        let mut config = self.render_network(ipv6, cache_root, loopback)?;
+        config["experimental"]["clash_api"] = json!({
+            "external_controller":format!("127.0.0.1:{}",self.profile.api_port),"secret":self.secret
+        });
+        Ok(config)
+    }
+
+    pub(crate) fn render_probe(&self, loopback: &str) -> Result<Value> {
+        let mut config = self.render_network(false, None, loopback)?;
+        Ok(json!({"log":{"level":"error"}, "dns":config["dns"].take(),
+            "outbounds":config["outbounds"].take(), "route":config["route"].take()}))
+    }
+
+    fn render_network(
+        &self,
+        ipv6: bool,
+        cache_root: Option<&std::path::Path>,
+        loopback: &str,
     ) -> Result<Value> {
         let p = &self.profile;
         p.validate()?;
@@ -603,14 +645,6 @@ impl Snapshot {
             &combined
         };
         let fallback = p.effective_fallback();
-        ensure!(
-            (32..=128).contains(&self.secret.len())
-                && self
-                    .secret
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
-            "控制令牌无效"
-        );
         let mut dns_servers = Vec::new();
         let node_resolver = if p.uses_network_dns() {
             "uplink"
@@ -641,12 +675,10 @@ impl Snapshot {
         let mut out = vec![json!({"type":"direct","tag":"direct","domain_resolver":"uplink"})];
         for n in &p.nodes {
             let mut node = n.outbound(self.passwords.get(&n.tag))?;
-            #[cfg(not(windows))]
-            if n.server.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-                || n.server == "localhost"
-            {
+            if n.uses_loopback() {
+                ensure!(!loopback.is_empty(), "未找到回环网卡");
                 // 本机飞连端口始终经回环网卡连接，避免被默认 TUN 重新捕获。
-                node["bind_interface"] = json!(crate::platform::macos::LOOPBACK_DEVICE);
+                node["bind_interface"] = json!(loopback);
             }
             out.push(node);
         }
@@ -866,8 +898,7 @@ impl Snapshot {
             rules.push(v);
         }
         let mut cfg = json!({"log":{"level":"info","timestamp":true},"dns":dns,"inbounds":inbound,"outbounds":out,
-          "route":{"auto_detect_interface":true,"default_domain_resolver":node_resolver,"rules":rules,"final":fallback},
-          "experimental":{"clash_api":{"external_controller":format!("127.0.0.1:{}",p.api_port),"secret":self.secret}}});
+          "route":{"auto_detect_interface":true,"default_domain_resolver":node_resolver,"rules":rules,"final":fallback}});
         let mut definitions = sets
             .into_iter()
             .map(|tag: &String| crate::rule_data::definition(tag, cache_root))
@@ -890,5 +921,23 @@ impl Snapshot {
             cfg["experimental"]["cache_file"] = json!({"enabled":true,"store_fakeip":p.tun});
         }
         Ok(cfg)
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    #[test]
+    fn probe_renders_without_a_controller_token_or_listener() -> Result<()> {
+        let snapshot: Snapshot = serde_json::from_value(
+            json!({"profile": serde_json::from_str::<Value>(DEFAULT_PROFILE)?}),
+        )?;
+        assert!(snapshot.render_config(false, None, "").is_err());
+        let config = snapshot.render_probe("")?;
+        assert_eq!(config["route"]["final"], "direct");
+        assert!(config.get("inbounds").is_none());
+        assert!(config.get("experimental").is_none());
+        Ok(())
     }
 }

@@ -93,12 +93,14 @@ pub(crate) fn input(c: &mut Command, data: &[u8]) -> Result<String> {
     Ok(String::from_utf8_lossy(&o.stdout).trim().into())
 }
 
+pub(super) fn app_bundle(exe: &Path) -> Option<&Path> {
+    exe.ancestors()
+        .find(|p| p.extension() == Some(OsStr::new("app")))
+}
+
 pub(crate) fn kernel() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
-    if let Some(bundle) = exe
-        .ancestors()
-        .find(|p| p.extension() == Some(OsStr::new("app")))
-    {
+    if let Some(bundle) = app_bundle(&exe) {
         let bundled = bundle.join("Contents/Helpers/sing-box");
         ensure!(bundled.is_file(), "App 内缺少 sing-box");
         return Ok(bundled);

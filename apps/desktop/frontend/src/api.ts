@@ -1,0 +1,120 @@
+export type Mode = 'rule' | 'global' | 'direct'
+export const modes: Record<Mode, string> = {
+  rule: '规则分流',
+  global: '全局代理',
+  direct: '全部直连'
+}
+export type Theme = 'system' | 'light' | 'dark'
+export interface Preferences {
+  theme: Theme
+  daily: boolean
+}
+export interface Node {
+  tag: string
+  label: string
+  protocol: string
+  server: string
+  port: number
+  has_password: boolean
+  account: string | null
+}
+export interface Group {
+  tag: string
+  label?: string
+  outbounds: string[]
+  selected: string
+  url_test?: { url: string }
+}
+export interface Profile {
+  version: string
+  revision: string
+  platform: string
+  mode: Mode
+  tun: boolean
+  system_proxy: boolean
+  mixed_port: number
+  api_port: number
+  selected: string
+  fallback: string
+  nodes: Node[]
+  groups: number
+  rules: number
+  group_entries: Group[]
+  rule_entries: Record<string, unknown>[]
+  local_rules: Record<string, unknown>[]
+  dns: object | null
+  subscription: { id: string; updated: number } | null
+}
+export interface Status {
+  state: string
+  ready: boolean
+  mode?: Mode
+  tun: boolean | null
+  system_proxy: boolean | null
+  version?: string
+  mixed_port: number | null
+  cleanup_detail?: string
+  can_resume_tun?: boolean
+  needs_helper_update?: boolean
+  tun_error?: string
+  system_proxy_error?: string
+}
+export const states: Record<string, string> = {
+  stopped: '已停止',
+  running: '运行中',
+  local_only: '仅本机监听',
+  cleanup_required: '需要恢复网络',
+  unhealthy: '内核未就绪'
+}
+export interface Preview {
+  format: string
+  base: string
+  nodes: number
+  groups: number
+  mode: Mode
+  effective_rules: number
+  fallback: string
+  selection_default: string | null
+  selection_live: string | null
+  selection_note: string | null
+  issues: string[]
+  missing: { tag: string; account: string; server: string; port: number }[]
+}
+export interface ImportRequest {
+  data: string
+  base?: string
+  url?: string
+  source_id?: string
+  refresh?: boolean
+  template: string
+  credentials?: Record<string, string>
+}
+declare global {
+  interface Window {
+    wails: {
+      Call: { ByName<T>(method: string, ...args: unknown[]): Promise<T> }
+      Events: { On<T = unknown>(name: string, callback: (event: { data: T }) => void): () => void }
+    }
+  }
+}
+export function call<T>(method: string, ...args: unknown[]) {
+  return window.wails.Call.ByName<T>('main.DesktopService.' + method, ...args)
+}
+export function action<T>(name: string, request: unknown = null) {
+  return call<T>('Action', name, request)
+}
+export function describe(e: unknown) {
+  if (e instanceof Error) {
+    const cause = e.cause as { message?: string } | undefined
+    return cause?.message || e.message
+  }
+  if (e && typeof e === 'object' && 'message' in e) return String(e.message)
+  return String(e)
+}
+export function endpoints(p: Profile) {
+  return [
+    { value: 'direct', label: '直连' },
+    ...p.nodes.map((n) => ({ value: n.tag, label: n.label || n.tag })),
+    ...p.group_entries.map((g) => ({ value: g.tag, label: g.label || g.tag }))
+  ]
+}

@@ -69,6 +69,49 @@ fn host(runtime: &Path) -> Result<()> {
 fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
+    if let ["desktop", action] = args.as_slice() {
+        return desktop::run(action);
+    }
+    if args == ["proxy-sequence"] {
+        use std::io::{BufRead, Write};
+        let mut input = io::stdin().lock();
+        let mut snapshot = String::new();
+        input.read_line(&mut snapshot)?;
+        let profile = serde_json::from_str(&snapshot)?;
+        let targets = wayloom_backend::proxy::activation_checks(&profile);
+        return wayloom_backend::proxy::start(Duration::from_secs(40), |step| {
+            let request = if matches!(step, wayloom_backend::proxy::Step::Activate) {
+                serde_json::json!({"step":step,"checks":targets})
+            } else {
+                serde_json::json!({"step":step})
+            };
+            println!("{request}");
+            io::stdout().flush()?;
+            let mut line = String::new();
+            ensure!(
+                input.read_line(&mut line)? > 0,
+                "Windows 会话控制进程已关闭"
+            );
+            let reply: serde_json::Value = serde_json::from_str(&line)?;
+            if let Some(error) = reply["error"].as_str() {
+                bail!("{error}");
+            }
+            Ok(reply["result"].clone())
+        });
+    }
+    match args.as_slice() {
+        ["status"] | ["status", "--json"] => return desktop::run("status"),
+        ["sing-box", action @ ("start" | "stop" | "logs")] => return desktop::run(action),
+        ["profile"] | ["sing-box", "profile"] => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&Controller::open()?.shareable_profile()?)?
+            );
+            return Ok(());
+        }
+        ["connections"] => return desktop::run("connections"),
+        _ => {}
+    }
     if let ["host", runtime] = args.as_slice() {
         return host(Path::new(runtime));
     }
@@ -78,9 +121,9 @@ fn run() -> Result<()> {
     }
     let mut input = String::new();
     io::stdin()
-        .take(8 * 1024 * 1024 + 1)
+        .take((42 << 20) + 1)
         .read_to_string(&mut input)?;
-    ensure!(input.len() <= 8 * 1024 * 1024, "输入过大");
+    ensure!(input.len() <= 42 << 20, "输入过大");
     match args.as_slice() {
         ["render", profile, target, ipv6, loopback] => Controller {
             profile_path: PathBuf::from(profile),
@@ -91,6 +134,10 @@ fn run() -> Result<()> {
             ipv6.parse()?,
             loopback,
         ),
+        ["edit", profile, target] | ["credential", profile, target] => Controller {
+            profile_path: PathBuf::from(profile),
+        }
+        .write_edit_candidate(args[0], &input, Path::new(target)),
         ["import", profile, target] => {
             let req: ImportRequest = serde_json::from_str(&input)?;
             Controller {
@@ -106,7 +153,7 @@ fn run() -> Result<()> {
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("{e:#}");
+        desktop::report(&e);
         std::process::exit(1);
     }
 }

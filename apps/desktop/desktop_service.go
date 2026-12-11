@@ -1,0 +1,173 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+)
+
+type DesktopService struct {
+	backendClient
+	mu         sync.Mutex
+	owner      io.Closer
+	tray       *application.SystemTray
+	statusItem *application.MenuItem
+	trayState  string
+	dirty      bool
+	busy       bool
+}
+
+func (s *DesktopService) GetProfile(ctx context.Context) (json.RawMessage, error) {
+	return s.run(ctx, "profile", nil)
+}
+
+func (s *DesktopService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+	owner, err := startOwner(ctx, s.cli)
+	if err != nil {
+		return err
+	}
+	s.owner = owner
+	go s.monitorStatus(ctx)
+	return nil
+}
+
+// WebView 隐藏时计时器可能暂停，托盘由宿主持续读取同一份运行状态。
+func (s *DesktopService) monitorStatus(ctx context.Context) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	refresh := time.NewTicker(time.Minute)
+	defer refresh.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-refresh.C:
+			application.Get().Event.Emit("wayloom:subscription-tick")
+		case <-ticker.C:
+			if _, err := updateState("state", false); err != nil {
+				application.Get().Logger.Error("读取更新状态失败", "error", err)
+			}
+			poll, cancel := context.WithTimeout(ctx, 8*time.Second)
+			data, err := s.readStatus(poll)
+			cancel()
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				application.Get().Event.Emit("wayloom:status-error", err.Error())
+			} else {
+				application.Get().Event.Emit("wayloom:status", data)
+			}
+		}
+	}
+}
+
+func (s *DesktopService) readStatus(ctx context.Context) (json.RawMessage, error) {
+	data, err := s.run(ctx, "status", nil)
+	var status struct{ State string }
+	if err == nil {
+		err = json.Unmarshal(data, &status)
+	}
+	if err != nil {
+		status.State = "unhealthy"
+	}
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		s.updateTray(status.State)
+	}
+	return data, err
+}
+
+func (s *DesktopService) ServiceShutdown() error {
+	if s.owner != nil {
+		return s.owner.Close()
+	}
+	return nil
+}
+
+func (s *DesktopService) Action(ctx context.Context, operation string, request json.RawMessage) (json.RawMessage, error) {
+	// Rust 仅分发显式注册的桌面用例，名称不会参与命令行解析。
+	switch operation {
+	case "status":
+		return s.readStatus(ctx)
+	case "speed":
+		return s.speed(ctx, request, func(data json.RawMessage) { application.Get().Event.Emit("wayloom:speed", data) })
+	case "speed-stream", "prepare-refresh", "fetch-subscription", "apply-import", "preview-import":
+		return nil, errors.New("此操作使用专用桌面接口")
+	}
+	return s.run(ctx, operation, request)
+}
+
+func (s *DesktopService) Updates(action string, value bool) (json.RawMessage, error) {
+	return updateState(action, value)
+}
+
+func (s *DesktopService) SetActivity(dirty, busy bool) error {
+	s.mu.Lock()
+	s.dirty, s.busy = dirty, busy
+	s.mu.Unlock()
+	return updateActivity(dirty || busy)
+}
+
+type ImportRequest struct {
+	Data        string            `json:"data"`
+	Mode        string            `json:"mode,omitempty"`
+	Base        string            `json:"base,omitempty"`
+	URL         string            `json:"url,omitempty"`
+	SourceID    string            `json:"source_id,omitempty"`
+	Refresh     bool              `json:"refresh,omitempty"`
+	Template    string            `json:"template,omitempty"`
+	Credentials map[string]string `json:"credentials,omitempty"`
+}
+
+func (s *DesktopService) FetchSubscription(ctx context.Context, url, sourceID string) (string, error) {
+	source := map[string]string{"url": url}
+	if sourceID != "" {
+		source = map[string]string{"source_id": sourceID}
+	}
+	input, err := json.Marshal(source)
+	if err != nil {
+		return "", err
+	}
+	data, err := s.run(ctx, "fetch-subscription", input)
+	return string(data), err
+}
+
+// 自动刷新只将结果送到页面，下载内容和节点凭据留在后端。
+func (s *DesktopService) RefreshSubscription(ctx context.Context, sourceID string) (string, error) {
+	source, err := json.Marshal(sourceID)
+	if err != nil {
+		return "", err
+	}
+	candidate, err := s.run(ctx, "prepare-refresh", source)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	dirty := s.dirty
+	s.mu.Unlock()
+	if dirty {
+		return "", nil
+	}
+	return s.text(ctx, "apply-import", candidate)
+}
+
+func (s *DesktopService) PreviewImport(ctx context.Context, request ImportRequest) (json.RawMessage, error) {
+	input, err := json.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	return s.run(ctx, "preview-import", input)
+}
+
+func (s *DesktopService) ApplyImport(ctx context.Context, request ImportRequest) (string, error) {
+	input, err := json.Marshal(request)
+	if err != nil {
+		return "", err
+	}
+	return s.text(ctx, "apply-import", input)
+}

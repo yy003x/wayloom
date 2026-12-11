@@ -116,7 +116,7 @@ CHECK_INTENT
 source scripts/corplink/common.sh
 docker_context=default
 compose config --format json | jq -e '.services.corplink |
-    .restart=="unless-stopped" and .read_only and
+    .restart=="unless-stopped" and .read_only and .environment.WAYLOOM_MANAGED_DATA=="1" and
     ([.ports[] | [.host_ip,.published]] | sort) == [["127.0.0.1","1080"],["127.0.0.1","18080"]] and
     (.cap_add|index("NET_ADMIN")!=null)' >/dev/null
 echo '部署配置、守护启停意图和暂停状态检查通过。'

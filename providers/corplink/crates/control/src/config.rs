@@ -109,8 +109,12 @@ pub fn decode_key(key: &str) -> Result<[u8; 32]> {
 impl Config {
     /// 读取配置并补齐设备 ID 与密钥；有补齐时立即保存。
     pub fn load(path: impl AsRef<Path>) -> Result<Config> {
+        Self::load_for_startup(path, false)
+    }
+
+    pub fn load_for_startup(path: impl AsRef<Path>, exclusive_data: bool) -> Result<Config> {
         let path = path.as_ref();
-        clean_interrupted_writes(path).context("清理中断写入的配置和会话文件")?;
+        clean_interrupted_writes(path, exclusive_data).context("清理中断写入的配置和会话文件")?;
         let text = fs::read_to_string(path).with_context(|| format!("读取 {}", path.display()))?;
         let mut conf: Config = serde_json::from_str(&text).map_err(|e| {
             anyhow::anyhow!("配置格式错误：{} 第 {} 行第 {} 列", path.display(), e.line(), e.column())
@@ -194,12 +198,14 @@ fn data_directory(path: &Path) -> &Path {
     path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
 
-fn clean_interrupted_writes(path: &Path) -> io::Result<()> {
+fn clean_interrupted_writes(path: &Path, exclusive_data: bool) -> io::Result<()> {
     let dir = data_directory(path);
     let directory = fs::File::open(dir)?;
     // 写入者在创建临时文件前持共享锁。进程退出时内核释放锁，下一次启动即可回收残留。
     directory.lock()?;
     let config_name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "缺少文件名"))?;
+    let credential = |name: &[u8]| name == config_name.as_encoded_bytes()
+        || name.strip_suffix(b"_cookies.json").is_some_and(|s| !s.is_empty());
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -208,11 +214,11 @@ fn clean_interrupted_writes(path: &Path) -> io::Result<()> {
         };
         let mut parts = stem.rsplitn(2, |&c| c == b'.');
         let nonce = parts.next().unwrap_or_default();
-        let Some(target) = parts.next() else { continue };
-        if nonce.len() == 16 && nonce.iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
-            && (target == config_name.as_encoded_bytes() || target.strip_suffix(b"_cookies.json").is_some_and(|s| !s.is_empty()))
-            && entry.file_type()?.is_file()
-        {
+        let current_tmp = parts.next().is_some_and(credential) && nonce.len() == 16
+            && nonce.iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c));
+        // 旧版本不持目录锁。只有受管容器替换旧进程或来宾独占数据盘后才能清理固定名称。
+        let legacy_tmp = exclusive_data && credential(stem);
+        if (current_tmp || legacy_tmp) && entry.file_type()?.is_file() {
             fs::remove_file(entry.path())?;
         }
     }
@@ -280,7 +286,12 @@ mod tests {
         let unrelated = dir.join(".notes.json.1111111111111111.tmp");
         let invalid = dir.join(".config.json.personal.tmp");
         let active = dir.join(".corplink_cookies.json.2222222222222222.tmp");
-        for item in [&orphan, &old_cookie, &unrelated, &invalid, &active] {
+        let legacy_config = dir.join(".config.json.tmp");
+        let legacy_cookie = dir.join(".previous_cookies.json.tmp");
+        let other_tmp = dir.join(".notes.json.tmp");
+        let symlink = dir.join(".linked_cookies.json.tmp");
+        std::os::unix::fs::symlink(&unrelated, &symlink).unwrap();
+        for item in [&orphan, &old_cookie, &unrelated, &invalid, &active, &legacy_config, &legacy_cookie, &other_tmp] {
             fs::write(item, b"test").unwrap();
         }
         let directory = fs::File::open(&dir).unwrap();
@@ -300,7 +311,10 @@ mod tests {
             load.join().unwrap();
         });
         assert!(!orphan.exists() && !old_cookie.exists());
-        assert!(unrelated.exists() && invalid.exists());
+        assert!(legacy_config.is_file() && legacy_cookie.is_file());
+        Config::load_for_startup(dir.join("config.json"), true).unwrap();
+        assert!(!legacy_config.exists() && !legacy_cookie.exists());
+        assert!(unrelated.exists() && invalid.exists() && other_tmp.exists() && symlink.is_symlink());
         assert_eq!(fs::read(dir.join("corplink_cookies.json")).unwrap(), b"test");
         fs::remove_dir_all(dir).unwrap();
     }

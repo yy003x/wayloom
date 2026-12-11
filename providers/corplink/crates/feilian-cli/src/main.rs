@@ -97,7 +97,8 @@ async fn container_listener(address: &str) -> Result<TcpListener> {
 async fn run() -> Result<i32> {
     let (check, path) = args()?;
     let urls = health::urls(&env::var("FEILIAN_PROBE_URLS").unwrap_or_default())?;
-    let mut conf = Config::load(path).context("加载配置")?;
+    let exclusive_data = !check && env::var("WAYLOOM_MANAGED_DATA").as_deref() == Ok("1");
+    let mut conf = Config::load_for_startup(path, exclusive_data).context("加载配置")?;
     let name = conf.interface().to_string();
     let socks_listen = conf.socks5_listen.clone().unwrap_or_else(|| DEFAULT_SOCKS_LISTEN.to_string());
     let credentials = conf

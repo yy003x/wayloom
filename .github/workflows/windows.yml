@@ -75,6 +75,14 @@ jobs:
         shell: pwsh
         run: |
           ./tests/windows.ps1 -Bundle "$env:RUNNER_TEMP/Wayloom"
+          # 只在一次性的托管 runner 上禁用服务，验证免安装包可以独立运行。
+          $services = Get-Service docker,com.docker.service,WslService,LxssManager -ErrorAction SilentlyContinue
+          foreach ($service in $services) {
+            Set-Service $service.Name -StartupType Disabled
+            if ($service.Status -ne 'Stopped') { Stop-Service $service.Name -Force }
+            Write-Host "$($service.Name) disabled for portable test"
+          }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           ./tests/windows-corplink.ps1 -Bundle "$env:RUNNER_TEMP/Wayloom"
       - name: Package verified bundle
         shell: pwsh

@@ -1,14 +1,6 @@
 param([Parameter(Mandatory)][string]$Bundle)
 $ErrorActionPreference = 'Stop'
 $bundle = (Resolve-Path $Bundle).Path
-$services = Get-Service docker,com.docker.service,WslService,LxssManager -ErrorAction SilentlyContinue
-foreach ($service in $services) {
-    Set-Service $service.Name -StartupType Disabled
-    if ($service.Status -ne 'Stopped') { Stop-Service $service.Name -Force }
-    Write-Host "$($service.Name) $((Get-Service $service.Name).Status), disabled for portable test"
-}
-# 模拟干净的用户环境，防止构建机已有的 MSYS2、Docker 或 QEMU 为发行包补齐依赖。
-$env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 $qemu = Start-Process "$bundle/corplink-vm/qemu-system-x86_64.exe" -ArgumentList '--version' -PassThru -RedirectStandardOutput "$env:TEMP/wayloom-qemu.out" -RedirectStandardError "$env:TEMP/wayloom-qemu.err"
 if (!$qemu.WaitForExit(15000)) {
     # Windows 加载器可能以对话框报告组件错误，CI 没有交互桌面可供点击。

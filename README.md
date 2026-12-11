@@ -4,7 +4,7 @@ Wayloom 是 Apple Silicon Mac 上的菜单栏网络分流工具。它用 sing-bo
 
 **Apple Silicon（M 系列）· macOS 15.0 或更高版本。** [下载最新版 DMG](https://github.com/yy003x/wayloom/releases/latest/download/wayloom-arm64.dmg) · [发布说明和文件校验值](RELEASES.md)
 
-**Windows 11 x64** 免安装包提供本地代理、系统代理、TUN 和飞连内网。在最新发行页选择 `wayloom-windows-x64.zip`，完整解压后打开 `Wayloom.exe`。若该版只发布了 macOS，可从发布说明下载已有的 Windows 包。[最新发行页](https://github.com/yy003x/wayloom/releases/latest) · [Windows 安装包和校验值](RELEASES.md#windows-11-x64) · [Windows 使用说明](packaging/windows/README.md)
+**Windows 11 x64** 免安装包提供本地代理、系统代理、TUN 和飞连内网。完整解压 ZIP 后打开 `Wayloom.exe`。[下载最新版 Windows x64 ZIP](https://github.com/yy003x/wayloom/releases/latest/download/wayloom-windows-x64.zip) · [发布说明和文件校验值](RELEASES.md) · [Windows 使用说明](packaging/windows/README.md)
 
 ## 安装和第一次连接
 

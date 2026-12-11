@@ -1,5 +1,6 @@
 /target/
 /dist/
+/release/**/*.dmg
 /.env
 .env.*
 *.p12

@@ -1,0 +1,12 @@
+[package]
+name = "feilian-centralnat"
+description = "飞连 Central 资源的 IPv4 IPNats 报文扩展（移植自 wireguard-go centralnat）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+log.workspace = true
+thiserror = "1"

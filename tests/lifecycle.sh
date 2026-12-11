@@ -99,6 +99,27 @@ CHECK_COMPANY
     [[ $(cat "$identity") == previous && -f $identity.pending && ! -e $login/.storage-present ]]
     finish_directory_recovery "$login" "$identity" "$current" Absent colima
     [[ $(cat "$identity") == "$current" && ! -e $identity.pending && -f $login/.storage-present ]]
+
+    # 从 App 的启动入口进入迁移目录。遇到异常旧锁必须在操作 Colima 前退出。
+    export HOME="$root/home" COLIMA_HOME="$root/no-vm" LIMA_HOME="$root/no-vm"
+    unset CORPLINK_DATA_DIR CORPLINK_STATE_DIR
+    touch "$COLIMA_HOME"
+    base="$HOME/.wayloom"
+    mkdir -p "$HOME/.config" "$base/config" "$base/docker" "$base/corplink/state"
+    ln -s "$base/config" "$HOME/.config/wayloom"
+    ln -s "$base/corplink/data" "$base/config/corplink"
+    ln -s "$base/corplink/state" "$base/config/corplink-state"
+    ln -s "$lock" "$base/corplink/state/service.lock"
+    if /bin/bash scripts/corplink/stack.sh start >"$root/start.log" 2>&1; then exit 1; fi
+    grep -F '服务锁路径异常' "$root/start.log" >/dev/null
+    [[ -f $base/docker/service.lock && -L $base/corplink/state/service.lock ]]
+
+    rm "$base/corplink/state/service.lock"
+    /bin/bash scripts/corplink/storage-guard.sh
+    source scripts/corplink/image.sh
+    settings="$base/config/corplink-state"
+    record_image_selection manual selected
+    [[ -L $settings/image-selection && $(cat "$base/docker/image-selection") == "manual selected" ]]
 CHECK_STORAGE
 /bin/bash -eu <<'CHECK_INTENT'
     source scripts/corplink/common.sh

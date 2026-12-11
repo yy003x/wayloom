@@ -26,9 +26,13 @@ start_client_image() {
 }
 
 record_image_selection() {
-    local tmp
-    tmp=$(mktemp "$settings/.image-selection.XXXXXX") || return
-    printf '%s %s\n' "$1" "$2" >"$tmp" && mv "$tmp" "$settings/image-selection"
+    local tmp selection="$settings/image-selection"
+    # 登录目录可被重建，迁移后的镜像选择应写到兼容链接指向的持久目录。
+    if [[ -L $selection && $(readlink "$selection") == "$HOME/.wayloom/docker/image-selection" ]]; then
+        selection="$HOME/.wayloom/docker/image-selection"
+    fi
+    tmp=$(mktemp "${selection%/*}/.image-selection.XXXXXX") || return
+    printf '%s %s\n' "$1" "$2" >"$tmp" && mv "$tmp" "$selection"
 }
 
 start_bundle_image() {

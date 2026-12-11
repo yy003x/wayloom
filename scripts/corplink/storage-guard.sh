@@ -58,32 +58,45 @@ finish_directory_recovery() {
     rm -f "$identity.pending"
 }
 
-if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-    set -euo pipefail
-    umask 077
-    base="$HOME/.wayloom"
-    login="$base/corplink"
-    images="$base/docker"
-    [[ -d $images && -L $HOME/.config/wayloom && -L $base/config/corplink ]] || exit 0
-    if [[ ${1:-} != --locked ]]; then
-        exec /usr/bin/lockf -k "$images/service.lock" /bin/bash "$0" --locked
-    fi
+migrated_storage() {
+    [[ -d $HOME/.wayloom/docker && -L $HOME/.config/wayloom && -L $HOME/.wayloom/config/corplink ]]
+}
 
+prepare_storage_links() {
+    local login=$1 images=$2 selection
     mkdir -p "$login/data" "$login/state" "$login/passwords" "$login/cache"
     restore_service_lock "$images/service.lock" "$login/state"
     # 旧版本通过原子替换更新镜像选择，可能把兼容链接替换成普通文件。
     selection="$login/state/image-selection"
     if [[ -f $selection && ! -L $selection ]]; then mv -f "$selection" "$images/image-selection"; fi
     link_if_absent "$images/image-selection" "$selection"
+}
 
-    identity="$images/corplink-directory"
+recover_storage_directory() {
+    local login=$1 identity="$2/corplink-directory" current vm=Absent
     current=$(stat -f '%d:%i' "$login")
-    vm=Absent
     if [[ -f $identity || -f $identity.pending ]]; then
-        if [[ ! -f $identity.pending && -f $login/.storage-present && $(cat "$identity") == "$current" ]]; then exit 0; fi
+        if [[ ! -f $identity.pending && -f $login/.storage-present && $(cat "$identity") == "$current" ]]; then return 0; fi
         touch "$identity.pending"
-        export PATH="/Applications/Wayloom.app/Contents/Resources/corplink/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"
-        vm=$(colima list --json | jq -rs 'map(select(.name=="default")) | .[0].status // "Absent"')
+        if [[ -n ${3:-} ]]; then
+            vm=$3
+        else
+            vm=$(colima list --json | jq -rs 'map(select(.name=="default")) | .[0].status // "Absent"')
+        fi
     fi
     finish_directory_recovery "$login" "$identity" "$current" "$vm" colima
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    set -euo pipefail
+    umask 077
+    migrated_storage || exit 0
+    images="$HOME/.wayloom/docker"
+    login="$HOME/.wayloom/corplink"
+    if [[ ${1:-} != --locked ]]; then
+        exec /usr/bin/lockf -k "$images/service.lock" /bin/bash "$0" --locked
+    fi
+    export PATH="$(dirname "$0")/../../bin:/Applications/Wayloom.app/Contents/Resources/corplink/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"
+    prepare_storage_links "$login" "$images"
+    recover_storage_directory "$login" "$images"
 fi

@@ -7,7 +7,7 @@ use reqwest::{Method, Url};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::api::{Api, LoggedOut};
+use crate::api::{lookup_company, Api, Company, LoggedOut};
 use crate::auth_web::AuthWeb;
 use crate::config::{decode_key, Config, RouteMode, State};
 use crate::login::{Credentials, Login, NeedsAttention};
@@ -26,6 +26,7 @@ pub struct Session {
     api: Api,
     auth: AuthWeb,
     login: Login,
+    checked_directory: bool,
     /// 当前连接的节点接口地址。
     endpoint: Option<Url>,
 }
@@ -144,7 +145,17 @@ pub fn fastest<T>(results: Vec<(usize, Result<(Duration, T)>)>) -> Option<(usize
 impl Session {
     pub fn new(conf: Config, auth: AuthWeb, login: Login) -> Result<Session> {
         let api = Api::new(&conf)?;
-        Ok(Session { conf, api, auth, login, endpoint: None })
+        Ok(Session { conf, api, auth, login, checked_directory: false, endpoint: None })
+    }
+
+    pub fn use_directory(&mut self, company: &Company) -> Result<bool> {
+        self.checked_directory = true;
+        if self.conf.directory_gateway_tls == Some(false) {
+            return Ok(false);
+        }
+        let enabled = self.api.use_company_gateway(company)?;
+        anyhow::ensure!(enabled || self.conf.directory_gateway_tls != Some(true), "当前企业配置要求发现服务下发网关证书");
+        Ok(enabled)
     }
 
     /// 获取隧道配置；登录态失效时重新授权一次。
@@ -289,23 +300,19 @@ impl Session {
         if nodes.is_empty() {
             bail!("没有可用节点（要求名称 {}）", wanted.as_deref().unwrap_or("任意"));
         }
-        let probes = nodes.iter().enumerate().map(|(i, n)| {
-            let (api, server) = (&self.api, &server);
-            async move {
-                let r = async { api.probe(&endpoint_url(server, n)?).await }.await;
-                match &r {
-                    Ok((latency, _)) => log::info!("节点 {} 延迟 {}ms", n.en_name, latency.as_millis()),
-                    Err(e) => log::warn!("节点 {} 探测失败: {e:#}", n.en_name),
+        let (mut selected, certificate_failed) = self.select_node(&nodes, latency).await;
+        // 旧配置只在证书验证失败时试用发现服务的证书，探测实际成功后再迁移。
+        if selected.is_none() && certificate_failed && server.scheme() == "https"
+            && !self.checked_directory && self.conf.directory_gateway_tls.is_none() {
+            let company = lookup_company(&self.conf.company_name).await.context("节点连接失败，查询企业网关证书")?;
+            if self.use_directory(&company)? {
+                selected = self.select_node(&nodes, latency).await.0;
+                if selected.is_some() {
+                    self.conf.directory_gateway_tls = Some(true);
+                    self.conf.save()?;
                 }
-                (i, r)
             }
-        });
-        let results = futures::future::join_all(probes).await;
-        let selected = if latency {
-            fastest(results)
-        } else {
-            results.into_iter().find_map(|(i, r)| r.ok().map(|(_, cookies)| (i, cookies)))
-        };
+        }
         let (index, set_cookies) = selected.context("所有节点探测失败")?;
         let node = nodes.swap_remove(index);
         let endpoint = endpoint_url(&server, &node)?;
@@ -320,7 +327,7 @@ impl Session {
         let body = json!({ "public_key": self.conf.public_key(), "otp": otp });
         let peer: PeerInfo = self
             .api
-            .call(Method::POST, self.api.device_url(&endpoint, "/vpn/conn")?, Some(body), Some(sign::CONNECT_VPN))
+            .call_gateway(Method::POST, self.api.device_url(&endpoint, "/vpn/conn")?, Some(body), Some(sign::CONNECT_VPN))
             .await?
             .data("建连")?;
         let peer_key = decode_key(&peer.public_key)?;
@@ -334,6 +341,26 @@ impl Session {
         let mut vpn = vpn::build(peer, peer_key, endpoint, self.conf.route_mode.unwrap_or_default(), protocol)?;
         vpn::apply_policy(&mut vpn, &self.conf).await?;
         Ok(vpn)
+    }
+
+    async fn select_node(&self, nodes: &[Node], latency: bool) -> (Option<(usize, Vec<reqwest::header::HeaderValue>)>, bool) {
+        let probes = nodes.iter().enumerate().map(|(i, node)| async move {
+            let result = async { self.api.probe(&endpoint_url(self.api.server(), node)?).await }.await;
+            match &result {
+                Ok((elapsed, _)) => log::info!("节点 {} 延迟 {}ms", node.en_name, elapsed.as_millis()),
+                Err(e) => log::warn!("节点 {} 探测失败: {e:#}", node.en_name),
+            }
+            (i, result)
+        });
+        let results = futures::future::join_all(probes).await;
+        let certificate_failed = results.iter().filter_map(|(_, r)| r.as_ref().err())
+            .any(crate::gateway_tls::certificate_failure);
+        let selected = if latency {
+            fastest(results)
+        } else {
+            results.into_iter().find_map(|(i, r)| r.ok().map(|(_, cookies)| (i, cookies)))
+        };
+        (selected, certificate_failed)
     }
 
     /// 向服务端上报断开。
@@ -350,7 +377,7 @@ impl Session {
             "type": "101",
         });
         self.api
-            .call(Method::POST, Api::endpoint_user_url(&endpoint, "/vpn/report")?, Some(body), None)
+            .call_gateway(Method::POST, Api::endpoint_user_url(&endpoint, "/vpn/report")?, Some(body), None)
             .await?
             .data::<serde_json::Value>("上报断开")
             .map(|_| ())
@@ -360,6 +387,27 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 在隔离容器中传入已登录会话的临时副本，仅走发现、节点列表和探测，不创建隧道。
+    #[tokio::test]
+    #[ignore = "需要真实企业的测试会话"]
+    async fn probe_directory_gateway_after_login() -> Result<()> {
+        let conf = Config::load(std::env::var("WAYLOOM_TEST_SESSION_COPY")?)?;
+        let mut api = Api::new(&conf)?;
+        let company = lookup_company(&conf.company_name).await?;
+        anyhow::ensure!(api.use_company_gateway(&company)?, "此企业未启用发现接口下发的网关证书");
+        let list = api.device_url(api.server(), "/api/vpn/list")?;
+        let nodes: Vec<Node> = api.call(Method::GET, list, None, Some(sign::LIST_VPN)).await?.data("读取节点列表")?;
+        let mut failure = None;
+        for node in nodes.into_iter().filter(|n| matches!(n.protocol_mode, 1 | 2)) {
+            let endpoint = endpoint_url(api.server(), &node)?;
+            match api.probe(&endpoint).await {
+                Ok(_) => return Ok(()),
+                Err(e) => failure = Some(e),
+            }
+        }
+        Err(failure.unwrap_or_else(|| anyhow::anyhow!("没有可探测的节点")))
+    }
 
     #[test]
     fn extracts_totp_secret() {

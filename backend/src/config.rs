@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub const EXAMPLE: &str = include_str!("../../config/sing-box/profile.example.json");
+pub const DEFAULT_PROFILE: &str = include_str!("../../config/sing-box/profile.default.json");
 pub(crate) const TUN_V4: &str = "172.30.254.1";
 pub(crate) const TUN_V6: &str = "fd12:3456:789a::1";
 pub(crate) const SELECTOR_DNS: &str = "wayloom:selector:";
@@ -525,7 +525,8 @@ impl Profile {
                     && r.domain_suffix.is_empty()
                     && r.domain_keyword.is_empty()
                     && r.ip_cidr.is_empty()
-                    && r.rule_set.is_empty()),
+                    && r.rule_set.is_empty()
+                    && r.network.is_none()),
                 "分流规则缺少匹配条件"
             );
             ensure!(
@@ -569,11 +570,13 @@ impl Profile {
 }
 
 impl Snapshot {
+    #[cfg(not(windows))]
     pub fn render(&self) -> Result<Value> {
         let ipv6 = self.profile.tun && crate::platform::ipv6::available()?;
         self.render_with_tun_ipv6(ipv6)
     }
 
+    #[cfg(not(windows))]
     pub fn render_in(&self, cache_root: &std::path::Path) -> Result<Value> {
         let ipv6 = self.profile.tun && crate::platform::ipv6::available()?;
         self.render_config(ipv6, Some(cache_root))
@@ -583,7 +586,11 @@ impl Snapshot {
         self.render_config(ipv6, None)
     }
 
-    fn render_config(&self, ipv6: bool, cache_root: Option<&std::path::Path>) -> Result<Value> {
+    pub(crate) fn render_config(
+        &self,
+        ipv6: bool,
+        cache_root: Option<&std::path::Path>,
+    ) -> Result<Value> {
         let p = &self.profile;
         p.validate()?;
         let combined;
@@ -634,6 +641,7 @@ impl Snapshot {
         let mut out = vec![json!({"type":"direct","tag":"direct","domain_resolver":"uplink"})];
         for n in &p.nodes {
             let mut node = n.outbound(self.passwords.get(&n.tag))?;
+            #[cfg(not(windows))]
             if n.server.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
                 || n.server == "localhost"
             {
@@ -771,7 +779,15 @@ impl Snapshot {
         if p.tun && p.nodes.iter().any(Node::is_corplink) {
             // 虚拟机和网关的外层连接必须先于用户配置的公司网段分流。
             for condition in [
-                json!({"process_name":["limactl"]}),
+                if cfg!(windows) {
+                    let exe = std::env::current_exe()?;
+                    let base = exe
+                        .parent()
+                        .ok_or_else(|| anyhow::anyhow!("无法定位 Windows 程序目录"))?;
+                    json!({"process_path":[base.join("corplink-vm").join("qemu-system-x86_64.exe")]})
+                } else {
+                    json!({"process_name":["limactl"]})
+                },
                 json!({"domain_suffix":["feilian.cn"]}),
             ] {
                 let mut bypass = condition;

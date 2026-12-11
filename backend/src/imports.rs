@@ -1,7 +1,9 @@
 mod clash;
+#[cfg(not(windows))]
+use crate::{ApplyMode, Change};
 use crate::{
-    ApplyMode, Change, Controller, Profile,
-    config::{EXAMPLE, RoutingMode, Rule},
+    Controller, Profile,
+    config::{DEFAULT_PROFILE, RoutingMode, Rule},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -191,7 +193,20 @@ impl Controller {
             serde_json::from_value::<Profile>(doc)
                 .map_err(|_| anyhow::anyhow!("Wayloom 配置字段无效"))?
         } else {
-            clash::convert(&doc, policy == Template::Original, &mut issues)?
+            let mut p = clash::convert(&doc, policy == Template::Original, &mut issues)?;
+            if policy == Template::Original
+                && !req.refresh
+                && req.mode.is_none()
+                && let Some(mode) = doc.get("mode")
+            {
+                match mode.as_str().map(str::to_ascii_lowercase).as_deref() {
+                    Some("direct") => p.mode = RoutingMode::Direct,
+                    Some("global") => p.mode = RoutingMode::Global,
+                    Some("rule") => p.mode = RoutingMode::Rule,
+                    _ => issues.push("Clash 代理模式需要 rule、global 或 direct".into()),
+                }
+            }
+            p
         };
         p.subscription = None;
         if req.url.is_some() || req.refresh {
@@ -363,6 +378,7 @@ impl Controller {
         })
     }
 
+    #[cfg(not(windows))]
     pub fn preview_import(&self, req: &ImportRequest) -> Result<Value> {
         let mut c = self.import_candidate(req)?;
         if c.issues.is_empty()
@@ -400,11 +416,12 @@ impl Controller {
             "names":c.profile.nodes.iter().take(12).map(|n|outlet_label(&c.profile,&n.tag)).collect::<Vec<_>>(),"issues":c.issues,"missing":c.missing}),
         )
     }
+    #[cfg(not(windows))]
     pub fn apply_import(&self, req: ImportRequest) -> Result<String> {
         Change::Import(req).submit()
     }
-    pub(super) fn apply_import_locked(&self, req: ImportRequest) -> Result<String> {
-        let c = self.import_candidate(&req)?;
+    pub(crate) fn imported_profile(&self, req: &ImportRequest) -> Result<Profile> {
+        let c = self.import_candidate(req)?;
         ensure!(c.issues.is_empty(), "无法应用：{}", c.issues.join("、"));
         if !req.credentials.is_empty() {
             ensure!(req.base.is_some(), "补录凭据前请先预览端点");
@@ -413,8 +430,13 @@ impl Controller {
                 "凭据端点已变化，请重新预览"
             );
         }
+        Ok(c.profile)
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn apply_import_locked(&self, req: ImportRequest) -> Result<String> {
         self.apply_profile(
-            c.profile,
+            self.imported_profile(&req)?,
             if req.refresh {
                 ApplyMode::Refresh
             } else {
@@ -434,10 +456,10 @@ pub fn valid_url(url: &str) -> bool {
 }
 
 pub(super) fn empty_profile() -> Result<Profile> {
-    Ok(serde_json::from_str(EXAMPLE)?)
+    Ok(serde_json::from_str(DEFAULT_PROFILE)?)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
     use crate::private_write;
@@ -479,6 +501,7 @@ proxy-groups:
 rules:
   - 'AND,((NETWORK,UDP),(IP-CIDR,192.0.2.0/24,no-resolve)),REJECT'
   - 'DOMAIN-KEYWORD,office,Choice'
+  - 'NETWORK,UDP,REJECT'
   - 'MATCH,Choice'
 "#,
         );
@@ -490,6 +513,13 @@ rules:
         assert_eq!(preview["nodes"], 5);
         assert_eq!(preview["issues"], json!([]));
         let mut s = c.snapshot(candidate.profile)?;
+        let config = s.render_in(dir.path())?;
+        assert!(
+            config["route"]["rules"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"network":"udp","action":"reject"}))
+        );
         template_rules(&mut s.profile, Template::China)?;
         let config = s.render_in(dir.path())?;
         assert!(
@@ -504,15 +534,45 @@ rules:
     }
 
     #[test]
+    fn clash_import_respects_source_mode_and_user_selection() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let c = controller(dir.path(), &empty_profile()?)?;
+        let data = "proxies: [{name: web, type: http, server: localhost, port: 9443}]\nrules: ['MATCH,web']";
+        for (mode, expected) in [
+            ("Direct", RoutingMode::Direct),
+            ("GLOBAL", RoutingMode::Global),
+            ("rule", RoutingMode::Rule),
+        ] {
+            let result = c.import_candidate(&request(&format!("{data}\nmode: {mode}")))?;
+            assert!(result.issues.is_empty() && result.profile.mode == expected);
+        }
+        let mut req = request(&format!("{data}\nmode: unknown"));
+        assert!(!c.import_candidate(&req)?.issues.is_empty());
+        req.mode = Some(RoutingMode::Direct);
+        req.url = Some("https://subscription.test/file".into());
+        let first = c.import_candidate(&req)?;
+        assert!(first.issues.is_empty() && first.profile.mode == RoutingMode::Direct);
+        private_write(&c.profile_path, &serde_json::to_vec(&first.profile)?)?;
+        req.source_id = first.profile.subscription.as_ref().map(|s| s.id.clone());
+        req.mode = None;
+        req.refresh = true;
+        req.data = format!("{data}\nmode: global");
+        let refreshed = c.import_candidate(&req)?;
+        assert!(refreshed.issues.is_empty() && refreshed.profile.mode == RoutingMode::Direct);
+        req.refresh = false;
+        req.template = Template::Basic;
+        let templated = c.import_candidate(&req)?;
+        assert!(templated.issues.is_empty() && templated.profile.mode == RoutingMode::Rule);
+        Ok(())
+    }
+
+    #[test]
     fn refresh_keeps_local_settings_rules_and_selected_group_member() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let mut p = empty_profile()?;
+        let mut p: Profile =
+            serde_json::from_str(include_str!("../../config/sing-box/profile.example.json"))?;
         p.mixed_port = 4777;
         p.real_ip_domains = vec!["printer.test".into(), "+.lab.test".into()];
-        p.nodes =
-            serde_json::from_value(json!([{"tag":"local","server":"localhost","port":5129}]))?;
-        p.local_rules =
-            serde_json::from_value(json!([{"domain":["office.test"],"outbound":"local"}]))?;
         let c = controller(dir.path(), &p)?;
         let mut req = request(
             "proxies:\n  - {name: A, type: socks5, server: localhost, port: 4321}\nproxy-groups:\n  - {name: Pick, type: select, proxies: [A, DIRECT]}",
@@ -520,7 +580,8 @@ rules:
         req.url = Some("https://sub.example/path".into());
         req.template = Template::China;
         let mut first = c.import_candidate(&req)?.profile;
-        assert!(first.nodes.iter().any(|n| n.tag == "local"));
+        assert!(first.nodes.iter().any(|n| n.tag == "corplink"));
+        assert!(first.local_rules == p.local_rules);
         assert_eq!(first.mixed_port, 4777);
         assert_eq!(first.real_ip_domains, p.real_ip_domains);
         first.groups[0].selected = "direct".into();
@@ -540,7 +601,7 @@ rules:
             Some("https://sub.example/path")
         );
         assert!(refreshed.issues.is_empty());
-        assert_eq!(refreshed.profile.local_rules.len(), 1);
+        assert!(refreshed.profile.local_rules == p.local_rules);
         assert_eq!(refreshed.profile.real_ip_domains, p.real_ip_domains);
         assert_eq!(refreshed.profile.groups[0].selected, "direct");
         assert_eq!(refreshed.profile.fallback, "selected");

@@ -1,9 +1,8 @@
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+#[cfg(not(windows))]
+use std::path::PathBuf;
+use std::{fs, path::Path};
 
 pub(crate) fn definition(tag: &str, cache_root: Option<&Path>) -> Result<Value> {
     let contents: &[u8] = match tag {
@@ -21,6 +20,9 @@ pub(crate) fn definition(tag: &str, cache_root: Option<&Path>) -> Result<Value> 
         }
     };
     // 特权后台只在自己的受保护目录创建内置规则，客户端不能传入文件路径。
+    #[cfg(windows)]
+    let base = cache_root.context("缺少 Windows 规则目录")?;
+    #[cfg(not(windows))]
     let base = if let Some(dir) = cache_root {
         dir.to_owned()
     } else if unsafe { libc::geteuid() } == 0 {

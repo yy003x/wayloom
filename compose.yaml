@@ -25,6 +25,7 @@ services:
         source: ${CORPLINK_DATA_DIR:?}
         target: /data
     environment:
+      WAYLOOM_MANAGED_DATA: "1"
       CORPLINK_AUTH_LISTEN: "0.0.0.0:18080"
       FEILIAN_LOGIN_METHOD: tps
       FEILIAN_PROBE_URLS: ${CORPLINK_PROBES:-}

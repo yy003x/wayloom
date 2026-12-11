@@ -12,6 +12,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
     cargo build --release --locked -p feilian-cli && install -s target/release/feilian-cli /usr/local/bin/corplink
 
 FROM debian:bookworm-slim AS runtime
+LABEL io.wayloom.corplink.password-file="1"
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /usr/local/bin/corplink /usr/local/bin/corplink
 COPY LICENSE NOTICE.md /usr/share/doc/corplink/

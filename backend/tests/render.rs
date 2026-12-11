@@ -8,7 +8,7 @@ use wayloom_backend::{Profile, Snapshot};
 
 fn example() -> Snapshot {
     Snapshot {
-        profile: serde_json::from_str(include_str!("../../config/sing-box/profile.example.json"))
+        profile: serde_json::from_str(include_str!("../../config/sing-box/profile.default.json"))
             .unwrap(),
         secret: "0123456789abcdef0123456789abcdef".into(),
         passwords: BTreeMap::new(),
@@ -413,17 +413,13 @@ fn portable_profile_keeps_nodes_groups_and_uses_the_configured_dns_upstream() {
 #[test]
 fn optional_profile_uses_deduplicated_sets_and_native_reject() {
     let mut s = example();
-    s.profile = serde_json::from_str(include_str!(
-        "../../config/sing-box/profile.routing.example.json"
-    ))
-    .unwrap();
+    s.profile =
+        serde_json::from_str(include_str!("../../config/sing-box/profile.example.json")).unwrap();
     s.profile.tun = true;
     let cfg = s.render().unwrap();
     let sets = cfg["route"]["rule_set"].as_array().unwrap();
-    assert_eq!(
-        sets.iter().filter(|v| v["tag"] == "geosite-github").count(),
-        1
-    );
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0]["tag"], "geosite-github");
     let rules = cfg["route"]["rules"].as_array().unwrap();
     let custom_domain = json!(["git.example.com"]);
     let outer = rules
@@ -449,23 +445,27 @@ fn optional_profile_uses_deduplicated_sets_and_native_reject() {
                 && r["server"] == "mapped"
                 && r["rewrite_ttl"] == 1)
     );
-    assert!(
-        rules.iter().any(|r| r["network"] == "udp"
+    for (field, target) in [
+        ("domain", custom_domain),
+        ("ip_cidr", json!(["192.0.2.0/24"])),
+    ] {
+        assert!(rules.iter().any(|r| r[field] == target
+            && r["network"] == "udp"
             && r["action"] == "reject"
-            && r.get("outbound").is_none())
-    );
-    assert!(
-        rules
-            .iter()
-            .any(|r| r["outbound"] == "corplink" && r["ip_cidr"].is_array())
-    );
+            && r.get("outbound").is_none()));
+        assert!(
+            rules.iter().any(|r| r[field] == target
+                && r["network"] == "tcp"
+                && r["outbound"] == "corplink")
+        );
+    }
     check_kernel(&cfg);
 }
 #[test]
 fn switching_mode_keeps_saved_rules_and_changes_effective_traffic() {
     let mut s = example();
     let mut doc = serde_json::from_str::<serde_json::Value>(include_str!(
-        "../../config/sing-box/profile.routing.example.json"
+        "../../config/sing-box/profile.example.json"
     ))
     .unwrap();
     doc["tun"] = json!(true);
@@ -576,10 +576,8 @@ fn privileged_renderer_rejects_arbitrary_fields_and_bad_targets() {
     let mut v = serde_json::to_value(&s.profile).unwrap();
     v["log"] = json!({"output":"/tmp/file"});
     assert!(serde_json::from_value::<Profile>(v).is_err());
-    s.profile = serde_json::from_str(include_str!(
-        "../../config/sing-box/profile.routing.example.json"
-    ))
-    .unwrap();
+    s.profile =
+        serde_json::from_str(include_str!("../../config/sing-box/profile.example.json")).unwrap();
     s.profile.nodes[0].port = s.profile.mixed_port;
     assert!(s.render().is_err());
     s.profile.nodes[0].port = 1080;

@@ -1,30 +1,25 @@
-# Wayloom v1.0.1
+# Wayloom 发布说明
 
-Wayloom 是 Mac 上的菜单栏网络分流工具，可按域名和网段将流量送往个人代理、飞连内网或直连。
+## v1.1.0（待发布）
 
-**Apple Silicon（M 系列） · macOS 15.0 及以上 · Build 27 · sing-box 1.14.8**
+macOS 构建号为 32，可由 v1.0.4（构建 31）通过 Sparkle 升级。飞连启动时会恢复已迁移登录目录的服务锁，核对旧容器的数据挂载。macOS 和 Windows 的受管飞连进程会在启动时清理旧版本中断写入遗留的配置和 Cookie 临时文件。
 
-[下载 wayloom-arm64.dmg](https://github.com/yy003x/wayloom/releases/download/v1.0.1/wayloom-arm64.dmg) · [使用手册](https://github.com/yy003x/wayloom/blob/v1.0.1/README.md) · [分流配置示例](https://github.com/yy003x/wayloom/blob/v1.0.1/config/sing-box/profile.routing.example.json)
+本版正式安装包尚未发布。下列大小和 SHA-256 分别对应标题所列的已发布版本。
 
-## 更新内容
+## 已发布安装包
 
-- **局域网 DNS。** 可在「节点规则 → 可视化编辑 → 基础 → DNS」填写需要探测的完整主机名，名单默认为空。每次探测最多等待 250 毫秒。只有同一地址族的应答全部属于内网网段时才直连，未命中时继续按原域名分流。
-- **代理状态。** 服务通过启动或切换检查后，Wayloom 才记录配置已生效。如果写入记录时意外退出，下次打开会继续完成写入。
-- **导入预览。** 应用前可选择代理模式，查看该模式下实际生效的规则数。默认出口跟随选择器时，预览会分别显示配置默认成员和可读取的当前运行成员。
-- **飞连内网。** 内网健康探测地址和控制面 CA 按企业识别码保存。切换企业后使用对应企业的设置，切回时会恢复原设置。
+### macOS Apple Silicon
 
-## 下载与更新
+**v1.0.4 · 构建 31**，支持 macOS 15.0 及以上。
 
-1. 下载 `wayloom-arm64.dmg`。已有用户也可在 App 中检查更新。运行下面的命令可核对下载文件的 SHA-256。
-2. 打开映像，将 `Wayloom.app` 拖入「应用程序」。升级时先保存编辑中的配置并退出旧版界面，再替换 App。个人配置保存在 `~/.config/wayloom/`。
-3. 从「应用程序」打开 Wayloom。安装包沿用项目离线自签证书，未经 Apple 公证。系统提示验证开发者时，可核对下方校验值后，为 Wayloom 单独批准打开。已启用 TUN 的用户看到后台更新提示时，按 macOS 提示授权即可。[Apple 首次打开说明](https://support.apple.com/zh-cn/102445)
+修复飞连已有配置时，重新保存登录设置或切换企业会出现的 `jq: array … and object … cannot be added` 错误。本版沿用现有配置目录。升级后可以直接重试「保存并连接」，原有 `config.json` 可继续使用。
 
-```sh
-shasum -a 256 ~/Downloads/wayloom-arm64.dmg
-```
+使用 v1.0.3 或 v1.0.2 构建 29 的用户，可在「设置 → 软件更新」点击「检查更新…」。首次安装或使用更早构建时，请手动下载安装包。DMG 使用项目离线自签证书，未经 Apple 公证。[下载 macOS 安装包](https://github.com/yy003x/wayloom/releases/download/v1.0.4/wayloom-arm64.dmg)
 
-| 下载文件 | 字节数 | SHA-256 |
-| --- | ---: | --- |
-| `wayloom-arm64.dmg` | 122,650,210 | `1a554889dda75b8d724cd6b41186f1e14870f705b0c1b922207436f4e29e6d87` |
+DMG 大小为 125,489,977 字节，SHA-256 为 `6cf3fd8470516d4cef6b30e2c96ff00c2f744bb29073357d229bd5eaecb17fff`。
 
-发行证书名称为 `Wayloom Public Release`，证书 SHA-1 指纹为 `3D41E9D359E0AF88CBFB676C2E2A1934A9983C8F`。DMG 根目录包含与内置 sing-box 对应的源码、构建配方和补丁。
+### Windows 11 x64
+
+**v1.0.2** 免安装包。完整解压后打开 `Wayloom.exe`。[下载 Windows x64 ZIP](https://github.com/yy003x/wayloom/releases/download/v1.0.2/wayloom-windows-x64.zip)
+
+ZIP 大小为 126,259,481 字节，SHA-256 为 `afcc14ddf2faccc2cc675b7da5eadd57af21d09f88efa634bbc24133aa5a56f3`。

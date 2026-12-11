@@ -43,6 +43,10 @@ pub struct Config {
     pub company_name: String,
     #[serde(default)]
     pub server: Option<String>,
+    /// 已采用企业发现服务的网关证书时，每次启动重新获取，以便签发方轮换证书。
+    /// 显式 false 表示手工部署，只使用原有 TLS 与本地 CA。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory_gateway_tls: Option<bool>,
     /// TPS 授权平台别名，例如 `lark`。
     #[serde(default)]
     pub platform: Option<String>,
@@ -105,7 +109,12 @@ pub fn decode_key(key: &str) -> Result<[u8; 32]> {
 impl Config {
     /// 读取配置并补齐设备 ID 与密钥；有补齐时立即保存。
     pub fn load(path: impl AsRef<Path>) -> Result<Config> {
+        Self::load_for_startup(path, false)
+    }
+
+    pub fn load_for_startup(path: impl AsRef<Path>, exclusive_data: bool) -> Result<Config> {
         let path = path.as_ref();
+        clean_interrupted_writes(path, exclusive_data).context("清理中断写入的配置和会话文件")?;
         let text = fs::read_to_string(path).with_context(|| format!("读取 {}", path.display()))?;
         let mut conf: Config = serde_json::from_str(&text).map_err(|e| {
             anyhow::anyhow!("配置格式错误：{} 第 {} 行第 {} 列", path.display(), e.line(), e.column())
@@ -185,16 +194,51 @@ impl Config {
     }
 }
 
+fn data_directory(path: &Path) -> &Path {
+    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+fn clean_interrupted_writes(path: &Path, exclusive_data: bool) -> io::Result<()> {
+    let dir = data_directory(path);
+    let directory = fs::File::open(dir)?;
+    // 写入者在创建临时文件前持共享锁。进程退出时内核释放锁，下一次启动即可回收残留。
+    directory.lock()?;
+    let config_name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "缺少文件名"))?;
+    let credential = |name: &[u8]| name == config_name.as_encoded_bytes()
+        || name.strip_suffix(b"_cookies.json").is_some_and(|s| !s.is_empty());
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(stem) = name.as_encoded_bytes().strip_prefix(b".").and_then(|s| s.strip_suffix(b".tmp")) else {
+            continue;
+        };
+        let mut parts = stem.rsplitn(2, |&c| c == b'.');
+        let nonce = parts.next().unwrap_or_default();
+        let current_tmp = parts.next().is_some_and(credential) && nonce.len() == 16
+            && nonce.iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c));
+        // 旧版本不持目录锁。只有受管容器替换旧进程或来宾独占数据盘后才能清理固定名称。
+        let legacy_tmp = exclusive_data && credential(stem);
+        if (current_tmp || legacy_tmp) && entry.file_type()?.is_file() {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// 以 0600 权限原子替换文件。
 pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+    let directory = fs::File::open(data_directory(path))?;
+    directory.lock_shared()?;
     let mut tmp_name = std::ffi::OsString::from(".");
     tmp_name.push(path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "缺少文件名"))?);
-    tmp_name.push(".tmp");
+    tmp_name.push(format!(".{:016x}.tmp", rand::random::<u64>()));
     let tmp = path.with_file_name(tmp_name);
-    let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    fs::rename(&tmp, path)
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let result = file.write_all(data).and_then(|()| file.sync_all()).and_then(|()| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -208,6 +252,71 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn concurrent_writers_publish_complete_files() {
+        let dir = temp_dir("concurrent");
+        let path = dir.join("config.json");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for byte in 0..8 {
+                let (start, path) = (&start, &path);
+                scope.spawn(move || {
+                    let data = vec![byte; 16384];
+                    start.wait();
+                    write_atomic(path, &data).unwrap();
+                });
+            }
+        });
+        let data = fs::read(&path).unwrap();
+        assert_eq!(data.len(), 16384);
+        assert!(data.iter().all(|byte| *byte == data[0]));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn startup_waits_for_writers_and_cleans_only_abandoned_credentials() {
+        let dir = temp_dir("interrupted-writes");
+        let config = dir.join("config.json");
+        fs::write(&config, r#"{"company_name":"c"}"#).unwrap();
+        let orphan = dir.join(".config.json.0123456789abcdef.tmp");
+        let old_cookie = dir.join(".previous_cookies.json.1111111111111111.tmp");
+        let unrelated = dir.join(".notes.json.1111111111111111.tmp");
+        let invalid = dir.join(".config.json.personal.tmp");
+        let active = dir.join(".corplink_cookies.json.2222222222222222.tmp");
+        let legacy_config = dir.join(".config.json.tmp");
+        let legacy_cookie = dir.join(".previous_cookies.json.tmp");
+        let other_tmp = dir.join(".notes.json.tmp");
+        let symlink = dir.join(".linked_cookies.json.tmp");
+        std::os::unix::fs::symlink(&unrelated, &symlink).unwrap();
+        for item in [&orphan, &old_cookie, &unrelated, &invalid, &active, &legacy_config, &legacy_cookie, &other_tmp] {
+            fs::write(item, b"test").unwrap();
+        }
+        let directory = fs::File::open(&dir).unwrap();
+        directory.lock_shared().unwrap();
+        std::thread::scope(|scope| {
+            let (started, waiting) = std::sync::mpsc::channel();
+            let (finished, result) = std::sync::mpsc::channel();
+            let load = scope.spawn(move || {
+                started.send(()).unwrap();
+                Config::load(&config).unwrap();
+                finished.send(()).unwrap();
+            });
+            waiting.recv().unwrap();
+            assert_eq!(result.recv_timeout(std::time::Duration::from_millis(100)), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+            fs::rename(&active, dir.join("corplink_cookies.json")).unwrap();
+            drop(directory);
+            load.join().unwrap();
+        });
+        assert!(!orphan.exists() && !old_cookie.exists());
+        assert!(legacy_config.is_file() && legacy_cookie.is_file());
+        Config::load_for_startup(dir.join("config.json"), true).unwrap();
+        assert!(!legacy_config.exists() && !legacy_cookie.exists());
+        assert!(unrelated.exists() && invalid.exists() && other_tmp.exists() && symlink.is_symlink());
+        assert_eq!(fs::read(dir.join("corplink_cookies.json")).unwrap(), b"test");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -231,6 +340,21 @@ mod tests {
         }
         assert_ne!(ids[0], ids[1], "设备 ID 不能由设备名派生");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn interrupted_discovery_keeps_the_declared_certificate_policy() {
+        let dir = temp_dir("directory-policy");
+        let file = dir.join("config.json");
+        fs::write(&file, r#"{"company_name":"c"}"#).unwrap();
+        let company: crate::api::Company = serde_json::from_str(
+            r#"{"domain":"https://portal.example","enable_self_signed":true}"#).unwrap();
+        company.save_initial_portal(&mut Config::load(&file).unwrap()).unwrap();
+        let saved = Config::load(&file).unwrap();
+        assert_eq!(saved.server.as_deref(), Some("https://portal.example"));
+        assert_eq!(saved.directory_gateway_tls, Some(true));
+        assert!(crate::api::Api::new(&saved).unwrap().use_company_gateway(&company).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

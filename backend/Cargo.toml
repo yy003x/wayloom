@@ -14,3 +14,6 @@ libc = "0.2"
 serde_yaml_ng = "0.10"
 sha2 = "0.10"
 hmac = "0.12"
+
+[lib]
+path = "src/entry.rs"

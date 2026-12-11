@@ -41,6 +41,20 @@ pub struct Options {
 }
 
 impl Node {
+    pub(crate) fn endpoint_key(&self) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        // 标签、端点、账号和 TLS 身份共同决定可使用的本机凭据。
+        let identity = serde_json::to_vec(&(
+            &self.tag,
+            self.protocol,
+            self.server.to_ascii_lowercase(),
+            self.port,
+            &self.username,
+            self.options.clone().unwrap_or_default(),
+        ))?;
+        Ok(format!("{:x}", Sha256::digest(identity)))
+    }
+
     pub(crate) fn requires_secret(&self) -> bool {
         !matches!(self.protocol, Protocol::Socks5 | Protocol::Http) || !self.username.is_empty()
     }

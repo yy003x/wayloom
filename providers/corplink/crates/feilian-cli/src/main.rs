@@ -97,7 +97,8 @@ async fn container_listener(address: &str) -> Result<TcpListener> {
 async fn run() -> Result<i32> {
     let (check, path) = args()?;
     let urls = health::urls(&env::var("FEILIAN_PROBE_URLS").unwrap_or_default())?;
-    let mut conf = Config::load(path).context("加载配置")?;
+    let exclusive_data = !check && env::var("WAYLOOM_MANAGED_DATA").as_deref() == Ok("1");
+    let mut conf = Config::load_for_startup(path, exclusive_data).context("加载配置")?;
     let name = conf.interface().to_string();
     let socks_listen = conf.socks5_listen.clone().unwrap_or_else(|| DEFAULT_SOCKS_LISTEN.to_string());
     let credentials = conf
@@ -114,12 +115,18 @@ async fn run() -> Result<i32> {
         _ = wait_for_dns(&control) => {},
         _ = wait_for_shutdown_signal() => return Ok(0),
     }
-    if conf.server.as_deref().is_none_or(str::is_empty) {
-        conf.server = Some(api::lookup_server(&conf.company_name).await?);
-        conf.save()?;
-    }
+    let needs_server = conf.server.as_deref().is_none_or(str::is_empty);
+    let company = if needs_server || conf.directory_gateway_tls == Some(true) {
+        let company = api::lookup_company(&conf.company_name).await?;
+        if needs_server {
+            company.save_initial_portal(&mut conf)?;
+        }
+        Some(company)
+    } else {
+        None
+    };
     let connected = async {
-        let login = Login::from_env()?;
+        let login = Login::from_env(&conf.company_name, conf.other.get("wayloom_password_id"))?;
         let password = matches!(login, Login::Password(_));
         if check || password {
             // 账号密码模式每次启动都重新登录，不沿用已有登录态（包括切换前的 TPS 登录态）；
@@ -127,6 +134,9 @@ async fn run() -> Result<i32> {
             conf.state = Some(State::Init);
         }
         let mut session = Session::new(conf, auth_web.clone(), login)?;
+        if let Some(company) = company {
+            session.use_directory(&company)?;
+        }
         let vpn = session.connect().await?;
         anyhow::Ok((session, vpn, password))
     };

@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub const EXAMPLE: &str = include_str!("../../config/sing-box/profile.example.json");
+pub const DEFAULT_PROFILE: &str = include_str!("../../config/sing-box/profile.default.json");
 pub(crate) const TUN_V4: &str = "172.30.254.1";
 pub(crate) const TUN_V6: &str = "fd12:3456:789a::1";
 pub(crate) const SELECTOR_DNS: &str = "wayloom:selector:";

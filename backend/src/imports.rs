@@ -3,7 +3,7 @@ mod clash;
 use crate::{ApplyMode, Change};
 use crate::{
     Controller, Profile,
-    config::{EXAMPLE, RoutingMode, Rule},
+    config::{DEFAULT_PROFILE, RoutingMode, Rule},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -456,7 +456,7 @@ pub fn valid_url(url: &str) -> bool {
 }
 
 pub(super) fn empty_profile() -> Result<Profile> {
-    Ok(serde_json::from_str(EXAMPLE)?)
+    Ok(serde_json::from_str(DEFAULT_PROFILE)?)
 }
 
 #[cfg(all(test, not(windows)))]
@@ -569,13 +569,10 @@ rules:
     #[test]
     fn refresh_keeps_local_settings_rules_and_selected_group_member() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let mut p = empty_profile()?;
+        let mut p: Profile =
+            serde_json::from_str(include_str!("../../config/sing-box/profile.example.json"))?;
         p.mixed_port = 4777;
         p.real_ip_domains = vec!["printer.test".into(), "+.lab.test".into()];
-        p.nodes =
-            serde_json::from_value(json!([{"tag":"local","server":"localhost","port":5129}]))?;
-        p.local_rules =
-            serde_json::from_value(json!([{"domain":["office.test"],"outbound":"local"}]))?;
         let c = controller(dir.path(), &p)?;
         let mut req = request(
             "proxies:\n  - {name: A, type: socks5, server: localhost, port: 4321}\nproxy-groups:\n  - {name: Pick, type: select, proxies: [A, DIRECT]}",
@@ -583,7 +580,8 @@ rules:
         req.url = Some("https://sub.example/path".into());
         req.template = Template::China;
         let mut first = c.import_candidate(&req)?.profile;
-        assert!(first.nodes.iter().any(|n| n.tag == "local"));
+        assert!(first.nodes.iter().any(|n| n.tag == "corplink"));
+        assert!(first.local_rules == p.local_rules);
         assert_eq!(first.mixed_port, 4777);
         assert_eq!(first.real_ip_domains, p.real_ip_domains);
         first.groups[0].selected = "direct".into();
@@ -603,7 +601,7 @@ rules:
             Some("https://sub.example/path")
         );
         assert!(refreshed.issues.is_empty());
-        assert_eq!(refreshed.profile.local_rules.len(), 1);
+        assert!(refreshed.profile.local_rules == p.local_rules);
         assert_eq!(refreshed.profile.real_ip_domains, p.real_ip_domains);
         assert_eq!(refreshed.profile.groups[0].selected, "direct");
         assert_eq!(refreshed.profile.fallback, "selected");

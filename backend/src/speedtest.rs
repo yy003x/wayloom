@@ -206,14 +206,14 @@ fn read_summary(output: &str) -> Result<(u32, Option<Rate<'_>>, Option<Rate<'_>>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::EXAMPLE;
+    use crate::config::DEFAULT_PROFILE;
     use std::fs;
 
     #[test]
     fn queued_panel_test_rejects_a_changed_password_or_same_tag_replacement() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let c = Controller::in_directory(dir.path());
-        let mut profile: Value = serde_json::from_str(EXAMPLE)?;
+        let mut profile: Value = serde_json::from_str(DEFAULT_PROFILE)?;
         profile["nodes"] = json!([{"tag":"node","server":"127.0.0.1","port":1080,
             "username":"test","password":"first"}]);
         fs::write(&c.profile_path, serde_json::to_vec(&profile)?)?;
@@ -240,7 +240,7 @@ mod tests {
     {
         let dir = tempfile::tempdir()?;
         let controller = Controller::in_directory(dir.path());
-        let mut p: Value = serde_json::from_str(EXAMPLE)?;
+        let mut p: Value = serde_json::from_str(DEFAULT_PROFILE)?;
         p["tun"] = json!(true);
         p["system_proxy"] = json!(true);
         p["mode"] = json!("global");

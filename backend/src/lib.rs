@@ -955,13 +955,13 @@ mod tests {
     fn personal_profile_is_private_and_independent_of_service_state() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let c = storage::open(dir.path())?;
-        assert_eq!(c.profile_text()?, config::EXAMPLE);
+        assert_eq!(c.profile_text()?, config::DEFAULT_PROFILE);
         assert_eq!(fs::metadata(c.profile_location())?.mode() & 0o777, 0o600);
         let mut p = c.profile()?;
         p.mixed_port += 1;
         let candidate = c.with_saved_profile(Some(&p), || -> Result<()> { bail!("取消候选") });
         assert!(candidate.is_err());
-        assert_eq!(c.profile_text()?, config::EXAMPLE);
+        assert_eq!(c.profile_text()?, config::DEFAULT_PROFILE);
         c.with_saved_profile(Some(&p), || Ok(()))?;
         assert_eq!(
             storage::open(dir.path())?.profile()?.mixed_port,
@@ -1027,7 +1027,7 @@ mod tests {
             })
         });
         assert!(result.is_err());
-        assert_eq!(c.profile_text()?, config::EXAMPLE);
+        assert_eq!(c.profile_text()?, config::DEFAULT_PROFILE);
         assert_eq!(fs::read(&applied)?, b"old");
         assert_eq!(fs::read(&cleanup)?, b"pending");
         assert!(!enabled.exists());
@@ -1095,7 +1095,7 @@ mod tests {
     fn mixed_reuse_requires_the_current_render_on_disk() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let c = Controller::in_directory(tmp.path());
-        let mut doc: Value = serde_json::from_str(config::EXAMPLE)?;
+        let mut doc: Value = serde_json::from_str(config::DEFAULT_PROFILE)?;
         doc["rules"] = json!([{"ip_cidr":["192.0.2.0/24"],"outbound":"direct"}]);
         let active = Snapshot {
             profile: serde_json::from_value(doc)?,
@@ -1120,7 +1120,7 @@ mod tests {
 
     #[test]
     fn fresh_install_starts_with_only_a_local_listener() -> Result<()> {
-        let profile: Profile = serde_json::from_str(config::EXAMPLE)?;
+        let profile: Profile = serde_json::from_str(config::DEFAULT_PROFILE)?;
         assert!(!profile.tun && !profile.system_proxy);
         assert_eq!(profile.mixed_port, 2080);
         Ok(())
@@ -1129,7 +1129,7 @@ mod tests {
     #[test]
     fn tun_address_and_fakeip_follow_the_same_uplink_family() -> Result<()> {
         let mut s = Snapshot {
-            profile: serde_json::from_str(config::EXAMPLE)?,
+            profile: serde_json::from_str(config::DEFAULT_PROFILE)?,
             secret: "0123456789abcdef0123456789abcdef".into(),
             passwords: BTreeMap::new(),
             password_revisions: BTreeMap::new(),
@@ -1169,7 +1169,7 @@ mod tests {
             .local_addr()?
             .port();
         let mut s = Snapshot {
-            profile: serde_json::from_str(config::EXAMPLE)?,
+            profile: serde_json::from_str(config::DEFAULT_PROFILE)?,
             secret: "0123456789abcdef0123456789abcdef".into(),
             passwords: BTreeMap::new(),
             password_revisions: BTreeMap::new(),
@@ -1293,7 +1293,7 @@ mod tests {
     #[test]
     fn toggling_system_proxy_keeps_the_same_tun_kernel() -> Result<()> {
         let mut s = Snapshot {
-            profile: serde_json::from_str(config::EXAMPLE)?,
+            profile: serde_json::from_str(config::DEFAULT_PROFILE)?,
             secret: "0123456789abcdef0123456789abcdef".into(),
             passwords: BTreeMap::new(),
             password_revisions: BTreeMap::new(),
@@ -1313,7 +1313,7 @@ mod tests {
 
     #[test]
     fn panel_merges_only_changed_fields_and_rejects_a_stale_full_edit() -> Result<()> {
-        let mut document: Value = serde_json::from_str(config::EXAMPLE)?;
+        let mut document: Value = serde_json::from_str(config::DEFAULT_PROFILE)?;
         document["system_proxy"] = json!(true);
         document["nodes"] = json!([{"tag":"office","server":"new.example","port":1080}]);
         document["groups"] =
@@ -1333,8 +1333,8 @@ mod tests {
             serde_json::from_value(json!({"changes":{"group_selections":{"work":"office"}}}))?;
         assert!(manual.merge(&document.to_string()).is_err());
         let full = PanelEdit::Replace {
-            base: config::EXAMPLE.into(),
-            text: config::EXAMPLE.into(),
+            base: config::DEFAULT_PROFILE.into(),
+            text: config::DEFAULT_PROFILE.into(),
         };
         assert!(full.merge(&current).is_err());
         Ok(())

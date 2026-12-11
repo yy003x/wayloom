@@ -39,7 +39,7 @@ try {
     Copy-Item providers/corplink/LICENSE "$licenses/corplink.txt"
     Copy-Item providers/corplink/NOTICE.md "$licenses/corplink-notice.md"
     Copy-Item providers/corplink/vendor/boringtun/LICENSE.md "$licenses/boringtun.md"
-    Copy-Item config/corplink.example.json,config/sing-box/profile.example.json,config/sing-box/profile.routing.example.json $out
+    Copy-Item config/corplink.example.json,config/sing-box/profile.default.json,config/sing-box/profile.example.json $out
     Copy-Item packaging/windows/README.md "$out/README.md"
     $source = New-Item -ItemType Directory -Path "$out/source"
     Fetch-Checked 'https://codeload.github.com/SagerNet/sing-box/tar.gz/refs/tags/v1.14.8' "$source/sing-box-1.14.8.tar.gz" '253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2'

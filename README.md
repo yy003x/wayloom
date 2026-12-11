@@ -75,7 +75,7 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:2080 \
 }
 ```
 
-`tag` 用于规则引用，`label` 是面板显示名称。`selected` 也可作为规则出口，表示使用当前选择。大陆直连模板使用随包分发的域名和 IPv4/IPv6 地址段，其他 `geosite-*` 或 `geoip-*` 规则集按需下载。[初始配置](config/sing-box/profile.example.json) · [含公司内网和公网节点的分流示例](config/sing-box/profile.routing.example.json) · [规则数据来源及许可](config/sing-box/rules/NOTICE.txt)
+`tag` 用于规则引用，`label` 是面板显示名称。`selected` 也可作为规则出口，表示使用当前选择。大陆直连模板使用随包分发的域名和 IPv4/IPv6 地址段，其他 `geosite-*` 或 `geoip-*` 规则集按需下载。[初始配置](config/sing-box/profile.default.json) · [含公司内网和公网节点的分流示例](config/sing-box/profile.example.json) · [规则数据来源及许可](config/sing-box/rules/NOTICE.txt)
 
 ## DNS 和 Fake-IP
 

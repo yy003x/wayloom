@@ -183,10 +183,10 @@ namespace Wayloom {
         [STAThread] static int Main(string[] args) {
             try {
                 if(args.Length==2 && args[0]=="--proxy-guard"){ProxySettings.Guard(Int32.Parse(args[1]));return 0;}
-                Runtime.Init();
                 bool first;
                 using(var instance=new Mutex(true,@"Local\Wayloom.Tray."+System.Security.Principal.WindowsIdentity.GetCurrent().User.Value,out first)) {
                     if(!first) {MessageBox.Show("Wayloom 已在运行，请从通知区域打开。");return 0;}
+                    Runtime.Init();
                     ProxySettings.Recover();
                     if((args.Length==2 || args.Length==3) && args[0]=="--check-corplink") {
                         try {

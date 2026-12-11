@@ -158,7 +158,7 @@ pub(crate) fn open(home: &Path) -> Result<crate::Controller> {
     // 状态与停服使用生效记录。个人配置不可写时仍能释放代理。
     let prepare = || -> Result<()> {
         if !ctl.profile_path.try_exists()? {
-            crate::private_write(&ctl.profile_path, crate::config::EXAMPLE.as_bytes())?;
+            crate::private_write(&ctl.profile_path, crate::config::DEFAULT_PROFILE.as_bytes())?;
         }
         Ok(())
     };

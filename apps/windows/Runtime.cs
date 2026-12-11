@@ -34,7 +34,14 @@ namespace Wayloom {
         }
         internal static void Init() {
             Directory.CreateDirectory(Data);
-            if (!File.Exists(Profile)) File.Copy(Path.Combine(Base,"profile.example.json"),Profile);
+            if (File.Exists(Profile)) return;
+            string tmp = Profile+"."+Guid.NewGuid().ToString("N");
+            try {
+                File.Copy(Path.Combine(Base,"profile.default.json"),tmp);
+                // 同一账号的其他会话也可能在此时创建配置，保留先写入的文件。
+                try { File.Move(tmp,Profile); }
+                catch (IOException) { if (!File.Exists(Profile)) throw; }
+            } finally { File.Delete(tmp); }
         }
         // ProcessStartInfo 在 .NET Framework 中接收单个命令行，按 Windows argv 规则转义每个参数。
         private static string Quote(string value) {

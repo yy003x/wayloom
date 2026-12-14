@@ -1,24 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ThemeProvider } from '@mz-gui/ui-kit'
-import { action, call, describe, states, type Preferences, type Profile, type Status } from './api'
-import { Context } from './components/Workspace'
-import { ProxyPage, ModePage, CredentialPage, SettingsPage } from './pages/Profile'
+import { action, call, describe, type Preferences, type Profile, type Status } from './api'
+import { Context, type ConfigView } from './components/Workspace'
+import { ModePage, CredentialPage, SettingsPage } from './pages/Profile'
+import { ProxyPage, ProxyActions } from './pages/Proxy'
+import { pages, Sidebar, type Page } from './components/Navigation'
+import { Icon } from './components/Icon'
 import ConfigPage from './pages/Config'
 import CorpPage from './pages/CorpLink'
 import { SpeedPage, ConnectionsPage, LogsPage } from './pages/Diagnostics'
 
-const pages = {
-  proxy: '本地代理',
-  mode: '代理模式',
-  config: '节点规则',
-  credentials: '节点密码',
-  corp: '飞连内网',
-  speed: '出口测速',
-  connections: '活动连接',
-  logs: '运行日志',
-  settings: '设置'
-} as const
-type Page = keyof typeof pages
 const views = {
   proxy: ProxyPage,
   mode: ModePage,
@@ -30,11 +21,52 @@ const views = {
   logs: LogsPage,
   settings: SettingsPage
 }
+
+function useWindowVisible() {
+  const [visible, setVisible] = useState(() => !document.hidden)
+  useEffect(() => {
+    let shown = true
+    let minimised = false
+    const sync = () => setVisible(shown && !minimised && !document.hidden)
+    const events = window.wails.Events
+    const off = [
+      events.On('common:WindowHide', () => {
+        shown = false
+        sync()
+      }),
+      events.On('common:WindowShow', () => {
+        shown = true
+        sync()
+      }),
+      events.On('common:WindowMinimise', () => {
+        minimised = true
+        sync()
+      }),
+      events.On('common:WindowUnMinimise', () => {
+        minimised = false
+        sync()
+      })
+    ]
+    document.addEventListener('visibilitychange', sync)
+    sync()
+    return () => {
+      off.forEach((unsubscribe) => unsubscribe())
+      document.removeEventListener('visibilitychange', sync)
+    }
+  }, [])
+  return visible
+}
+
 export default function App() {
   const [page, setPage] = useState<Page>('proxy'),
     [visited, setVisited] = useState<Page[]>(['proxy'])
   const [profile, setProfile] = useState<Profile>(),
     [status, setStatus] = useState<Status>()
+  const [configView, setConfigView] = useState<ConfigView>('overview')
+  const [collapsed, setCollapsed] = useState(false)
+  const visible = useWindowVisible()
+  const [helper, setHelper] = useState<string>()
+  const main = useRef<HTMLElement>(null)
   const [prefs, setPrefs] = useState<Preferences>({ theme: 'system', daily: false })
   const [busy, setBusy] = useState(false),
     [dirty, setDirty] = useState(false),
@@ -54,8 +86,10 @@ export default function App() {
     daily = useRef(false),
     statusReading = useRef(false)
   const setDraft = useCallback((id: string, value: boolean) => {
-    if (value) drafts.current.add(id)
-    else drafts.current.delete(id)
+    if (value) {
+      drafts.current.add(id)
+      setNotice('')
+    } else drafts.current.delete(id)
     setDirty(drafts.current.size > 0)
   }, [])
   const loadStatus = useCallback(async () => {
@@ -129,12 +163,6 @@ export default function App() {
         checking = false
       }
     }
-    const poll = window.setInterval(() => {
-      if (!active.current && !document.hidden)
-        void call<Profile>('GetProfile')
-          .then((v) => setProfile((old) => (old?.revision === v.revision ? old : v)))
-          .catch((e) => setError(describe(e)))
-    }, 10000)
     const onStatus = window.wails.Events.On<Status>('wayloom:status', (e) => {
       if (!active.current) setStatus(e.data)
     })
@@ -151,16 +179,61 @@ export default function App() {
     return () => {
       alive = false
       onRefresh()
-      clearInterval(poll)
       onStatus()
       onStatusError()
       onQuit()
     }
   }, [perform, reload])
   useEffect(() => {
+    if (!visible) return
+    let live = true
+    let reading = false
+    async function read() {
+      if (active.current || reading) return
+      reading = true
+      try {
+        const next = await call<Profile>('GetProfile')
+        if (live) setProfile((old) => (old?.revision === next.revision ? old : next))
+      } catch (e) {
+        if (live) setError(describe(e))
+      } finally {
+        reading = false
+      }
+    }
+    void read()
+    const timer = window.setInterval(read, 10000)
+    return () => {
+      live = false
+      window.clearInterval(timer)
+    }
+  }, [visible])
+  useEffect(() => {
     void call('SetActivity', dirty, busy).catch((e) => setError(describe(e)))
   }, [dirty, busy])
+  const showHelper =
+    visible && profile?.platform === 'macos' && (page === 'proxy' || page === 'settings')
+  useEffect(() => {
+    if (!showHelper || busy) return
+    let live = true,
+      timer: number | undefined
+    async function read() {
+      try {
+        const value = await action<string>('helper-status')
+        if (live) setHelper(value)
+      } catch (e) {
+        if (live) setHelper(describe(e))
+      } finally {
+        if (live) timer = window.setTimeout(read, 30000)
+      }
+    }
+    void read()
+    return () => {
+      live = false
+      window.clearTimeout(timer)
+    }
+  }, [showHelper, busy])
   const select = (next: Page) => {
+    if (page !== next) main.current?.scrollTo({ top: 0 })
     setPage(next)
     setVisited((v) => (v.includes(next) ? v : [...v, next]))
     setNotice('')
@@ -168,58 +241,76 @@ export default function App() {
   return (
     <ThemeProvider mode={prefs.theme} prefersDark={prefersDark} locale="zh-CN">
       <Context.Provider
-        value={{ profile, status, prefs, busy, perform, reload, setDraft, savePrefs }}
+        value={{
+          profile,
+          status,
+          prefs,
+          busy,
+          perform,
+          reload,
+          setDraft,
+          savePrefs,
+          helper,
+          navigate: select,
+          configView,
+          openConfig: (view) => {
+            setConfigView(view)
+            select('config')
+          }
+        }}
       >
-        <div className="shell">
-          <aside>
-            <header>
-              <span className="app-mark" aria-hidden="true">
-                织
-              </span>
+        <div className="shell" data-collapsed={collapsed} data-platform={profile?.platform}>
+          <Sidebar
+            page={page}
+            select={select}
+            collapsed={collapsed}
+            toggle={() => setCollapsed((v) => !v)}
+            profile={profile}
+            status={status}
+          />
+          <main ref={main} id="content">
+            <header className="page-title">
               <div>
-                <strong>Wayloom</strong>
-                <small>织路</small>
+                <h1>{pages[page].name}</h1>
+                <p>
+                  {page === 'proxy' && profile
+                    ? '管理本机代理、TUN 和 ' +
+                      (profile.platform === 'macos' ? 'macOS' : 'Windows') +
+                      ' 系统代理'
+                    : pages[page].subtitle}
+                </p>
               </div>
+              {page === 'proxy' && <ProxyActions />}
             </header>
-            <nav aria-label="桌面导航">
-              {(Object.keys(pages) as Page[]).map((k) => (
-                <button
-                  key={k}
-                  aria-current={page === k ? 'page' : undefined}
-                  onClick={() => select(k)}
-                >
-                  {pages[k]}
-                </button>
-              ))}
-            </nav>
-            <footer>
-              <i data-ready={status?.ready} />
-              {status ? states[status.state] || status.state : '读取状态中'}
-            </footer>
-          </aside>
-          <main>
-            <div className="page-title">
-              <h1>{pages[page]}</h1>
-              <span>{busy ? '操作进行中' : dirty ? '有未保存的编辑' : ''}</span>
-            </div>
-            {error && (
-              <p className="feedback error" role="alert">
-                {error}
-                <button aria-label="关闭提示" onClick={() => setError('')}>
-                  ×
-                </button>
-              </p>
-            )}
-            {notice && (
-              <p className="feedback" role="status">
-                {notice}
-              </p>
+            {(error || notice || busy || dirty) && (
+              <div
+                className={'feedback' + (error ? ' error' : '')}
+                role={error ? 'alert' : 'status'}
+              >
+                <Icon name={error ? 'exclamation-triangle' : 'info-circle'} />
+                <span>
+                  {[error || notice || (busy && '操作进行中'), dirty && '有未保存的编辑']
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+                {(error || notice) && (
+                  <button
+                    aria-label="关闭提示"
+                    onClick={() => {
+                      setError('')
+                      setNotice('')
+                    }}
+                  >
+                    <Icon name="x-lg" size={12} />
+                  </button>
+                )}
+              </div>
             )}
             {visited.map((k) => {
               const View = views[k]
               return (
                 <div key={k} hidden={page !== k}>
-                  <View active={page === k} />
+                  <View active={visible && page === k} />
                 </div>
               )
             })}

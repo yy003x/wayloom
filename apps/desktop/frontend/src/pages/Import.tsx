@@ -81,7 +81,7 @@ export default function Import() {
           : !!profile?.subscription
   return (
     <section>
-      <SectionTitle title="配置导入" />
+      <SectionTitle title="配置导入" icon="folder2-open" tone="violet" />
       <Tabs<Source>
         ariaLabel="导入来源"
         value={source}

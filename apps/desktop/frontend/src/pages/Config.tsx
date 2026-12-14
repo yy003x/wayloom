@@ -1,10 +1,16 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { DataTable, Dialog, Select, Tabs } from '@mz-gui/ui-kit'
-import { action } from '../api'
-import { ConfirmAction, SectionTitle, useDesk, useDraft } from '../components/Workspace'
+import { action, call } from '../api'
+import {
+  ConfirmAction,
+  EmptyState,
+  SectionTitle,
+  useDesk,
+  useDraft,
+  type ConfigView
+} from '../components/Workspace'
 import Import from './Import'
 
-type View = 'overview' | 'editor' | 'import'
 type Collection = 'nodes' | 'groups' | 'rules' | 'local_rules'
 type Row = Record<string, unknown>
 interface Editable {
@@ -22,7 +28,7 @@ const blank: Record<Collection, Row> = {
   rules: { domain_suffix: [], outbound: 'direct' },
   local_rules: { domain_suffix: [], outbound: 'direct' }
 }
-function Editor() {
+function Editor({ active }: { active: boolean }) {
   const { busy, perform } = useDesk()
   const [base, setBase] = useState<string | null>(null),
     [text, setText] = useState(''),
@@ -36,6 +42,7 @@ function Editor() {
     [index, setIndex] = useState(0),
     [policy, setPolicy] = useState('basic')
   useDraft('config', base !== null && base !== text)
+  if (!active) return null
   async function open() {
     const raw = await action<string>('raw-profile')
     setBase(raw)
@@ -102,7 +109,7 @@ function Editor() {
   }
   return (
     <section>
-      <SectionTitle title="编辑个人配置" />
+      <SectionTitle title="编辑个人配置" icon="sliders" tone="violet" />
       {base === null ? (
         <>
           <p className="hint">编辑器会读取完整配置，包含已有的节点凭据和订阅地址。</p>
@@ -299,13 +306,54 @@ function Editor() {
     </section>
   )
 }
-export default function ConfigPage() {
-  const { profile: p, busy, perform } = useDesk()
+const ruleConditions = [
+  ['domain', '精确域名'],
+  ['domain_suffix', '域名后缀'],
+  ['domain_keyword', '域名关键词'],
+  ['ip_cidr', 'IP 网段'],
+  ['rule_set', '规则集'],
+  ['network', '网络协议']
+] as const
+function ruleRow(rule: Row) {
+  const criteria = ruleConditions.flatMap(([key, label]) => {
+    const field = rule[key]
+    const value = Array.isArray(field) ? field.join('、') : field
+    return value ? [label + '：' + value] : []
+  })
+  return {
+    title: String(rule.label || '分流规则'),
+    criteria: criteria.join(' · '),
+    outlet: String(rule.outbound || rule.action || '—')
+  }
+}
+const rulesPerPage = 50
+function matches(query: string, ...terms: string[]) {
+  return terms.some((value) => value.toLocaleLowerCase().includes(query))
+}
+
+export default function ConfigPage({ active }: { active: boolean }) {
+  const { profile, busy, perform, configView: view, openConfig } = useDesk()
+  const overview = active && view === 'overview'
+  const p = overview ? profile : undefined
   const [share, setShare] = useState('')
-  const [view, setView] = useState<View>('overview')
+  const [search, setSearch] = useState('')
+  const [rulePage, setRulePage] = useState(0)
+  const query = search.trim().toLocaleLowerCase()
+  const nodes = p?.nodes.filter((n) => matches(query, n.tag, n.label || '', n.server, n.protocol)) ?? []
+  const groups = p?.group_entries.filter((g) => matches(query, g.tag, g.label || '', ...g.outbounds)) ?? []
+  const rules = useMemo(
+    () => [...(p?.local_rules ?? []), ...(p?.rule_entries ?? [])].map(ruleRow),
+    [p]
+  )
+  const filteredRules = useMemo(
+    () => query ? rules.filter((r) => matches(query, r.title, r.criteria, r.outlet)) : rules,
+    [query, rules]
+  )
+  const pageCount = Math.ceil(filteredRules.length / rulesPerPage)
+  const page = Math.min(rulePage, Math.max(0, pageCount - 1))
   return (
     <>
-      <Tabs<View>
+      <Tabs<ConfigView>
         ariaLabel="节点规则导航"
         value={view}
         options={[
@@ -313,11 +361,20 @@ export default function ConfigPage() {
           { value: 'editor', label: '编辑配置' },
           { value: 'import', label: '导入与订阅' }
         ]}
-        onChange={setView}
+        onChange={openConfig}
       />
-      <div hidden={view !== 'overview'}>
+      <div hidden={!overview}>
         <section>
-          <SectionTitle title="已保存的节点">
+          <SectionTitle
+            title="个人配置"
+            subtitle={
+              p
+                ? p.nodes.length + ' 个节点 · ' + p.groups + ' 个出口组 · ' + p.rules + ' 条规则'
+                : undefined
+            }
+            icon="file-text"
+            tone="violet"
+          >
             <button
               disabled={busy || !p}
               onClick={() => perform(async () => setShare(await action<string>('share-profile')))}
@@ -325,27 +382,106 @@ export default function ConfigPage() {
               分享节点与规则
             </button>
           </SectionTitle>
-          {p && (
-            <>
-              <DataTable
-                caption="代理节点"
-                columns={[
-                  { key: 'name', header: '节点' },
-                  { key: 'protocol', header: '协议' },
-                  { key: 'server', header: '服务器' }
-                ]}
-                rows={p.nodes.map((n) => ({
-                  name: n.label || n.tag,
-                  protocol: n.protocol,
-                  server: (n.server.includes(':') ? '[' + n.server + ']' : n.server) + ':' + n.port
-                }))}
-              />
-              <p>
-                {p.groups} 个出口组 · {p.rules} 条规则 · 默认出口 {p.fallback}
-              </p>
-            </>
-          )}
+          <input
+            type="search"
+            aria-label="搜索节点、域名或出口"
+            placeholder="搜索节点、域名或出口"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value)
+              setRulePage(0)
+            }}
+          />
         </section>
+        {p && (
+          <>
+            <section>
+              <SectionTitle title="代理节点" subtitle="上游协议、地址与认证状态" icon="hdd-network">
+                <button className="link" onClick={() => openConfig('editor')}>
+                  添加或编辑
+                </button>
+              </SectionTitle>
+              {nodes.length ? (
+                <div className="item-grid">
+                  {nodes.map((n) => (
+                    <div className="item-card" key={n.tag}>
+                      <strong>{n.label || n.tag}</strong>
+                      <span>
+                        {n.protocol.toUpperCase()} ·{' '}
+                        {(n.server.includes(':') ? '[' + n.server + ']' : n.server) + ':' + n.port}
+                      </span>
+                      {n.account && <small>{n.has_password ? '凭据已保存' : '待补录凭据'}</small>}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  icon="hdd-network"
+                  title={query ? '没有匹配的节点' : '尚未配置节点'}
+                  detail={
+                    query
+                      ? '尝试更换搜索关键词。'
+                      : '可以导入配置文件、添加订阅或手动填写代理节点。'
+                  }
+                />
+              )}
+            </section>
+            <section>
+              <SectionTitle
+                title="出口组"
+                subtitle="在一个组内切换具体节点"
+                icon="diagram-3"
+                tone="violet"
+              />
+              {groups.length ? (
+                <div className="item-grid">
+                  {groups.map((g) => (
+                    <div className="item-card" key={g.tag}>
+                      <strong>{g.label || g.tag}</strong>
+                      <span>{g.outbounds.join(' · ')}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="hint">{query ? '没有匹配的出口组' : '当前没有命名出口组。'}</p>
+              )}
+            </section>
+            <section>
+              <SectionTitle
+                title="分流规则"
+                subtitle={'默认出口 ' + p.fallback}
+                icon="signpost-split"
+                tone="mint"
+              />
+              {filteredRules.length ? (
+                <DataTable
+                  caption="分流规则"
+                  columns={[
+                    { key: 'title', header: '规则' },
+                    { key: 'criteria', header: '匹配条件' },
+                    { key: 'outlet', header: '出口 / 动作' }
+                  ]}
+                  rows={filteredRules.slice(page * rulesPerPage, (page + 1) * rulesPerPage)}
+                />
+              ) : (
+                <p className="hint">{query ? '没有匹配的规则' : '当前没有分流规则。'}</p>
+              )}
+              {pageCount > 1 && (
+                <nav className="actions" aria-label="分流规则分页">
+                  <button disabled={page === 0} onClick={() => setRulePage(page - 1)}>
+                    上一页
+                  </button>
+                  <span>
+                    第 {page + 1} / {pageCount} 页 · 共 {filteredRules.length} 条
+                  </span>
+                  <button disabled={page + 1 === pageCount} onClick={() => setRulePage(page + 1)}>
+                    下一页
+                  </button>
+                </nav>
+              )}
+            </section>
+          </>
+        )}
       </div>
       <Dialog open={!!share} title="可分享的配置" onDismiss={() => setShare('')}>
         <p>已省略节点密码、UUID 和订阅信息。</p>
@@ -353,7 +489,7 @@ export default function ConfigPage() {
         <button
           onClick={() =>
             perform(async () => {
-              await navigator.clipboard.writeText(share)
+              await call('CopyText', share)
               return '已复制分享配置'
             })
           }
@@ -361,9 +497,7 @@ export default function ConfigPage() {
           复制 JSON
         </button>
       </Dialog>
-      <div hidden={view !== 'editor'}>
-        <Editor />
-      </div>
+      <Editor active={active && view === 'editor'} />
       <div hidden={view !== 'import'}>
         <Import />
       </div>

@@ -1,93 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Select, Switch } from '@mz-gui/ui-kit'
-import { action, call, endpoints, modes, states, type Mode, type Theme } from '../api'
+import { Select, Switch, Tabs } from '@mz-gui/ui-kit'
+import { action, call, endpoints, modes, type Mode, type Theme } from '../api'
 import { ConfirmAction, Facts, SectionTitle, useDesk, useDraft } from '../components/Workspace'
-import { NetworkChecks } from './Diagnostics'
+import { Icon, IconTile } from '../components/Icon'
 
-const yes = (v: boolean | null | undefined) => (v == null ? '未知' : v ? '开启' : '关闭')
-export function ProxyPage({ active }: { active: boolean }) {
-  const { profile: p, status: s, busy, perform, reload } = useDesk()
-  const network = (entry: 'set-tun' | 'set-system-proxy', enabled: boolean) =>
-    perform(() => action<string>(entry, enabled), true)
-  return (
-    <>
-      <section>
-        <SectionTitle title="代理服务">
-          <button disabled={busy} onClick={() => perform(reload)}>
-            刷新
-          </button>
-        </SectionTitle>
-        <Facts
-          items={{
-            运行状态: s ? states[s.state] || s.state : '读取中',
-            '实际 TUN': yes(s?.tun),
-            实际系统代理: yes(s?.system_proxy),
-            监听端口: s?.mixed_port ?? '—'
-          }}
-        />
-        {[s?.cleanup_detail, s?.tun_error, s?.system_proxy_error].filter(Boolean).map((v, i) => (
-          <p role="alert" key={i}>
-            {v}
-          </p>
-        ))}
-        <div className="actions">
-          {s?.needs_helper_update && (
-            <button
-              disabled={busy}
-              onClick={() => perform(() => action<string>('helper-install'), true)}
-            >
-              修复 TUN 后台
-            </button>
-          )}
-          {(s?.state !== 'cleanup_required' || s.can_resume_tun) && (
-            <button
-              className="primary"
-              disabled={busy || !p || !s || (s.ready && !s.can_resume_tun)}
-              onClick={() => perform(() => action<string>('start'), true)}
-            >
-              {s?.can_resume_tun ? '恢复 TUN' : '启动代理'}
-            </button>
-          )}
-          {(s?.ready || s?.state === 'unhealthy') && (
-            <button disabled={busy} onClick={() => perform(() => action<string>('restart'), true)}>
-              重启代理
-            </button>
-          )}
-          <button
-            disabled={busy || !s || s.state === 'stopped'}
-            onClick={() => perform(() => action<string>('stop'), true)}
-          >
-            {s?.state === 'cleanup_required' ? '重试清理' : '停止代理'}
-          </button>
-        </div>
-      </section>
-      {p && (
-        <section>
-          <SectionTitle title="已保存的入口设置" />
-          <Switch
-            label="使用系统代理"
-            checked={p.system_proxy}
-            disabled={busy}
-            onChange={(v) => void network('set-system-proxy', v)}
-          />
-          <Switch
-            label="使用 TUN 接管网络"
-            checked={p.tun}
-            disabled={busy}
-            onChange={(v) => void network('set-tun', v)}
-          />
-          <Facts
-            items={{ 本地端口: p.mixed_port, 控制端口: p.api_port, 已保存的模式: modes[p.mode] }}
-          />
-          {p.platform === 'windows' && (
-            <p className="hint">修改入口前请停止代理。启用 TUN 需要以管理员身份运行。</p>
-          )}
-        </section>
-      )}
-      <NetworkChecks active={active} />
-    </>
-  )
-}
 export function ModePage() {
   const { profile: p, status, busy, perform } = useDesk()
   if (!p) return null
@@ -96,14 +12,47 @@ export function ModePage() {
   return (
     <>
       <section>
-        <SectionTitle title="路由策略" />
-        <Select
-          label="已保存的模式"
-          value={p.mode}
-          disabled={busy}
-          options={Object.entries(modes).map(([v, label]) => ({ value: v as Mode, label }))}
-          onChange={(mode) => void save({ mode })}
+        <SectionTitle
+          title="路由策略"
+          subtitle="规则模式会保留并执行下方分流规则"
+          icon="signpost-split"
+          tone="violet"
         />
+        <div className="mode-options" role="group" aria-label="已保存的模式">
+          {(['rule', 'global', 'direct'] as Mode[]).map((mode) => (
+            <button
+              key={mode}
+              className="mode-card"
+              aria-pressed={mode === p.mode}
+              disabled={busy}
+              onClick={() => {
+                if (mode !== p.mode) void save({ mode })
+              }}
+            >
+              <span>
+                <IconTile
+                  name={
+                    mode === 'rule'
+                      ? 'signpost-split'
+                      : mode === 'global'
+                        ? 'globe2'
+                        : 'lightning-charge'
+                  }
+                  tone={mode === 'rule' ? 'violet' : mode === 'global' ? 'sky' : 'mint'}
+                />
+                {mode === p.mode && <Icon name="check-circle-fill" />}
+              </span>
+              <strong>{modes[mode]}</strong>
+              <small>
+                {mode === 'rule'
+                  ? '按节点与规则选择出口'
+                  : mode === 'global'
+                    ? '所有流量走选定出口'
+                    : '流量直接通过本机网络'}
+              </small>
+            </button>
+          ))}
+        </div>
         <Facts
           items={{
             当前运行模式: status?.ready && status.mode ? modes[status.mode] : '—',
@@ -120,7 +69,7 @@ export function ModePage() {
       </section>
       {p.group_entries.length > 0 && (
         <section>
-          <SectionTitle title="出口组" />
+          <SectionTitle title="出口组" icon="diagram-3" tone="mint" />
           {p.group_entries.map((g) => (
             <div key={g.tag}>
               {g.url_test ? (
@@ -167,7 +116,7 @@ export function CredentialPage() {
     }, true)
   return (
     <section>
-      <SectionTitle title="节点凭据" />
+      <SectionTitle title="节点凭据" icon="key-fill" tone="amber" />
       {node ? (
         <>
           <Select
@@ -235,11 +184,10 @@ interface Updates {
   message: string
 }
 export function SettingsPage({ active }: { active: boolean }) {
-  const { profile: p, prefs, busy, perform, savePrefs } = useDesk()
+  const { profile: p, prefs, busy, perform, savePrefs, helper } = useDesk()
   const [about, setAbout] = useState<{ version: string; platform: string }>()
   const [uninstalling, setUninstalling] = useState(false)
-  const [helper, setHelper] = useState(''),
-    [update, setUpdate] = useState<Updates>()
+  const [update, setUpdate] = useState<Updates>()
   const [error, setError] = useState('')
   useEffect(() => {
     if (!active) return
@@ -250,10 +198,7 @@ export function SettingsPage({ active }: { active: boolean }) {
         if (live) setAbout(info)
         const v = await call<Updates>('Updates', 'state', false)
         if (live) setUpdate(v)
-        if (p?.platform === 'macos') {
-          const v = await action<string>('helper-status')
-          if (live) setHelper(v)
-        }
+        if (live) setError('')
       } catch (e) {
         if (live) setError(String(e))
       }
@@ -272,19 +217,23 @@ export function SettingsPage({ active }: { active: boolean }) {
   return (
     <>
       <section>
-        <SectionTitle title="桌面偏好" />
-        <Select
-          label="外观"
-          value={prefs.theme}
-          options={[
-            { value: 'system', label: '跟随系统' },
-            { value: 'light', label: '浅色' },
-            { value: 'dark', label: '深色' }
-          ]}
-          disabled={busy}
-          onChange={(v) => void perform(() => savePrefs({ theme: v as Theme }))}
-        />
+        <SectionTitle title="桌面偏好" icon="circle-half" tone="violet" />
+        <div className="setting-row">
+          <span>外观</span>
+          <Tabs<Theme>
+            ariaLabel="外观"
+            value={prefs.theme}
+            options={[
+              { value: 'system', label: '跟随系统' },
+              { value: 'light', label: '浅色' },
+              { value: 'dark', label: '深色' }
+            ]}
+            disabled={busy}
+            onChange={(theme) => void perform(() => savePrefs({ theme }))}
+          />
+        </div>
         <Switch
+          id="daily-subscription"
           label="每天自动刷新已保存的订阅"
           checked={prefs.daily}
           disabled={busy}
@@ -293,7 +242,7 @@ export function SettingsPage({ active }: { active: boolean }) {
       </section>
       {p?.platform === 'macos' && (
         <section>
-          <SectionTitle title="TUN 后台服务" />
+          <SectionTitle title="TUN 后台服务" icon="shield-shaded" tone="mint" />
           <p>{helper || '读取中'}</p>
           <div className="actions">
             <button
@@ -301,7 +250,6 @@ export function SettingsPage({ active }: { active: boolean }) {
               onClick={() =>
                 perform(async () => {
                   const msg = await action<string>('helper-install')
-                  setHelper(await action<string>('helper-status'))
                   return msg
                 })
               }
@@ -320,7 +268,6 @@ export function SettingsPage({ active }: { active: boolean }) {
             confirm={() =>
               void perform(async () => {
                 const msg = await action<string>('helper-remove')
-                setHelper(await action<string>('helper-status'))
                 return msg
               })
             }
@@ -328,7 +275,7 @@ export function SettingsPage({ active }: { active: boolean }) {
         </section>
       )}
       <section>
-        <SectionTitle title="关于 Wayloom" />
+        <SectionTitle title="关于 Wayloom" icon="info-circle" />
         <Facts
           items={{
             'Rust 后端版本': about ? 'v' + about.version : '读取中',
@@ -342,6 +289,7 @@ export function SettingsPage({ active }: { active: boolean }) {
             {update.supported && (
               <>
                 <Switch
+                  id="automatic-updates"
                   label="自动检查并下载更新"
                   checked={!!update.automatic}
                   disabled={busy}

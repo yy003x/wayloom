@@ -22,6 +22,13 @@ type DesktopService struct {
 	busy       bool
 }
 
+func (s *DesktopService) CopyText(value string) error {
+	if !application.Get().Clipboard.SetText(value) {
+		return errors.New("无法写入系统剪贴板")
+	}
+	return nil
+}
+
 func (s *DesktopService) GetProfile(ctx context.Context) (json.RawMessage, error) {
 	return s.run(ctx, "profile", nil)
 }

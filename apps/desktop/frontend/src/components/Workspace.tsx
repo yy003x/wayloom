@@ -1,12 +1,19 @@
 import { createContext, useContext, useEffect } from 'react'
 import { Dialog } from '@mz-gui/ui-kit'
+import { IconTile, type IconName, type Tone } from './Icon'
+import type { Page } from './Navigation'
 import type { Preferences, Profile, Status } from '../api'
 
+export type ConfigView = 'overview' | 'editor' | 'import'
 export interface Workspace {
+  configView: ConfigView
+  openConfig: (view: ConfigView) => void
   profile?: Profile
   status?: Status
   prefs: Preferences
   busy: boolean
+  helper?: string
+  navigate: (page: Page) => void
   perform: (op: () => Promise<string | void>, refresh?: boolean) => Promise<void>
   reload: () => Promise<void>
   setDraft: (id: string, dirty: boolean) => void
@@ -66,11 +73,45 @@ export function Facts({ items }: { items: Record<string, string | number> }) {
     </dl>
   )
 }
-export function SectionTitle({ title, children }: { title: string; children?: React.ReactNode }) {
+export function EmptyState({
+  icon,
+  title,
+  detail
+}: {
+  icon: IconName
+  title: string
+  detail?: string
+}) {
+  return (
+    <div className="empty-state">
+      <IconTile name={icon} />
+      <strong>{title}</strong>
+      {detail && <p>{detail}</p>}
+    </div>
+  )
+}
+
+export function SectionTitle({
+  title,
+  subtitle,
+  icon,
+  tone,
+  children
+}: {
+  title: string
+  subtitle?: string
+  icon?: IconName
+  tone?: Tone
+  children?: React.ReactNode
+}) {
   return (
     <div className="section-title">
-      <h2>{title}</h2>
-      <div className="actions">{children}</div>
+      {icon && <IconTile name={icon} tone={tone} />}
+      <div className="section-label">
+        <h2>{title}</h2>
+        {subtitle && <p>{subtitle}</p>}
+      </div>
+      {children && <div className="actions">{children}</div>}
     </div>
   )
 }

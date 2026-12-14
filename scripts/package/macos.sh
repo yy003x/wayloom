@@ -45,7 +45,7 @@ sparkle=$(/bin/bash "$root/scripts/package/sparkle.sh")
 mkdir "$bundle/Frameworks"
 if [[ ${WAYLOOM_SHARED_DESKTOP:-0} == 1 ]]; then
     /bin/bash scripts/package/shared-host.sh "$bundle/MacOS/Wayloom"
-    cp apps/desktop/frontend/packages/MZ-GUI-LICENSE "$bundle/Resources/"
+    cp apps/desktop/frontend/packages/{MZ-GUI,Bootstrap-Icons}-LICENSE "$bundle/Resources/"
     xcrun --sdk macosx swiftc -O -target arm64-apple-macos15.0 -emit-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
         -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker '@loader_path' \
         -file-prefix-map "$root=/src/wayloom" apps/macos/app/updatechecker.swift apps/macos/updates/bridge.swift \

@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { DataTable, Select } from '@mz-gui/ui-kit'
-import { action, describe, endpoints } from '../api'
-import { SectionTitle, useDesk } from '../components/Workspace'
+import { action, call, describe, endpoints } from '../api'
+import { Icon } from '../components/Icon'
+import { EmptyState, SectionTitle, useDesk } from '../components/Workspace'
 
 type Measurement = {
   node: string
@@ -65,7 +66,7 @@ export function SpeedPage() {
   }
   return (
     <section>
-      <SectionTitle title="测试出口节点或组" />
+      <SectionTitle title="测试出口节点或组" icon="speedometer" tone="violet" />
       <div className="row">
         <Select
           label="测速出口"
@@ -146,116 +147,185 @@ export function SpeedPage() {
 
 interface Connection {
   id: string
-  metadata?: { host?: string; destinationIP?: string; destinationPort?: string; network?: string }
+  metadata?: {
+    host?: string
+    destinationIP?: string
+    destinationPort?: string
+    network?: string
+    process?: string
+    processPath?: string
+  }
   chains?: string[]
   upload?: number
   download?: number
 }
-export function ConnectionsPage({ active }: { active: boolean }) {
-  const { status, busy } = useDesk(),
-    [rows, setRows] = useState<Connection[]>([]),
-    [error, setError] = useState(''),
-    [epoch, setEpoch] = useState(0)
-  useEffect(() => {
-    if (!active || busy || !status?.ready) {
-      setRows([])
-      return
-    }
-    let live = true,
-      reading = false
-    const read = async () => {
-      if (reading) return
-      reading = true
+function useDiagnosticSnapshot<T>(
+  load: () => Promise<T>,
+  active: boolean,
+  auto: boolean,
+  interval: number
+) {
+  const [snapshot, setSnapshot] = useState<T>()
+  const [error, setError] = useState('')
+  const pending = useRef<{ automatic: boolean } | null>(null)
+  const read = useCallback(
+    async (automatic = false) => {
+      if (pending.current) {
+        if (!automatic) pending.current.automatic = false
+        return
+      }
+      const request = { automatic }
+      pending.current = request
       try {
-        const v = await action<{ connections: Connection[] | null }>('connections')
-        if (live) {
-          setRows(v.connections || [])
+        const value = await load()
+        if (pending.current === request) {
+          setSnapshot(value)
           setError('')
         }
       } catch (e) {
-        if (live) setError(describe(e))
+        if (pending.current === request) setError(describe(e))
       } finally {
-        reading = false
+        if (pending.current === request) pending.current = null
       }
-    }
+    },
+    [load]
+  )
+  useEffect(() => {
+    if (!active) return
     void read()
-    const id = setInterval(read, 4000)
     return () => {
-      live = false
-      clearInterval(id)
+      pending.current = null
     }
-  }, [active, status?.ready, epoch, busy])
+  }, [active, read])
+  useEffect(() => {
+    if (!active || !auto) return
+    const timer = window.setInterval(() => void read(true), interval)
+    return () => {
+      window.clearInterval(timer)
+      // 暂停时保留当前快照，仍允许用户主动请求的结果返回。
+      if (pending.current?.automatic) pending.current = null
+    }
+  }, [active, auto, interval, read])
+  return { snapshot, error, refresh: () => void read() }
+}
+
+async function loadConnections() {
+  const result = await action<{ connections: Connection[] | null }>('connections')
+  return result.connections ?? []
+}
+const loadLogs = () => action<string>('logs')
+
+export function ConnectionsPage({ active }: { active: boolean }) {
+  const { status, busy } = useDesk(),
+    [search, setSearch] = useState(''),
+    [auto, setAuto] = useState(true)
+  const enabled = active && !busy && !!status?.ready
+  const { snapshot: rows = [], error, refresh } =
+    useDiagnosticSnapshot(loadConnections, enabled, auto, 4000)
+  const query = search.trim().toLocaleLowerCase()
+  const shown = rows
+    .map((r) => ({
+      target:
+        (r.metadata?.host || r.metadata?.destinationIP || '—') +
+        ':' +
+        (r.metadata?.destinationPort || '—'),
+      process: r.metadata?.process || r.metadata?.processPath?.split(/[\\/]/).pop() || '—',
+      net: r.metadata?.network || '—',
+      chain: r.chains?.join(' → ') || '—',
+      bytes: (r.upload || 0) + ' / ' + (r.download || 0)
+    }))
+    .filter((row) =>
+      [row.target, row.process, row.chain].some((value) =>
+        value.toLocaleLowerCase().includes(query)
+      )
+    )
   return (
     <section>
-      <SectionTitle title="内核连接">
-        <button disabled={busy} onClick={() => setEpoch((v) => v + 1)}>
+      <SectionTitle title="内核连接" icon="diagram-3" tone="mint">
+        <input
+          type="search"
+          aria-label="搜索目标、进程或出口"
+          placeholder="搜索目标、进程或出口"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        <label>
+          <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />{' '}
+          自动刷新
+        </label>
+        <button disabled={!enabled} onClick={refresh}>
           刷新
         </button>
       </SectionTitle>
       {error && <p role="alert">{error}</p>}
       {!status?.ready ? (
-        <p>启动代理后可查看活动连接。</p>
+        <EmptyState
+          icon="diagram-3"
+          title={status?.state === 'stopped' ? '代理已停止' : '代理尚未就绪'}
+          detail="启动代理后可查看活动连接。"
+        />
+      ) : !shown.length ? (
+        <EmptyState
+          icon="diagram-3"
+          title={query ? '没有匹配的连接' : '当前没有活动连接'}
+          detail={query ? '尝试更换搜索关键词。' : '浏览网页或运行网络程序后，连接会显示在这里。'}
+        />
       ) : (
         <DataTable
-          caption={rows.length + ' 条活动连接'}
+          caption={shown.length + ' 条活动连接'}
           columns={[
             { key: 'target', header: '目标' },
+            { key: 'process', header: '进程' },
             { key: 'net', header: '协议' },
             { key: 'chain', header: '出口链' },
             { key: 'bytes', header: '上传 / 下载（字节）' }
           ]}
-          rows={rows.map((r) => ({
-            target:
-              (r.metadata?.host || r.metadata?.destinationIP || '—') +
-              ':' +
-              (r.metadata?.destinationPort || '—'),
-            net: r.metadata?.network || '—',
-            chain: r.chains?.join(' → ') || '—',
-            bytes: (r.upload || 0) + ' / ' + (r.download || 0)
-          }))}
+          rows={shown}
         />
       )}
     </section>
   )
 }
 export function LogsPage({ active }: { active: boolean }) {
-  const { busy, perform } = useDesk(),
-    [log, setLog] = useState(''),
-    [error, setError] = useState('')
-  useEffect(() => {
-    if (!active) return
-    let live = true
-    void action<string>('logs')
-      .then((v) => {
-        if (live) {
-          setLog(v)
-          setError('')
-        }
-      })
-      .catch((e) => {
-        if (live) setError(describe(e))
-      })
-    return () => {
-      live = false
-    }
-  }, [active])
+  const { busy, perform } = useDesk()
+  const [auto, setAuto] = useState(false)
+  const { snapshot: log, error, refresh } = useDiagnosticSnapshot(loadLogs, active, auto, 5000)
   return (
     <section>
-      <SectionTitle title="最近的服务日志">
+      <SectionTitle title="最近的服务日志" icon="text-left">
+        <label>
+          <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />{' '}
+          自动刷新
+        </label>
+        <button disabled={busy} onClick={refresh}>
+          <Icon name="arrow-clockwise" size={13} />
+          刷新
+        </button>
         <button
-          disabled={busy}
+          disabled={!log || busy}
           onClick={() =>
             perform(async () => {
-              setLog(await action<string>('logs'))
-              setError('')
+              await call('CopyText', log)
+              return '已复制日志'
             })
           }
         >
-          刷新
+          <Icon name="copy" size={13} />
+          复制
         </button>
       </SectionTitle>
       {error && <p role="alert">{error}</p>}
-      <pre>{log}</pre>
+      {log ? (
+        <pre className="log-output">{log}</pre>
+      ) : (
+        !error && (
+          <EmptyState
+            icon="text-left"
+            title="暂无日志"
+            detail="启动代理并产生流量后，内核输出会显示在这里。"
+          />
+        )
+      )}
     </section>
   )
 }
@@ -285,10 +355,23 @@ export function NetworkChecks({ active }: { active: boolean }) {
   const [outlets, setOutlets] = useState<OutletSnapshot>(),
     [outletError, setOutletError] = useState(''),
     [watch, setWatch] = useState(0),
-    [physical, setPhysical] = useState(''),
+    [physical, setPhysical] = useState<{ interface: string; ip: string }>(),
     [health, setHealth] = useState<Health[]>([])
   const [interfaces, setInterfaces] = useState<string[]>([]),
-    [iface, setIface] = useState('')
+    [iface, setIface] = useState(''),
+    [interfaceError, setInterfaceError] = useState('')
+  async function readInterfaces() {
+    try {
+      const list = await action<string[]>('interfaces')
+      setInterfaces(list)
+      setIface((current) => (list.includes(current) ? current : list[0] || ''))
+      setInterfaceError(list.length ? '' : '没有可用的物理网卡')
+    } catch (e) {
+      setInterfaces([])
+      setIface('')
+      setInterfaceError(describe(e))
+    }
+  }
   const checks: Record<string, string> = {
     company: '公司内网',
     domestic: '国内网站',
@@ -296,7 +379,7 @@ export function NetworkChecks({ active }: { active: boolean }) {
     public: '其他网站'
   }
   useEffect(() => {
-    setPhysical('')
+    setPhysical(undefined)
     setHealth([])
   }, [status?.ready, status?.mode, status?.mixed_port, status?.tun])
   useEffect(() => {
@@ -344,32 +427,14 @@ export function NetworkChecks({ active }: { active: boolean }) {
     status?.tun
   ])
   return (
-    <section>
-      <SectionTitle title="网络诊断" />
+    <div className="network-checks">
+      <div className="network-heading">
+        <h3>出口 IP</h3>
+        <span>{iface}</span>
+      </div>
       <div className="actions">
-        <button
-          disabled={busy || !status?.ready}
-          onClick={() =>
-            perform(async () => {
-              setHealth([])
-              setHealth(await action<Health[]>('health'))
-            })
-          }
-        >
-          检查网站健康
-        </button>
-        <button
-          disabled={busy}
-          onClick={() =>
-            perform(async () => {
-              const list = await action<string[]>('interfaces')
-              setInterfaces(list)
-              setIface(list[0] || '')
-              if (!list.length) return '没有可用的物理网卡'
-            })
-          }
-        >
-          读取物理网卡
+        <button disabled={busy} onClick={() => perform(readInterfaces)}>
+          {interfaces.length ? '刷新网卡' : '读取网卡'}
         </button>
         {interfaces.length > 0 && (
           <Select
@@ -378,7 +443,7 @@ export function NetworkChecks({ active }: { active: boolean }) {
             options={interfaces.map((value) => ({ value, label: value }))}
             onChange={(v) => {
               setIface(v)
-              setPhysical('')
+              setPhysical(undefined)
             }}
           />
         )}
@@ -390,7 +455,7 @@ export function NetworkChecks({ active }: { active: boolean }) {
                 physical: true,
                 interface: iface || undefined
               })
-              setPhysical(r.interface + ' · ' + r.ip)
+              setPhysical(r)
             })
           }
         >
@@ -400,7 +465,12 @@ export function NetworkChecks({ active }: { active: boolean }) {
           读取运行中的出口
         </button>
       </div>
-      {physical && <p>物理网卡 · {physical}</p>}
+      {interfaceError && <p role="alert">{interfaceError}</p>}
+      {physical && (!iface || physical.interface === iface) && (
+        <p>
+          物理网卡 · {physical.interface} · {physical.ip}
+        </p>
+      )}
       {outletError && <p role="alert">{outletError}</p>}
       {outlets?.selections.map((row) => (
         <div className="row" key={row.target}>
@@ -435,11 +505,25 @@ export function NetworkChecks({ active }: { active: boolean }) {
           )}
         </div>
       ))}
+      <div className="network-heading">
+        <h3>网站健康</h3>
+        <button
+          disabled={busy || !status?.ready}
+          onClick={() =>
+            perform(async () => {
+              setHealth([])
+              setHealth(await action<Health[]>('health'))
+            })
+          }
+        >
+          检查网站健康
+        </button>
+      </div>
       {health.map((h) => (
         <p key={h.id}>
           {checks[h.id] || h.id} · {h.result.summary} {h.result.detail}
         </p>
       ))}
-    </section>
+    </div>
   )
 }

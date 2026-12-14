@@ -50,6 +50,8 @@ export interface Status {
   ready: boolean
   mode?: Mode
   tun: boolean | null
+  tun_ipv6?: boolean | null
+  dns_upstream?: { type?: string; server?: string } | null
   system_proxy: boolean | null
   version?: string
   mixed_port: number | null
@@ -62,9 +64,9 @@ export interface Status {
 export const states: Record<string, string> = {
   stopped: '已停止',
   running: '运行中',
-  local_only: '仅本机监听',
-  cleanup_required: '需要恢复网络',
-  unhealthy: '内核未就绪'
+  local_only: '仅本地端口',
+  cleanup_required: '停止未完成',
+  unhealthy: '代理异常'
 }
 export interface Preview {
   format: string

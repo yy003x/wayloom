@@ -64,7 +64,8 @@ func main() {
 		os.Exit(1)
 	}
 	window = app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name: "main", Title: "Wayloom · 织路", URL: "/", Width: 960, Height: 680, MinWidth: 600, MinHeight: 440,
+		Name: "main", Title: "Wayloom · 织路", URL: "/", Width: 1080, Height: 648, MinWidth: 600, MinHeight: 440,
+		Mac: application.MacWindow{TitleBar: application.MacTitleBarHiddenInset},
 	})
 	bindTray(app, window, service)
 	if err := app.Run(); err != nil {

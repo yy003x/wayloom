@@ -14,7 +14,7 @@ install -m 755 "$kernel" "$bundle/Helpers/sing-box"
 cargo build --locked -p wayloom
 install -m 755 "$CARGO_TARGET_DIR/debug/wayloom" "$bundle/Helpers/wayloom"
 bash scripts/package/shared-host.sh "$bundle/MacOS/WayloomDesktop" development
-cp apps/desktop/frontend/packages/MZ-GUI-LICENSE "$bundle/Resources/"
+cp apps/desktop/frontend/packages/{MZ-GUI,Bootstrap-Icons}-LICENSE "$bundle/Resources/"
 xcrun --sdk macosx swiftc -O -target arm64-apple-macos15.0 -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
     apps/macos/health/{types,tool,probe}.swift -o "$bundle/Helpers/wayloom-health"
 bash scripts/package/corplink.sh "$bundle/Resources/corplink"

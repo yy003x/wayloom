@@ -6,7 +6,7 @@
 
 登录项目 GitLab 后下载 DMG，将 Wayloom 拖入「应用程序」。本版使用项目离线自签证书，未经 Apple 公证。[下载 macOS DMG](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v1.0.0/downloads/wayloom-arm64.dmg)
 
-安装包的字节数和 SHA-256 记录在 [GitLab v1.0.0 发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v1.0.0)。
+`wayloom-arm64.dmg` 为 136,019,325 字节，SHA-256 为 `1f17b5f0c7cb3f418e5e4d367b9ea500d4904a57e4434bdd88a3f0eaeb113f1f`。[GitLab v1.0.0 发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v1.0.0)
 
 ## 早期版本记录
 

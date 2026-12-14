@@ -188,7 +188,8 @@ namespace Wayloom {
                     string auth;
                     try { auth=CorpLink.Status(); } catch(WebException){auth="connecting";}
                     return Runtime.Json.Serialize(new { configured=company.Length>0, company=company,
-                        method=CorpLink.HasPassword(company)?"password":"tps",auth=auth,notice="" });
+                        method=CorpLink.HasPassword(company)?"password":"tps",auth=auth,notice="",
+                        vm=CorpLink.VmRunning?"Running":"Stopped" });
                 case "corp-start": case "corp-reconfigure":
                     var fields=Runtime.Json.Deserialize<Dictionary<string,string>>(input);
                     return CorpLink.Connect(Field(fields,"company"),Field(fields,"method")=="password",Field(fields,"username"),Field(fields,"password"),action=="corp-reconfigure");

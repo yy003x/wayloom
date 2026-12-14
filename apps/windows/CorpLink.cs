@@ -30,6 +30,7 @@ namespace Wayloom {
         static string active, log;
         static volatile bool booted;
         internal static bool Started { get { return vm != null; } }
+        internal static bool VmRunning { get { return vm != null && !vm.HasExited; } }
         internal static string Company { get { return File.Exists(Selection) ? File.ReadAllText(Selection) : ""; } }
 
         static string Folder(string company) {
@@ -135,7 +136,7 @@ namespace Wayloom {
         internal static string Connect(string company,bool usePassword,string account,string password,bool reconfigure) {
             company = company.Trim();
             if (company.Length==0 || company.Length>200) throw new ArgumentException("请输入飞连企业识别码。");
-            if (!reconfigure && vm!=null && !vm.HasExited) {
+            if (!reconfigure && VmRunning) {
                 if (active!=company || HasPassword(company)!=usePassword || account!="" || password!="")
                     throw new InvalidOperationException("请先停止当前飞连，再切换企业或登录方式。");
                 return "飞连已在运行。";
@@ -230,7 +231,7 @@ namespace Wayloom {
         internal static void Stop() {
             bool forced=false;
             try {
-                if (vm!=null && !vm.HasExited) {
+                if (VmRunning) {
                     if (serial!=null && serial.IsConnected) {
                         try {
                             byte[] command=Encoding.ASCII.GetBytes("poweroff\n");

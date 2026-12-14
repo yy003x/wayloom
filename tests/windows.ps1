@@ -25,6 +25,10 @@ try {
     if ($SharedDesktop) {
         $about = & $cli desktop about | ConvertFrom-Json
         if ($LASTEXITCODE -or $about.platform -ne 'windows') { throw '共享桌面无法读取 Rust 后端版本' }
+        $corp = 'null' | & $cli desktop corp-status | ConvertFrom-Json
+        if ($LASTEXITCODE -or $corp.vm -ne 'Stopped' -or $corp.PSObject.Properties['container']) {
+            throw '共享桌面未返回已停止的 QEMU 虚拟机状态'
+        }
         $password = [Guid]::NewGuid().ToString('N')
         $data = "proxies:`n  - {name: desktop-import, type: socks5, server: 127.0.0.1, port: 17121, username: ci-user, password: $password}`nrules:`n  - MATCH,desktop-import"
         $request = @{data=$data;template='original'}

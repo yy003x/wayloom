@@ -87,7 +87,7 @@ if [[ $mode == dmg ]]; then
     mkdir "$stage/feed"
     ln "$dmg" "$stage/feed/$name"
     "$sparkle/bin/generate_appcast" --ed-key-file "$key" --maximum-deltas 0 \
-        --download-url-prefix "https://github.com/yy003x/wayloom/releases/download/v${version#wayloom }/" "$stage/feed"
+        --download-url-prefix "https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v${version#wayloom }/downloads/" "$stage/feed"
     "$sparkle/bin/sign_update" --verify --ed-key-file "$key" "$stage/feed/appcast.xml"
     mkdir -p "$out"
     mv "$stage/feed/appcast.xml" "$out/appcast.xml"

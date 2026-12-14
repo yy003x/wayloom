@@ -483,7 +483,7 @@ struct LocalProxyPage: View {
         Text(updates.installed ?? "未知").font(.callout.monospacedDigit())
       }
       UpdateControls(updates: updates)
-      Link("查看发布页", destination: URL(string: "https://github.com/yy003x/wayloom/releases")!)
+      Link("查看发布页", destination: URL(string: "https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases")!)
         .font(.caption)
     }
     .card()
@@ -1665,7 +1665,7 @@ struct SettingsPage: View {
             title: "当前版本", value: updates.installed ?? "未知",
             icon: "app.badge", tint: Brand.sky)
           UpdateControls(updates: updates)
-          Link("打开发布页", destination: URL(string: "https://github.com/yy003x/wayloom/releases")!)
+          Link("打开发布页", destination: URL(string: "https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases")!)
             .font(.caption)
         }
         .card()
@@ -1728,7 +1728,7 @@ struct SettingsPage: View {
             title: "内核", value: m.service.kernelVersion ?? "sing-box", icon: "cpu",
             tint: Brand.violet)
           KeyValueRow(
-            title: "仓库", value: "yy003x/wayloom", icon: "chevron.left.forwardslash.chevron.right",
+            title: "仓库", value: "yangyang/wayloom", icon: "chevron.left.forwardslash.chevron.right",
             tint: .secondary)
           Text("App、控制程序与 sing-box 内核共同完成本机分流；sing-box 以 GPL-3.0 分发，对应源码随正式 DMG 提供。")
             .font(.caption)

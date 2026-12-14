@@ -1,12 +1,14 @@
 # Wayloom 发布说明
 
-## v1.1.0（待发布）
+## GitLab v1.0.0 · macOS Apple Silicon
 
-macOS 构建号为 32，可由 v1.0.4（构建 31）通过 Sparkle 升级。飞连启动时会恢复已迁移登录目录的服务锁，核对旧容器的数据挂载。macOS 和 Windows 的受管飞连进程会在启动时清理旧版本中断写入遗留的配置和 Cookie 临时文件。
+构建号为 33，支持 M 系列 Mac 和 macOS 15.0 及以上版本。共享桌面的代理概览集中显示流量入口、TUN 和 DNS 状态。可以搜索节点、出口组和分流规则，或从诊断页复制运行日志。
 
-本版正式安装包尚未发布。下列大小和 SHA-256 分别对应标题所列的已发布版本。
+登录项目 GitLab 后下载 DMG，将 Wayloom 拖入「应用程序」。本版使用项目离线自签证书，未经 Apple 公证。[下载 macOS DMG](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v1.0.0/downloads/wayloom-arm64.dmg)
 
-## 已发布安装包
+安装包的字节数和 SHA-256 记录在 [GitLab v1.0.0 发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v1.0.0)。
+
+## 早期版本记录
 
 ### macOS Apple Silicon
 

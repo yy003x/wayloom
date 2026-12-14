@@ -2,7 +2,7 @@
 
 Wayloom 是 Apple Silicon Mac 上的菜单栏网络分流工具。它用 sing-box 把流量送往直连、个人代理或飞连内网。你可以只让一个应用使用本地代理，也可以通过系统代理或 TUN 接管整机流量，再从面板查看每条连接实际使用的出口。
 
-**Apple Silicon（M 系列）· macOS 15.0 或更高版本。** [下载最新版 DMG](https://github.com/yy003x/wayloom/releases/latest/download/wayloom-arm64.dmg) · [发布说明和文件校验值](RELEASES.md)
+**Apple Silicon（M 系列）· macOS 15.0 或更高版本。** 登录项目 GitLab 后可下载正式安装包。[下载最新版 DMG](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/permalink/latest/downloads/wayloom-arm64.dmg) · [发布说明和文件校验值](RELEASES.md)
 
 **Windows 11 x64** 免安装包提供本地代理、系统代理、TUN 和飞连内网。在最新发行页选择 `wayloom-windows-x64.zip`，完整解压后打开 `Wayloom.exe`。若该版只发布了 macOS，可从发布说明下载已有的 Windows 包。[最新发行页](https://github.com/yy003x/wayloom/releases/latest) · [Windows 安装包和校验值](RELEASES.md#windows-11-x64) · [Windows 使用说明](packaging/windows/README.md)
 
@@ -184,7 +184,7 @@ make build app
 
 Rust、Swift 和测试的宿主机缓存放在按用户和工作区区分的临时目录。`make test tun` 使用隔离的 launchd 服务。`make test live URL=…` 会短暂停止本机飞连容器，检查真实守护恢复。
 
-公开包由 `make build dmg` 生成到 `dist/wayloom-arm64.dmg`。发布者需在 `PATH` 中提供 `rcodesign`，并通过 `WAYLOOM_SIGNING_P12` 和 `WAYLOOM_SIGNING_PASSWORD_FILE` 指定仓库外的 PKCS#12 证书及口令文件。脚本校验证书指纹、各可执行文件的架构和最低系统版本、App 和 DMG 签名以及磁盘映像。可用 `SING_BOX_SOURCE_DIR` 指定与固定内核对应的源码材料。
+共享桌面的正式包由 `WAYLOOM_SHARED_DESKTOP=1 make build dmg` 生成到 `dist/wayloom-arm64.dmg`。发布者需在 `PATH` 中提供 `rcodesign`，并通过 `WAYLOOM_SIGNING_P12` 和 `WAYLOOM_SIGNING_PASSWORD_FILE` 指定仓库外的 PKCS#12 证书及口令文件。脚本校验证书指纹、各可执行文件的架构和最低系统版本、App 和 DMG 签名以及磁盘映像。可用 `SING_BOX_SOURCE_DIR` 指定与固定内核对应的源码材料。
 
 每个 macOS 更新都要递增 `packaging/macos/info.plist` 的 `CFBundleVersion`。打包时使用与 App 内置公钥配对的 Ed25519 私钥签署更新包和 `dist/appcast.xml`。私钥默认位于 `~/.local/share/wayloom-release/sparkle/ed25519.key`，可通过 `WAYLOOM_UPDATE_KEY_FILE` 指定。需要在 macOS 图形会话中验证自动升级时，执行 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash scripts/dev-env.sh python3 tests/update_install.py`。
 

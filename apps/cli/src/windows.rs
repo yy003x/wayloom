@@ -81,7 +81,7 @@ fn run() -> Result<()> {
         let targets = wayloom_backend::proxy::activation_checks(&profile);
         return wayloom_backend::proxy::start(Duration::from_secs(40), |step| {
             let request = if matches!(step, wayloom_backend::proxy::Step::Activate) {
-                serde_json::json!({"step":step,"checks":targets})
+                serde_json::json!({"step":step,"checks":targets,"dns_upstream":profile.dns_upstream()})
             } else {
                 serde_json::json!({"step":step})
             };

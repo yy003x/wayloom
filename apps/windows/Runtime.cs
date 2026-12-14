@@ -27,6 +27,7 @@ namespace Wayloom {
         internal static readonly string Curl = Path.Combine(Environment.SystemDirectory,"curl.exe");
         Process host, guard;
         Dictionary<string,object> active;
+        object activeDns;
         int apiPort;
         string token;
         internal bool Running { get { return host!=null && !host.HasExited; } }
@@ -199,11 +200,14 @@ namespace Wayloom {
                                 case "launch": host=Spawn(Helper,new[]{"host",runtime}); break;
                                 case "probe":
                                     if(host==null || host.HasExited) throw new IOException("内核启动失败，请查看运行日志。");
-                                    if(tun && !TunActive()) break;
+                                    if(tun && ActiveTunInterface()==null) break;
                                     try { result=Json.DeserializeObject(Get("http://127.0.0.1:"+apiPort+"/version",token)); }
                                     catch(WebException) { }
                                     break;
-                                case "activate": Activate(p,(System.Collections.IEnumerable)step["checks"]); break;
+                                case "activate":
+                                    Activate(p,(System.Collections.IEnumerable)step["checks"]);
+                                    activeDns=step["dns_upstream"];
+                                    break;
                                 case "rollback": Stop(); break;
                                 default: throw new InvalidDataException("未知的启动步骤。");
                             }
@@ -245,8 +249,8 @@ namespace Wayloom {
         }
         string sessionRevision;
         internal string Selection() { if(!Running) throw new IOException("本地代理已停止"); return Get("http://127.0.0.1:"+apiPort+"/proxies",token); }
-        static bool TunActive() {
-            return NetworkInterface.GetAllNetworkInterfaces().Any(n=>n.Name=="Wayloom" && n.OperationalStatus==OperationalStatus.Up);
+        static NetworkInterface ActiveTunInterface() {
+            return NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n=>n.Name=="Wayloom" && n.OperationalStatus==OperationalStatus.Up);
         }
         internal object Status() {
             bool running=Running;
@@ -260,18 +264,24 @@ namespace Wayloom {
                     catch(Exception error) { proxy=null; detail=error.Message; }
                 }
             }
-            bool tun=running && TunActive();
+            var adapter=running?ActiveTunInterface():null;
+            bool tun=adapter!=null;
+            bool? tunIPv6=null;
             string tunError=running && active!=null && Convert.ToBoolean(active["tun"]) && !tun?"Windows 未报告活动的 Wayloom TUN 网卡。":null;
+            if(tun) {
+                try { tunIPv6=adapter.GetIPProperties().UnicastAddresses.Any(a=>a.Address.AddressFamily==AddressFamily.InterNetworkV6 && !a.Address.IsIPv6LinkLocal); }
+                catch(NetworkInformationException error) { tunError="无法读取 TUN 网卡地址。 "+error.Message; }
+            }
             return new { state=!running?"stopped":(version==null || detail!=null || tunError!=null)?"unhealthy":(tun || Object.Equals(proxy,true))?"running":"local_only",
-                ready=version!=null,version=version,tun=tun,tun_error=tunError,system_proxy=proxy,system_proxy_error=detail,
+                ready=version!=null,version=version,tun=tun,tun_ipv6=tunIPv6,dns_upstream=running?activeDns:null,tun_error=tunError,system_proxy=proxy,system_proxy_error=detail,
                 mixed_port=running && active!=null?active["mixed_port"]:null,
                 tun_checks=running && active!=null && active.ContainsKey("tun_checks")?active["tun_checks"]:null,
-                mode=running && active!=null && active.ContainsKey("mode")?active["mode"]:"rule" };
+                mode=running && active!=null?(active.ContainsKey("mode")?active["mode"]:"rule"):null };
         }
         internal string Connections() { return Get("http://127.0.0.1:"+apiPort+"/connections",token); }
         internal string Check(string url) {
             var p=Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Profile));
-            if(Convert.ToBoolean(p["tun"]) && !TunActive())
+            if(Convert.ToBoolean(p["tun"]) && ActiveTunInterface()==null)
                 throw new IOException("Windows 未报告活动的 Wayloom TUN 网卡。");
             string port=p["mixed_port"].ToString();
             if(Convert.ToBoolean(p["system_proxy"])) ProxySettings.Verify(port);
@@ -294,7 +304,7 @@ namespace Wayloom {
             if(code!=0) throw new IOException(err.Length==0?"后台异常退出 "+code:err);
         }
         internal void Stop() {
-            try { Close(ref guard); } finally { Close(ref host); active=null; }
+            try { Close(ref guard); } finally { Close(ref host); active=null; activeDns=null; }
         }
         internal void CheckExit() {
             if ((host!=null && host.HasExited) || (guard!=null && guard.HasExited)) Stop();

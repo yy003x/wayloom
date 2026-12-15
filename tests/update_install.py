@@ -42,7 +42,7 @@ def exercise(work):
     private = work / "test.key"
     public = run(binary, "--generate-test-key", private)
     info = plistlib.loads(Path("packaging/macos/info.plist").read_bytes())
-    previous_version, previous_build = "1.0.4", "31"
+    previous_version, previous_build = "1.0.0", "33"
     version, build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
     assert int(build) > int(previous_build), "Sparkle 要求候选构建号高于已发布的构建号"
     info.update(CFBundleIdentifier="io.localproxy.update-test." + uuid.uuid4().hex, CFBundleExecutable="UpdateTest",

@@ -11,7 +11,8 @@ import Foundation
       precondition(info[key] as? Bool == true)
     }
     precondition(Data(base64Encoded: info["SUPublicEDKey"] as! String)?.count == 32)
-    precondition((info["SUFeedURL"] as? String)?.hasPrefix("https://") == true)
+    precondition(info["SUFeedURL"] as? String ==
+      "https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom/stable/appcast.xml")
     for state in [TUNServiceStatus.update, .reload] {
       precondition(state.recoveryAction != nil)
     }

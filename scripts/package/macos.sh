@@ -74,7 +74,7 @@ name=wayloom-arm64-local.dmg
 out="$LOCAL_PROXY_WORK_DIR"
 if [[ $mode == dmg ]]; then
     name=wayloom-arm64.dmg
-    out="$root/dist"
+    out=${WAYLOOM_DIST_DIR:-"$root/dist"}
 fi
 mv "$app" "$stage/payload/"
 ln -s /Applications "$stage/payload/Applications"
@@ -82,12 +82,13 @@ dmg="$stage/$name"
 hdiutil create -quiet -format UDZO -volname Wayloom -srcfolder "$stage/payload" "$dmg"
 sign_dmg "$dmg"
 if [[ $mode == dmg ]]; then
-    # 同次构建生成签名清单，之后的版本沿用稳定的 latest/download/appcast.xml。
+    # 安装包使用匿名可读的版本地址，发布后的清单再同步到客户端订阅的固定地址。
     key=${WAYLOOM_UPDATE_KEY_FILE:-"$HOME/.local/share/wayloom-release/sparkle/ed25519.key"}
+    feed_url=$(plutil -extract SUFeedURL raw "$stage/payload/Wayloom.app/Contents/Info.plist")
     mkdir "$stage/feed"
     ln "$dmg" "$stage/feed/$name"
     "$sparkle/bin/generate_appcast" --ed-key-file "$key" --maximum-deltas 0 \
-        --download-url-prefix "https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v${version#wayloom }/downloads/" "$stage/feed"
+        --download-url-prefix "${feed_url%/stable/appcast.xml}/${version#wayloom }/" "$stage/feed"
     "$sparkle/bin/sign_update" --verify --ed-key-file "$key" "$stage/feed/appcast.xml"
     mkdir -p "$out"
     mv "$stage/feed/appcast.xml" "$out/appcast.xml"

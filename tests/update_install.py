@@ -74,6 +74,18 @@ def exercise(work):
         installed = plistlib.loads((c / "Info.plist").read_bytes())
         assert (installed["CFBundleShortVersionString"], installed["CFBundleVersion"]) == (version, build)
         run("codesign", "--verify", "--strict", "--deep", app)
+        status = work / "status"
+
+        def up_to_date():
+            return status.exists() and status.read_text() == "当前已是最新版本"
+
+        wait_for(up_to_date, work)
+        status.unlink()
+        check = work / "check"
+        start = time.monotonic()
+        check.touch()
+        wait_for(lambda: not check.exists() and up_to_date(), work)
+        print(f"手动检查立即返回进行中状态，测试端在 {time.monotonic() - start:.2f} 秒后收到最新版本通知。")
         print(f"Sparkle 测试应用已从 {previous_version}（{previous_build}）自动安装并重启至 {version}（{build}）。")
     finally:
         server.shutdown()

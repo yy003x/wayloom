@@ -3,8 +3,11 @@ package main
 /*
 #include <dlfcn.h>
 #include <stdlib.h>
-typedef char* (*update_func)(const char*,int);
-static char *callUpdate(void *fn,const char *action, int value) { return ((update_func)fn)(action,value); }
+extern void wayloomUpdateChanged(char *state);
+typedef char* (*update_func)(const char*, int, void (*)(char*));
+static char *callUpdate(void *fn, const char *action, int value) {
+    return ((update_func)fn)(action, value, wayloomUpdateChanged);
+}
 */
 import "C"
 import (
@@ -24,6 +27,26 @@ var updateLibrary struct {
 	err  error
 }
 var availableUpdate atomic.Bool
+
+func readUpdateState(raw *C.char) (json.RawMessage, error) {
+	data := json.RawMessage(C.GoString(raw))
+	var state struct{ Available string }
+	if err := json.Unmarshal(data, &state); err != nil {
+		return nil, err
+	}
+	availableUpdate.Store(state.Available != "")
+	return data, nil
+}
+
+//export wayloomUpdateChanged
+func wayloomUpdateChanged(raw *C.char) {
+	data, err := readUpdateState(raw)
+	if err != nil {
+		application.Get().Logger.Error("读取更新通知失败", "error", err)
+		return
+	}
+	application.Get().Event.Emit("wayloom:update", data)
+}
 
 func updateState(action string, value bool) (json.RawMessage, error) {
 	if action != "state" && action != "check" && action != "automatic" && action != "activity" {
@@ -46,7 +69,7 @@ func updateState(action string, value bool) (json.RawMessage, error) {
 			updateLibrary.err = errors.New("无法加载随包 Sparkle 更新组件")
 			return
 		}
-		name := C.CString("wayloom_update")
+		name := C.CString("wayloom_update_observed")
 		defer C.free(unsafe.Pointer(name))
 		updateLibrary.fn = C.dlsym(handle, name)
 		if updateLibrary.fn == nil {
@@ -71,13 +94,7 @@ func updateState(action string, value bool) (json.RawMessage, error) {
 			return nil, errors.New("更新组件未返回状态")
 		}
 		defer C.free(unsafe.Pointer(result))
-		data := json.RawMessage(C.GoString(result))
-		var state struct{ Available string }
-		err := json.Unmarshal(data, &state)
-		if err == nil {
-			availableUpdate.Store(state.Available != "")
-		}
-		return data, err
+		return readUpdateState(result)
 	})
 }
 func updateActivity(value bool) error { _, err := updateState("activity", value); return err }

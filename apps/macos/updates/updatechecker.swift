@@ -18,7 +18,7 @@ import Sparkle
     do {
       try controller.updater.start()
       automatic = controller.updater.automaticallyChecksForUpdates && controller.updater.automaticallyDownloadsUpdates
-      if automatic && controller.updater.canCheckForUpdates { controller.updater.checkForUpdatesInBackground() }
+      if automatic && controller.updater.canCheckForUpdates { check() }
     } catch { message = "更新器启动失败：\(error.localizedDescription)" }
   }
 
@@ -29,14 +29,33 @@ import Sparkle
   }
 
   func check() {
-    guard controller.updater.canCheckForUpdates else { return }
-    checking = true
-    message = "正在检查更新…"
+    if checking { return }
+    if controller.updater.sessionInProgress {
+      if !automatic && controller.updater.canCheckForUpdates { controller.checkForUpdates(nil) }
+      else if message.isEmpty { markChecking() }
+      return
+    }
+    guard controller.updater.canCheckForUpdates else {
+      if message.isEmpty { message = "更新器暂时无法检查，请稍后重试" }
+      return
+    }
+    markChecking()
     if automatic { controller.updater.checkForUpdatesInBackground() }
     else { controller.checkForUpdates(nil) }
   }
 
+  func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
+    markChecking()
+  }
+
+  private func markChecking() {
+    guard !checking else { return }
+    checking = true
+    message = "正在检查更新…"
+  }
+
   func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+    checking = false
     available = item.displayVersionString
     message = "发现新版 \(item.displayVersionString)（构建 \(item.versionString)）"
   }
@@ -84,6 +103,7 @@ import Sparkle
   }
 
   func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+    if checking { message = error.map { "更新未完成：\($0.localizedDescription)" } ?? "更新检查已结束" }
     checking = false
   }
 }

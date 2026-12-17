@@ -1,6 +1,12 @@
 import AppKit
-import Combine
 import CryptoKit
+
+private func recordUpdate(_ state: UnsafePointer<CChar>) {
+  let data = Data(String(cString: state).utf8)
+  let result = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+  let status = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("status")
+  try! (result["message"] as! String).write(to: status, atomically: true, encoding: .utf8)
+}
 
 // 独立的测试应用只加载发行版的更新代理，不操作正在使用的 Wayloom、代理或 TUN。
 @main struct UpdateHost {
@@ -14,15 +20,20 @@ import CryptoKit
     let directory = Bundle.main.bundleURL.deletingLastPathComponent()
     let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as! String
     let app = NSApplication.shared
-    let status = directory.appendingPathComponent("status")
     let editing = directory.appendingPathComponent("editing")
+    let check = directory.appendingPathComponent("check")
     @MainActor func poll() {
-      guard let reply = wayloomUpdate("activity", FileManager.default.fileExists(atPath: editing.path) ? 1 : 0) else { return }
-      defer { free(reply) }
-      let data = Data(String(cString: reply).utf8)
-      if let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-         let message = result["message"] as? String {
-        try? message.write(to: status, atomically: true, encoding: .utf8)
+      let busy: Int32 = FileManager.default.fileExists(atPath: editing.path) ? 1 : 0
+      free(wayloomUpdateObserved("activity", busy, recordUpdate))
+      if FileManager.default.fileExists(atPath: check.path) {
+        try! FileManager.default.removeItem(at: check)
+        // 连续点击应读到同一次检查，即使 Sparkle 尚未发出异步回调。
+        for _ in 0..<2 {
+          let reply = wayloomUpdateObserved("check", 0, recordUpdate)!
+          defer { free(reply) }
+          let state = try! JSONSerialization.jsonObject(with: Data(String(cString: reply).utf8)) as! [String: Any]
+          precondition(state["checking"] as? Bool == true, "点击检查应立即返回进行中状态")
+        }
       }
     }
     try String(ProcessInfo.processInfo.processIdentifier).write(to: directory.appendingPathComponent("pid-" + build), atomically: true, encoding: .utf8)

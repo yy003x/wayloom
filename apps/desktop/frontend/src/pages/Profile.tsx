@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Select, Switch, Tabs } from '@mz-gui/ui-kit'
 import { action, call, endpoints, modes, type Mode, type Theme } from '../api'
 import { ConfirmAction, Facts, SectionTitle, useDesk, useDraft } from '../components/Workspace'
@@ -178,6 +178,7 @@ export function CredentialPage() {
 }
 interface Updates {
   supported: boolean
+  revision?: number
   automatic?: boolean
   available?: string
   checking?: boolean
@@ -188,32 +189,44 @@ export function SettingsPage({ active }: { active: boolean }) {
   const [about, setAbout] = useState<{ version: string; platform: string }>()
   const [uninstalling, setUninstalling] = useState(false)
   const [update, setUpdate] = useState<Updates>()
+  const [requestingCheck, setRequestingCheck] = useState(false)
   const [error, setError] = useState('')
+  const receiveUpdate = useCallback((next: Updates) => {
+    // 按钮响应和原生事件分别送达，较早的快照不能覆盖已显示的结果。
+    setUpdate((current) => ((current?.revision ?? -1) > (next.revision ?? 0) ? current : next))
+  }, [])
   useEffect(() => {
     if (!active) return
     let live = true
-    const read = async () => {
-      try {
-        const info = await action<{ version: string; platform: string }>('about')
+    const unsubscribe = window.wails.Events.On<Updates>('wayloom:update', (e) => {
+      if (live) receiveUpdate(e.data)
+    })
+    setError('')
+    void Promise.all([
+      action<{ version: string; platform: string }>('about').then((info) => {
         if (live) setAbout(info)
-        const v = await call<Updates>('Updates', 'state', false)
-        if (live) setUpdate(v)
-        if (live) setError('')
-      } catch (e) {
-        if (live) setError(String(e))
-      }
-    }
-    void read()
-    const interval = setInterval(read, 12000)
+      }),
+      call<Updates>('Updates', 'state', false).then((state) => {
+        if (live) receiveUpdate(state)
+      })
+    ]).catch((e) => {
+      if (live) setError(String(e))
+    })
     return () => {
       live = false
-      clearInterval(interval)
+      unsubscribe()
     }
-  }, [active, p?.platform])
-  const changeUpdate = (op: string, value = false) =>
+  }, [active, receiveUpdate])
+  const changeUpdate = (op: 'check' | 'automatic', value = false) =>
     perform(async () => {
-      setUpdate(await call<Updates>('Updates', op, value))
+      if (op === 'check') setRequestingCheck(true)
+      try {
+        receiveUpdate(await call<Updates>('Updates', op, value))
+      } finally {
+        if (op === 'check') setRequestingCheck(false)
+      }
     })
+  const checking = requestingCheck || update?.checking
   return (
     <>
       <section>
@@ -285,7 +298,11 @@ export function SettingsPage({ active }: { active: boolean }) {
         {error && <p role="alert">{error}</p>}
         {update && (
           <>
-            <p>{update.message || '使用 Sparkle 检查已签名的更新'}</p>
+            <p role="status">
+              {requestingCheck
+                ? '正在检查更新…'
+                : update.message || '使用 Sparkle 检查已签名的更新'}
+            </p>
             {update.supported && (
               <>
                 <Switch
@@ -295,8 +312,8 @@ export function SettingsPage({ active }: { active: boolean }) {
                   disabled={busy}
                   onChange={(v) => void changeUpdate('automatic', v)}
                 />
-                <button disabled={busy || update.checking} onClick={() => changeUpdate('check')}>
-                  检查更新
+                <button disabled={busy || checking} onClick={() => changeUpdate('check')}>
+                  {checking ? '正在检查更新…' : '检查更新'}
                 </button>
               </>
             )}

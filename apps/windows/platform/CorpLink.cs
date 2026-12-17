@@ -77,7 +77,11 @@ namespace Wayloom {
         }
         static void SaveLogin(string company,string record) {
             string previous=Company;
-            if(record==null) File.Delete(CredentialFile(company));
+            if(record==null) {
+                try { File.Delete(CredentialFile(company)); }
+                // 首次用单点登录的企业还没有凭据目录，清除操作已满足。
+                catch(DirectoryNotFoundException) { }
+            }
             else {
                 byte[] encrypted=ProtectedData.Protect(Runtime.Utf8.GetBytes(record),Runtime.Utf8.GetBytes(company),DataProtectionScope.CurrentUser);
                 Directory.CreateDirectory(Path.GetDirectoryName(CredentialFile(company)));

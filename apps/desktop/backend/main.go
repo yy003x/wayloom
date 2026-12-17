@@ -64,7 +64,10 @@ func main() {
 			return true
 		},
 		Windows: windows,
-		Mac:     application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
+		Mac: application.MacOptions{
+			ActivationPolicy: application.ActivationPolicyAccessory,
+			ApplicationShouldTerminateAfterLastWindowClosed: false,
+		},
 	})
 	if runtime.GOOS == "windows" && app.Env.Info().PlatformInfo["WebView2"] == "" {
 		startupError(fmt.Errorf("未检测到 Microsoft Edge WebView2 Runtime"))

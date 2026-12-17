@@ -11,4 +11,4 @@ Wayloom 提供 macOS 和 Windows 桌面面板，可按节点、出口组和分�
 
 macOS 构建号为 `33.1`，应用使用项目证书签名，未经 Apple 公证。macOS 自动更新使用 GitLab 的签名清单。Windows 便携包未使用 Authenticode 签名。
 
-两个发布页均提供安装包和 `SHA256SUMS` 校验文件。[GitLab 发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v1.0.0) · [GitHub 发布页](https://github.com/yy003x/wayloom/releases/tag/v1.0.0)
+两个发布页均提供 DMG 和 ZIP，SHA-256 校验值见发布说明。[GitLab 发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v1.0.0) · [GitHub 发布页](https://github.com/yy003x/wayloom/releases/tag/v1.0.0)

@@ -45,8 +45,8 @@ def sync(key):
     base = packages + "/" + quote(version, safe="") + "/"
     links = {entry["url"]: entry for entry in release["assets"]["links"]}
     dmg, feed = base + "wayloom-arm64.dmg", base + "appcast.xml"
-    if dmg not in links or feed not in links:
-        raise ValueError("最新 GitLab Release 缺少指向对应版本软件包的 DMG 或 appcast.xml 附件")
+    if dmg not in links:
+        raise ValueError("最新 GitLab Release 缺少指向对应版本软件包的 DMG 附件")
 
     scratch = Path.home() / ".wayloom/tmp"
     scratch.mkdir(mode=0o700, parents=True, exist_ok=True)

@@ -53,26 +53,40 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
 
 // 旧版仍可从原位置回退。目标中已有的独立副本先归档，整项复制完成后再发布。
 fn import(src: &Path, dst: &Path, root: &Path) -> Result<()> {
-    if !src.try_exists()? || (dst.try_exists()? && src.canonicalize()? == dst.canonicalize()?) {
-        return Ok(());
+    let relative = dst.strip_prefix(root)?;
+    let entry = root.join(".storage-v2-progress").join(relative);
+    let copy = entry.join("incoming");
+    if entry.try_exists()? {
+        // 发布通过 rename 取走 incoming，因此即使进程刚发布就退出，也能识别已完成项。
+        if !copy.try_exists()? {
+            return Ok(());
+        }
+    } else {
+        if !src.try_exists()? || (dst.try_exists()? && src.canonicalize()? == dst.canonicalize()?) {
+            return Ok(());
+        }
+        let progress = entry.parent().context("缺少迁移记录目录")?;
+        directory(progress)?;
+        let stage = tempfile::tempdir_in(progress)?;
+        copy_tree(src, &stage.path().join("incoming"))
+            .with_context(|| format!("迁移 {}", src.display()))?;
+        fs::rename(stage.path(), &entry)?;
     }
     let parent = dst.parent().context("缺少目标目录")?;
     directory(parent)?;
-    let stage = tempfile::tempdir_in(parent)?;
-    let copy = stage.path().join("incoming");
-    copy_tree(src, &copy).with_context(|| format!("迁移 {}", src.display()))?;
     if fs::symlink_metadata(dst).is_ok() {
         let backups = root.join("backups/storage");
         directory(&backups)?;
         let archive = tempfile::Builder::new()
             .prefix("previous-")
-            .tempdir_in(backups)?
-            .keep();
-        let saved = archive.join(dst.strip_prefix(root)?);
+            .tempdir_in(backups)?;
+        let saved = archive.path().join(relative);
         directory(saved.parent().context("缺少备份目录")?)?;
         fs::rename(dst, &saved)?;
+        let archive = archive.keep();
         if let Err(err) = fs::rename(&copy, dst) {
             fs::rename(&saved, dst)?;
+            fs::remove_dir_all(archive)?;
             return Err(err.into());
         }
     } else {
@@ -166,6 +180,10 @@ pub fn open(home: &Path) -> Result<PathBuf> {
         if !marker.try_exists()? {
             migrate(home, &root)?;
             fs::File::create(marker)?;
+            let progress = root.join(".storage-v2-progress");
+            if progress.try_exists()? {
+                fs::remove_dir_all(progress)?;
+            }
         }
     }
     for name in [
@@ -180,4 +198,42 @@ pub fn open(home: &Path) -> Result<PathBuf> {
         directory(&root.join(name))?;
     }
     Ok(root)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn failed_import_resumes_after_published_entries() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let old = home.path().join(".config/wayloom");
+        let root = home.path().join(".wayloom");
+        directory(&old.join("service"))?;
+        directory(&root.join("config"))?;
+        fs::write(old.join("profile.json"), "legacy")?;
+        let profile = root.join("config/profile.json");
+        fs::write(&profile, "existing")?;
+        let link = old.join("service/link");
+        symlink("missing", &link)?;
+
+        assert!(open(home.path()).is_err());
+        assert_eq!(fs::read_to_string(&profile)?, "legacy");
+        fs::write(&profile, "edited after import")?;
+        assert!(open(home.path()).is_err());
+        fs::remove_file(link)?;
+        open(home.path())?;
+
+        assert_eq!(fs::read_to_string(profile)?, "edited after import");
+        let backups =
+            fs::read_dir(root.join("backups/storage"))?.collect::<std::io::Result<Vec<_>>>()?;
+        assert_eq!(backups.len(), 1);
+        assert_eq!(
+            fs::read_to_string(backups[0].path().join("config/profile.json"))?,
+            "existing"
+        );
+        assert!(root.join(".storage-v2").is_file());
+        Ok(())
+    }
 }

@@ -130,12 +130,21 @@ namespace Wayloom {
             catch(BadImageFormatException) { return false; }
         }
 
+        static bool TryConnect(NamedPipeClientStream pipe) {
+            try { pipe.Connect(180); return true; }
+            catch(TimeoutException) { return false; }
+            catch(IOException ex) {
+                // .NET Framework 在已有客户端占用管道时也会用 Win32 ERROR_SEM_TIMEOUT 表示等待超时。
+                if(ex.HResult!=unchecked((int)0x80070079)) throw;
+                return false;
+            }
+        }
+
         static string Call(Dictionary<string,string> request) {
             string action=request["action"];
             bool needsOwner=action=="restart" || action=="start" || action=="corp-start" || action=="corp-reconfigure";
             using(var pipe=new NamedPipeClientStream(".",PipeName,PipeDirection.InOut,PipeOptions.None,TokenImpersonationLevel.Identification)) {
-                try { pipe.Connect(180); }
-                catch(TimeoutException) {
+                if(!TryConnect(pipe)) {
                     bool first;
                     using(var mutex=new Mutex(true,MutexName,out first)) {
                         if(first && !needsOwner) { Runtime.Init(); return Dispatch(new Runtime(),action,request["input"]); }

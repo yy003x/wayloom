@@ -343,6 +343,7 @@ name = "wayloom-backend"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "getrandom",
  "hmac",
  "ipnet",
  "libc",
@@ -351,7 +352,6 @@ dependencies = [
  "serde_yaml_ng",
  "sha2",
  "tempfile",
- "windows-sys",
 ]
 
 [[package]]

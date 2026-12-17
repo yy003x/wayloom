@@ -1,137 +1,65 @@
-use super::{ProbeChild, Transfer, dial_address, head_requests, measure};
+use super::{ProbeChild, TIMEOUT, Transfer, dial_address, head_requests_with_auth, measure};
 use crate::speedtest::kernel;
-use anyhow::{Context, Result, ensure};
-use serde_json::Value;
+use anyhow::{Context, Result, anyhow, ensure};
+use serde_json::{Value, json};
 use std::{
-    fs::File,
-    io::{self, ErrorKind},
-    net::{Shutdown, TcpListener},
-    os::windows::io::FromRawHandle,
+    io::{BufRead, BufReader},
+    net::{Ipv4Addr, SocketAddrV4},
     process::{Command, Stdio},
-    ptr,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::mpsc,
     thread,
-    time::{Duration, Instant},
-};
-use windows_sys::Win32::{
-    Foundation::{ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, INVALID_HANDLE_VALUE},
-    Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_OUTBOUND},
-    System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_NOWAIT,
-        PIPE_REJECT_REMOTE_CLIENTS, PIPE_WAIT, SetNamedPipeHandleState,
-    },
 };
 
-fn connect_outbound(config: &Value, tag: &str, address: &str, log: &File) -> Result<ProbeChild> {
-    // 内核的标准输入输出传输 TCP 数据，配置只通过本机一次性管道交给刚启动的子进程。
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let name = format!(
-        r"\\.\pipe\Wayloom.Probe.{}.{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    );
-    let path: Vec<u16> = name.encode_utf16().chain([0]).collect();
-    let handle = unsafe {
-        CreateNamedPipeW(
-            path.as_ptr(),
-            PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            1,
-            65536,
-            0,
-            0,
-            ptr::null(),
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error().into());
-    }
-    let mut pipe = unsafe { File::from_raw_handle(handle) };
+fn start_probe(mut config: Value, tag: &str, password: &str) -> Result<(ProbeChild, SocketAddrV4)> {
+    // 让内核自己绑定随机端口，避免先探测端口再释放造成地址竞争。
+    config["inbounds"] = json!([{
+        "type": "socks", "tag": "probe", "listen": "127.0.0.1", "listen_port": 0,
+        "users": [{"username": "wayloom", "password": password}]
+    }]);
+    config["route"]["final"] = json!(tag);
+    config["route"]["rules"] = json!([]);
+    config["log"] = json!({"level":"info", "output":"stderr"});
+
     let mut child = ProbeChild(
         Command::new(kernel()?)
-            .args([
-                "tools",
-                "connect",
-                "--disable-color",
-                "-c",
-                &name,
-                "--outbound",
-                tag,
-                "--",
-                address,
-            ])
+            .args(["run", "--disable-color", "-c", "stdin"])
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(log.try_clone()?)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?,
     );
-    let deadline = Instant::now() + super::TIMEOUT;
-    loop {
-        if unsafe { ConnectNamedPipe(handle, ptr::null_mut()) } != 0 {
-            // 非阻塞管道首次成功只表示开始监听，须等到客户端确实接通。
-            continue;
-        }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error().map(|n| n as u32) {
-            Some(ERROR_PIPE_CONNECTED) => break,
-            Some(ERROR_PIPE_LISTENING) => {
-                ensure!(
-                    child.0.try_wait()?.is_none() && Instant::now() < deadline,
-                    "内核未读取测速配置"
-                );
-                thread::sleep(Duration::from_millis(10));
+    let input = child.0.stdin.take().context("缺少内核配置输入")?;
+    serde_json::to_writer(input, &config)?;
+    let log = child.0.stderr.take().context("缺少内核启动日志")?;
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let mut ready = Some(send);
+        for line in BufReader::new(log).lines().map_while(Result::ok) {
+            if let Some((_, address)) = line.split_once("tcp server started at ")
+                && let Some(notify) = ready.take()
+            {
+                let _ = notify.send(address.trim().parse::<SocketAddrV4>());
             }
-            _ => return Err(error.into()),
         }
-    }
-    let mut pid = 0;
-    if unsafe { GetNamedPipeClientProcessId(handle, &mut pid) } == 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    ensure!(pid == child.0.id(), "测速配置接收进程不匹配");
-    if unsafe { SetNamedPipeHandleState(handle, &PIPE_WAIT, ptr::null(), ptr::null()) } == 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    serde_json::to_writer(&mut pipe, config)?;
-    pipe.sync_all()?;
-    Ok(child)
+    });
+    let addr = receive
+        .recv_timeout(TIMEOUT)
+        .context("测速内核未报告监听地址")??;
+    ensure!(
+        *addr.ip() == Ipv4Addr::LOCALHOST && addr.port() != 0,
+        "测速入口地址无效"
+    );
+    Ok((child, addr))
 }
 
 pub(super) fn via_outbound(config: Value, tag: &str, url: &str) -> Result<Transfer> {
-    let address = dial_address(url)?;
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    listener.set_nonblocking(true)?;
-    let mut curl = head_requests(url)?;
-    curl.args([
-        "--noproxy",
-        "*",
-        "--connect-to",
-        &format!("::127.0.0.1:{}", listener.local_addr()?.port()),
-    ]);
-    let mut listener = Some(listener);
-    let mut dialer = None;
-    measure(curl, |log| {
-        if let Some(waiting) = &listener {
-            match waiting.accept() {
-                Ok((mut stream, _)) => {
-                    listener = None;
-                    stream.set_nonblocking(false)?;
-                    let mut child = connect_outbound(&config, tag, &address, log)?;
-                    let mut send = child.0.stdin.take().context("缺少内核输入")?;
-                    let mut receive = child.0.stdout.take().context("缺少内核输出")?;
-                    let mut inbound = stream.try_clone()?;
-                    thread::spawn(move || io::copy(&mut inbound, &mut send));
-                    thread::spawn(move || {
-                        let _ = io::copy(&mut receive, &mut stream);
-                        let _ = stream.shutdown(Shutdown::Write);
-                    });
-                    dialer = Some(child);
-                }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => (),
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Ok(())
-    })
-    .with_context(|| format!("出口 {tag} 延迟测试失败"))
+    dial_address(url)?;
+    // Windows 上 tools connect 的标准流未能完成双向转发；使用同一内核的本机 SOCKS 入口。
+    let mut random = [0_u8; 16];
+    getrandom::fill(&mut random).map_err(|e| anyhow!("生成测速凭据失败：{e}"))?;
+    let password = format!("{:032x}", u128::from_le_bytes(random));
+    let (_kernel, addr) = start_probe(config, tag, &password)?;
+    let mut curl = head_requests_with_auth(url, Some(&format!("wayloom:{password}")))?;
+    curl.args(["--noproxy", "", "--proxy", &format!("socks5h://{addr}")]);
+    measure(curl, |_| Ok(())).with_context(|| format!("出口 {tag} 延迟测试失败"))
 }

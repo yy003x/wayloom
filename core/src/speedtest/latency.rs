@@ -158,7 +158,14 @@ fn measured_transfer(timings: &str, diagnostics: &str) -> Result<Transfer> {
 }
 
 fn head_requests(url: &str) -> Result<Command> {
+    head_requests_with_auth(url, None)
+}
+
+fn head_requests_with_auth(url: &str, proxy_user: Option<&str>) -> Result<Command> {
     let mut input = crate::layout::tempfile()?;
+    if let Some(user) = proxy_user {
+        writeln!(input, "proxy-user = {}", serde_json::to_string(user)?)?;
+    }
     // 自定义网址可能带查询参数，只把内容通过匿名文件交给 curl。
     let quoted = serde_json::to_string(url)?;
     let sink = if cfg!(windows) { "NUL" } else { "/dev/null" };

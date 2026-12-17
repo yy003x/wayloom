@@ -1,10 +1,11 @@
 #!/bin/bash
 # 准备与固定 sing-box bottle 完全对应的公开源码材料。
 set -euo pipefail
+source "$(dirname "$0")/../dev-env.sh"
 formula=$1
 out=$2
 [[ $out == /* ]] || out="$PWD/$out"
-stage=$(mktemp -d "${TMPDIR:-/tmp}/sing-box-source.XXXXXX")
+stage=$(mktemp -d "$TMPDIR/sing-box-source.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 cp "$formula" "$stage/sing-box.rb"
 cd "$stage"

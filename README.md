@@ -150,7 +150,7 @@ macOS 上的密码保存在本机 Colima 虚拟机内的 root 专用文件中，
 | `tmp/` | 当前操作的输入、临时配置或引导数据 | 测速、导入和诊断用的临时文件，操作结束后清理 |
 | `backups/` | 回退时读取备份 | 保存迁移前的独立副本 |
 | `bin/` | 源码模式调用独立 CLI | 本机源码构建更新可执行文件；发行包从安装位置读取随包工具 |
-| `build/<checkout>/`、`dist/` | 对应工作区的依赖、缓存和构建物 | 编译中间文件、测试工作区和分发包 |
+| `dist/<版本>/` | 已正式发行的安装包和校验值 | 发布者按版本归档 |
 | `release/` | 发布工具读取 GitLab 令牌、Sparkle 私钥和显式指定的签名材料 | 由发布者配置 |
 
 macOS 的 launchd 注册、`/private/var/db/io.localproxy.manager/`、`/private/var/db/io.localproxy.singbox-tun/`、系统代理设置和系统框架的缓存按平台要求保存。家目录超过 Unix 套接字路径长度限制时，测速会在系统临时目录创建短链接，套接字仍在 `tmp/`。Windows 的系统代理注册表和内核设备由平台管理。
@@ -202,13 +202,13 @@ make test all
 make build app
 ```
 
-`make build app` 在构建实例中准备飞连镜像，输出本机 ad-hoc 签名的 App 并打印路径。`make corplink build` 则会把构建好的镜像导入日常实例，供飞连下次启动使用。默认构建只准备专用的 `wayloom-build`。完成后可在仓库中运行 `(source scripts/corplink/environment.sh && use_colima_environment && colima stop --profile wayloom-build)` 释放内存，镜像和构建缓存会保留。显式设置 `CORPLINK_BUILD_CONTEXT` 时，构建和恢复测试使用调用者的 `DOCKER_CONFIG`（默认 `~/.docker`）中注册的 context。
+`make build app` 在构建实例中准备飞连镜像，输出本机 ad-hoc 签名的 App 并打印路径。`make corplink build` 则会把构建好的镜像导入日常实例，供飞连下次启动使用。默认构建只准备专用的 `wayloom-build`。完成后可在仓库中运行 `(source scripts/corplink/build-context.sh && use_build_colima_environment && colima stop --profile wayloom-build)` 释放内存，镜像和构建缓存会保留。显式设置 `CORPLINK_BUILD_CONTEXT` 时，构建和恢复测试使用调用者的 `DOCKER_CONFIG`（默认 `~/.docker`）中注册的 context。
 
-Rust、Swift、共享桌面和测试的构建缓存位于 `~/.wayloom/build/<checkout>/`。`make test tun` 使用隔离的 launchd 服务。`make test live URL=…` 会短暂停止本机飞连容器，检查真实守护恢复。
+macOS 开发数据按用户隔离，`id -u` 可查看当前 UID。开发数据位于 `/tmp/wayloom-<UID>/`，Windows 位于 `%TEMP%\wayloom\`。`build/<checkout>/` 保存编译缓存，`dist/` 保存候选安装包，`tmp/` 保存测试与打包临时文件。macOS 的 `docker/` 专用于构建实例。系统重启后若仍有残留，下次运行开发工具时会清理上一轮开机的开发产物。`make test tun` 使用隔离的 launchd 服务。`make test live URL=…` 会短暂停止本机飞连容器，检查真实守护恢复。
 
-共享桌面的 macOS 正式包由 `make build zip` 生成到 `~/.wayloom/dist/wayloom-arm64.zip`。发布者需在 `PATH` 中提供 `rcodesign`，并通过 `WAYLOOM_SIGNING_P12` 和 `WAYLOOM_SIGNING_PASSWORD_FILE` 指定仓库外的 PKCS#12 证书及口令文件。脚本校验证书指纹、各可执行文件的架构和最低系统版本，以及 App 的签名。可用 `SING_BOX_SOURCE_DIR` 指定与固定内核对应的源码材料。
+共享桌面的 macOS 正式包由 `make build zip` 生成到 `/tmp/wayloom-<UID>/dist/wayloom-arm64.zip`。发布者需在 `PATH` 中提供 `rcodesign`，并通过 `WAYLOOM_SIGNING_P12` 和 `WAYLOOM_SIGNING_PASSWORD_FILE` 指定仓库外的 PKCS#12 证书及口令文件。脚本校验证书指纹、各可执行文件的架构和最低系统版本，以及 App 的签名。可用 `SING_BOX_SOURCE_DIR` 指定与固定内核对应的源码材料。
 
-每个 macOS 更新都要递增 `packaging/macos/info.plist` 的 `CFBundleVersion`。打包时使用与 App 内置公钥配对的 Ed25519 私钥签署更新包和 `~/.wayloom/dist/appcast.xml`。私钥默认位于 `~/.wayloom/release/sparkle/ed25519.key`，可通过 `WAYLOOM_UPDATE_KEY_FILE` 指定。需要在 macOS 图形会话中验证自动升级时，执行 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash scripts/dev-env.sh python3 tests/update_install.py`。
+每个 macOS 更新都要递增 `packaging/macos/info.plist` 的 `CFBundleVersion`。打包时使用与 App 内置公钥配对的 Ed25519 私钥签署更新包和 `/tmp/wayloom-<UID>/dist/appcast.xml`。私钥默认位于 `~/.wayloom/release/sparkle/ed25519.key`，可通过 `WAYLOOM_UPDATE_KEY_FILE` 指定。需要在 macOS 图形会话中验证自动升级时，执行 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash scripts/dev-env.sh python3 tests/update_install.py`。
 
 发布新的 macOS 构建时，把 `wayloom-arm64.zip` 和 `appcast.xml` 上传到项目 Generic Package Registry 的 `wayloom/<版本>/`，在同版本 GitLab Release 中链接 ZIP。将该版本设为最新后，在签名机运行 `python3 scripts/package/sync-update-feed.py`。它根据最新 Release 的版本读取软件包库中的签名清单，核对 macOS 附件后同步到客户端订阅地址。发布令牌从 `~/.wayloom/release/gitlab-token` 或 `WAYLOOM_GITLAB_TOKEN_FILE` 指定的文件读取。软件包库已开启匿名拉取，后续上传到该库的文件也可匿名下载。[客户端更新清单](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom/stable/appcast.xml)
 

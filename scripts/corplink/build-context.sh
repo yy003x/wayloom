@@ -1,10 +1,14 @@
 #!/bin/bash
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../dev-env.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/environment.sh"
+
+use_build_colima_environment() {
+    use_colima_environment "$WAYLOOM_DEV_ROOT/docker" "$TMPDIR"
+}
 
 start_build_colima() {
     local profile=wayloom-build state args
-    source "$(dirname "$0")/../colima.sh"
     state=$(profile_state "$profile")
     args=(--profile "$profile" --activate=false --ssh-config=false)
     case $state in
@@ -22,7 +26,7 @@ prepare_build_context() {
         export DOCKER_CONFIG="${WAYLOOM_CALLER_DOCKER_CONFIG:-${DOCKER_CONFIG:-$HOME/.docker}}"
         export DOCKER_CONTEXT="$CORPLINK_BUILD_CONTEXT"
     else
-        use_colima_environment
+        use_build_colima_environment
         /usr/bin/lockf -k "$docker_root/colima-build.lock" /bin/bash "$script" --locked || return 1
         export DOCKER_CONTEXT=colima-wayloom-build
     fi
@@ -30,7 +34,7 @@ prepare_build_context() {
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-    if [[ ${1:-} == --locked ]]; then start_build_colima; exit; fi
+    if [[ ${1:-} == --locked ]]; then use_build_colima_environment; start_build_colima; exit; fi
     prepare_build_context
     printf '%s\n' "$DOCKER_CONTEXT"
 fi

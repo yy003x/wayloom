@@ -1,8 +1,12 @@
-param([Parameter(Mandatory)][string]$Bundle, [switch]$SharedDesktop = $true)
+param([Parameter(Mandatory)][string]$Bundle, [switch]$SharedDesktop = $true, [switch]$Isolated)
 $ErrorActionPreference = 'Stop'
 $bundle = (Resolve-Path $Bundle).Path
 $state = Join-Path $env:USERPROFILE '.wayloom'
 if ((Test-Path "$state/config/profile.json") -or (Test-Path "$env:LOCALAPPDATA/Wayloom/profile.json")) { throw '此测试需要无 Wayloom 配置的独立 Windows 测试账户。' }
+if (!$Isolated) {
+    & "$PSScriptRoot/windows-sandbox.ps1" -Script $PSCommandPath -Arguments @{Bundle=$bundle; SharedDesktop=$SharedDesktop}
+    return
+}
 $profilePath = "$state/config/profile.json"
 $fixture = Join-Path $state ("tmp/migration-" + [guid]::NewGuid())
 $realHome = $env:USERPROFILE

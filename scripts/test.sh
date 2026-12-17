@@ -30,6 +30,7 @@ case ${1:-} in
     *) echo '未知测试子命令，请运行 make test 查看用法。' >&2; exit 2 ;;
 esac
 
+python3 tests/dev-storage.py
 test_updates
 test_exit_ip
 /bin/bash tests/tun-service.sh

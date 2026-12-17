@@ -85,5 +85,5 @@ def exercise(work):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(prefix="update-install-", dir=os.environ["LOCAL_PROXY_WORK_DIR"]) as tmp:
+    with tempfile.TemporaryDirectory(prefix="update-install-", dir=os.environ["TMPDIR"]) as tmp:
         exercise(Path(tmp))

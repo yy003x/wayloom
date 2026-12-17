@@ -1,18 +1,20 @@
 [CmdletBinding()]
-param([string]$OutputDirectory = "$env:USERPROFILE/.wayloom/dist/windows-x64", [switch]$SharedDesktop = $true)
+param([string]$OutputDirectory, [switch]$SharedDesktop = $true)
 $ErrorActionPreference = 'Stop'
 if ($SharedDesktop) { Write-Host '桌面界面：React' } else { Write-Host '桌面界面：WinForms' }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
+$devRoot = & "$root/scripts/dev-root.ps1"
+if (!$OutputDirectory) { $OutputDirectory = Join-Path $devRoot 'dist/windows-x64' }
 $out = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path $out) { throw "请选择新的打包目录：$out" }
 $null = New-Item -ItemType Directory -Path $out
 $hash = [Security.Cryptography.SHA256]::Create()
 try { $checkout = [BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($root))).Replace('-','').Substring(0,12) } finally { $hash.Dispose() }
-$work = "$env:USERPROFILE/.wayloom/build/$checkout"
-$scratch = Join-Path $work ([guid]::NewGuid().ToString())
+$work = Join-Path $devRoot "build/$checkout"
+$scratch = Join-Path $devRoot ("tmp/" + [guid]::NewGuid())
 $cacheEnv = @{ CARGO_HOME="$work/cargo"; GOPATH="$work/go"; GOCACHE="$work/go-build"; GOMODCACHE="$work/go-mod"; npm_config_cache="$work/npm"; TEMP=$scratch; TMP=$scratch }
 $previousEnv = @{}
-$null = New-Item -ItemType Directory -Path $scratch
+$null = [IO.Directory]::CreateDirectory($scratch)
 function Fetch-Checked($url, $path, $expected) {
     curl.exe -q -fLsS --retry 3 --proto '=https' --proto-redir '=https' --output $path $url
     if ($LASTEXITCODE -ne 0 -or (Get-FileHash $path -Algorithm SHA256).Hash -ne $expected) {

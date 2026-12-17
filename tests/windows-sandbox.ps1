@@ -1,0 +1,17 @@
+param([string]$Script, [System.Collections.IDictionary]$Arguments)
+$ErrorActionPreference = 'Stop'
+$root = & "$PSScriptRoot/../scripts/dev-root.ps1"
+$session = Join-Path $root ("tmp/test-" + [guid]::NewGuid())
+$paths = @{ USERPROFILE="$session/user"; LOCALAPPDATA="$session/local"; TEMP="$session/tmp"; TMP="$session/tmp" }
+$original = @{}
+try {
+    foreach ($name in $paths.Keys) {
+        $original[$name] = [Environment]::GetEnvironmentVariable($name)
+        $null = [IO.Directory]::CreateDirectory($paths[$name])
+        [Environment]::SetEnvironmentVariable($name, $paths[$name])
+    }
+    & $Script @Arguments -Isolated
+} finally {
+    foreach ($name in $original.Keys) { [Environment]::SetEnvironmentVariable($name, $original[$name]) }
+    if (Test-Path -LiteralPath $session) { Remove-Item -LiteralPath $session -Recurse -Force }
+}

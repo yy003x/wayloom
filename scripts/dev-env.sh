@@ -6,8 +6,10 @@ local_proxy_dev_env() {
     source "$root/.env.example" || return 1
     if [[ -f $root/.env ]]; then source "$root/.env" || return 1; fi
     checkout=$(printf '%s' "$root" | cksum) || return 1
-    export LOCAL_PROXY_WORK_DIR="$HOME/.wayloom/build/${checkout%% *}"
-    (umask 077 && mkdir -p "$HOME/.wayloom/build") || return 1
+    WAYLOOM_DEV_ROOT=$(python3 "$root/scripts/dev-root.py") || return 1
+    export WAYLOOM_DEV_ROOT
+    export LOCAL_PROXY_WORK_DIR="$WAYLOOM_DEV_ROOT/build/${checkout%% *}"
+    (umask 077 && mkdir -p "$WAYLOOM_DEV_ROOT/build") || return 1
     # 不同源码检出各自保留编译缓存和测试数据。
     mkdir -m 700 "$LOCAL_PROXY_WORK_DIR" 2>/dev/null || {
         [[ -d $LOCAL_PROXY_WORK_DIR && ! -L $LOCAL_PROXY_WORK_DIR && -O $LOCAL_PROXY_WORK_DIR ]] || {
@@ -16,7 +18,7 @@ local_proxy_dev_env() {
         }
         chmod 700 "$LOCAL_PROXY_WORK_DIR" || return 1
     }
-    export TMPDIR="$LOCAL_PROXY_WORK_DIR/tmp"
+    export TMPDIR="$WAYLOOM_DEV_ROOT/tmp"
     export CARGO_TARGET_DIR="$LOCAL_PROXY_WORK_DIR/target"
     export CARGO_HOME="$LOCAL_PROXY_WORK_DIR/cargo"
     export GOPATH="$LOCAL_PROXY_WORK_DIR/go"
@@ -26,7 +28,7 @@ local_proxy_dev_env() {
     export PYTHONPYCACHEPREFIX="$LOCAL_PROXY_WORK_DIR/python"
     export CLANG_MODULE_CACHE_PATH="$LOCAL_PROXY_WORK_DIR/modules"
     export SWIFT_MODULECACHE_PATH="$CLANG_MODULE_CACHE_PATH"
-    mkdir -p "$TMPDIR" "$CARGO_TARGET_DIR" "$CARGO_HOME" "$CLANG_MODULE_CACHE_PATH"
+    (umask 077 && mkdir -p "$TMPDIR" "$CARGO_TARGET_DIR" "$CARGO_HOME" "$CLANG_MODULE_CACHE_PATH")
 }
 local_proxy_dev_env || { return 1 2>/dev/null || exit 1; }
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

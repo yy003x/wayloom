@@ -75,7 +75,7 @@ if [[ $mode == app ]]; then
     echo "$output"
     exit
 fi
-out=${WAYLOOM_DIST_DIR:-"$HOME/.wayloom/dist"}
+out=${WAYLOOM_DIST_DIR:-"$WAYLOOM_DEV_ROOT/dist"}
 name=wayloom-arm64.zip
 mkdir "$stage/feed"
 ditto -c -k --sequesterRsrc --keepParent --noqtn "$app" "$stage/feed/$name"

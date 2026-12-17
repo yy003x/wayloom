@@ -19,6 +19,6 @@ options=(--builder "$context" --load --target "$stage")
 if [[ $stage == unit ]]; then options+=(--no-cache-filter unit); fi
 "${builder[@]}" build "${options[@]}" --build-arg "BUILD_JOBS=${CORPLINK_BUILD_JOBS:-1}" \
     -t "$image" "$root/providers/corplink"
-if [[ $stage == runtime && ( $context != colima || $DOCKER_CONFIG != "$HOME/.wayloom/docker/client" ) ]]; then
+if [[ ${2:-} == --load-runtime && ( $context != colima || $DOCKER_CONFIG != "$HOME/.wayloom/docker/client" ) ]]; then
     docker --context "$context" save "$image" | (use_colima_environment && docker --context colima load)
 fi

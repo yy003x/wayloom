@@ -14,7 +14,7 @@ fi
 
 case "$1" in
     build)
-        /bin/bash "$root/scripts/corplink/build.sh"
+        /bin/bash "$root/scripts/corplink/build.sh" runtime --load-runtime
         image=$(dc image inspect -f '{{.Id}}' local-proxy/corplink:local)
         record_image_selection manual "$image" ;;
     rollback)
@@ -58,7 +58,7 @@ case "$1" in
             start_bundle_image "$runtime_assets" "$id" local-proxy/corplink corplink
         else
             if ! dc image inspect local-proxy/corplink:local >/dev/null 2>&1 || ! supports_login local-proxy/corplink:local; then
-                /bin/bash "$root/scripts/corplink/build.sh"
+                /bin/bash "$root/scripts/corplink/build.sh" runtime --load-runtime
             fi
             switch_image up "$id" local-proxy/corplink corplink
         fi

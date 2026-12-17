@@ -6,10 +6,6 @@ require_tool() {
     command -v "$1" >/dev/null || { echo "缺少 $1，请先运行 make deps。" >&2; return 1; }
 }
 
-profile_state() {
-    colima list --json | jq -rs --arg profile "${1:-default}" 'map(select(.name == $profile)) | .[0].status // "Absent"'
-}
-
 start_colima() {
     local state
     require_tool colima

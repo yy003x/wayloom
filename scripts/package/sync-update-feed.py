@@ -48,7 +48,8 @@ def sync(key):
     if installer not in {entry["url"] for entry in release["assets"]["links"]}:
         raise ValueError("最新 GitLab Release 缺少对应版本的 macOS ZIP")
 
-    scratch = Path.home() / ".wayloom/tmp"
+    dev_root = subprocess.check_output(["python3", ROOT / "scripts/dev-root.py"], text=True).strip()
+    scratch = Path(dev_root) / "tmp"
     scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as directory:
         path = Path(directory) / "appcast.xml"

@@ -25,11 +25,11 @@ fi
 for f in scripts/*.sh scripts/corplink/*.sh tests/*.sh; do /bin/bash -n "$f"; done
 plutil -lint launchd/local-proxy.corplink.plist
 jq -e '.force_protocol=="tcp" and .route_mode=="split" and .platform=="lark"' config/corplink.example.json >/dev/null
-sandbox=$(mktemp -d)
+sandbox=$(mktemp -d "$TMPDIR/lifecycle.XXXXXX")
 trap 'rm -rf "$sandbox"' EXIT
 export CORPLINK_DATA_DIR="$sandbox/config" CORPLINK_STATE_DIR="$sandbox/state"
 # 与 App 一样优先使用 macOS 自带的 jq，覆盖不同版本的表达式优先级差异。
-PATH="/usr/bin:/bin:$PATH" /bin/bash -eu <<'CHECK_COMPANY'
+HOME="$sandbox/home" PATH="/usr/bin:/bin:$PATH" /bin/bash -eu <<'CHECK_COMPANY'
     source scripts/corplink/common.sh
     mkdir -p "$CORPLINK_DATA_DIR"
     configure_company first
@@ -63,7 +63,7 @@ PATH="/usr/bin:/bin:$PATH" /bin/bash -eu <<'CHECK_COMPANY'
 CHECK_COMPANY
 /bin/bash -eu <<'CHECK_STORAGE'
     source scripts/corplink/storage-guard.sh
-    root=$(mktemp -d)
+    root=$(mktemp -d "$TMPDIR/storage.XXXXXX")
     trap 'rm -rf "$root"' EXIT
     login="$root/login"
     images="$root/docker"
@@ -121,7 +121,7 @@ CHECK_COMPANY
     record_image_selection manual selected
     [[ -L $settings/image-selection && $(cat "$base/docker/image-selection") == "manual selected" ]]
 CHECK_STORAGE
-/bin/bash -eu <<'CHECK_INTENT'
+HOME="$sandbox/home" /bin/bash -eu <<'CHECK_INTENT'
     source scripts/corplink/common.sh
     if desired; then exit 1; fi
     mkdir -p "$control"
@@ -142,7 +142,7 @@ for data_dir in "$sandbox/home/.config/wayloom/corplink" "$sandbox/custom-data";
         "$root/scripts/corplink/watchdog.sh" "$expected"
 done
 # 解析部署文件，检查端口仅对回环地址开放，容器故障由 Docker 恢复。
-source scripts/corplink/common.sh
+HOME="$sandbox/home" source scripts/corplink/common.sh
 docker_context=default
 compose config --format json | jq -e '.services.corplink |
     .restart=="unless-stopped" and .read_only and .environment.WAYLOOM_MANAGED_DATA=="1" and

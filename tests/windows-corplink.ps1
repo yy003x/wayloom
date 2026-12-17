@@ -1,6 +1,10 @@
-param([Parameter(Mandatory)][string]$Bundle)
+param([Parameter(Mandatory)][string]$Bundle, [switch]$Isolated)
 $ErrorActionPreference = 'Stop'
 $bundle = (Resolve-Path $Bundle).Path
+if (!$Isolated) {
+    & "$PSScriptRoot/windows-sandbox.ps1" -Script $PSCommandPath -Arguments @{Bundle=$bundle}
+    return
+}
 $qemu = Start-Process "$bundle/corplink-vm/qemu-system-x86_64.exe" -ArgumentList '--version' -PassThru -RedirectStandardOutput "$env:TEMP/wayloom-qemu.out" -RedirectStandardError "$env:TEMP/wayloom-qemu.err"
 if (!$qemu.WaitForExit(15000)) {
     # Windows 加载器可能以对话框报告组件错误，CI 没有交互桌面可供点击。

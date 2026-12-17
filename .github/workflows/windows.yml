@@ -44,7 +44,7 @@ jobs:
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
-          install: mingw-w64-ucrt-x86_64-qemu mingw-w64-ucrt-x86_64-binutils
+          install: mingw-w64-ucrt-x86_64-qemu mingw-w64-ucrt-x86_64-ncurses mingw-w64-ucrt-x86_64-binutils
       - name: Bundle native x64 emulator and libraries
         shell: msys2 {0}
         run: bash scripts/package/windows-qemu.sh "$RUNNER_TEMP/portable-host"

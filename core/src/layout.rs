@@ -51,7 +51,7 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-// 旧版仍可从原位置回退。目标中已有的独立副本先归档，整项复制完成后再发布。
+// 先归档目标中已有的独立副本，整项复制完成后再替换目标，源目录可用于恢复。
 fn import(src: &Path, dst: &Path, root: &Path) -> Result<()> {
     let relative = dst.strip_prefix(root)?;
     let entry = root.join(".storage-v2-progress").join(relative);

@@ -1,5 +1,5 @@
 #!/bin/bash
-# 本机目录迁移后的兼容守护。旧版 App 依然可以从原路径启动和修改配置。
+# 飞连的数据、镜像和服务锁共享同一份状态。
 
 link_if_absent() {
     local target=$1 link=$2
@@ -14,7 +14,7 @@ restore_service_lock() {
     if ! link_if_absent "$lock" "$legacy"; then
         [[ -f $legacy && ! -L $legacy ]] || { echo "服务锁路径异常：$legacy" >&2; return 1; }
         if [[ ! $legacy -ef $lock ]]; then
-            # 保留旧 inode 的入口，兼容正在持锁或已经排队的旧版 App。
+            # 保留原 inode，等待正在持锁或已经排队的进程退出。
             if [[ ! -e $retired ]]; then ln "$legacy" "$retired"; fi
             [[ ! -L $retired && $retired -ef $legacy ]] || { echo '旧服务锁与迁移记录不一致。' >&2; return 1; }
             link_if_absent "$lock" "$next"
@@ -66,7 +66,7 @@ prepare_storage_links() {
     local login=$1 images=$2 selection
     mkdir -p "$login/data" "$login/state" "$login/cache"
     restore_service_lock "$images/service.lock" "$login/state"
-    # 旧版本通过原子替换更新镜像选择，可能把兼容链接替换成普通文件。
+    # 原子写入可能把链接替换为普通文件，恢复链接前先保留写入的镜像选择。
     selection="$login/state/image-selection"
     if [[ -f $selection && ! -L $selection ]]; then mv -f "$selection" "$images/image-selection"; fi
     link_if_absent "$images/image-selection" "$selection"

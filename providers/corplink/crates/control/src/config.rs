@@ -216,7 +216,7 @@ fn clean_interrupted_writes(path: &Path, exclusive_data: bool) -> io::Result<()>
         let nonce = parts.next().unwrap_or_default();
         let current_tmp = parts.next().is_some_and(credential) && nonce.len() == 16
             && nonce.iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c));
-        // 旧版本不持目录锁。只有受管容器替换旧进程或来宾独占数据盘后才能清理固定名称。
+        // 只有受管容器已接管进程或来宾独占数据盘时，才能清理未加锁的固定名称临时文件。
         let legacy_tmp = exclusive_data && credential(stem);
         if (current_tmp || legacy_tmp) && entry.file_type()?.is_file() {
             fs::remove_file(entry.path())?;

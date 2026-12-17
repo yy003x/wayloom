@@ -1,4 +1,4 @@
-//! P0-2 回归：accept 遇到 EMFILE 后服务必须自行恢复，而不是永久停止。
+//! 验证 accept 遇到 EMFILE 后能恢复服务。
 //! 需要调整本进程的 RLIMIT_NOFILE，因此独立成一个测试二进制。
 
 use std::fs::File;

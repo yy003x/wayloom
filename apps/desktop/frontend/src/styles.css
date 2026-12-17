@@ -943,9 +943,6 @@ section > p {
 [role='alert'] {
   color: color-mix(in srgb, var(--rose) 70%, var(--ink));
 }
-.stack > * + * {
-  margin-top: 12px;
-}
 pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

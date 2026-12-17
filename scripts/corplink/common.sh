@@ -118,9 +118,9 @@ check_legacy_proxy() {
     id=$("${client[@]}" ps -q --filter "name=^/${name}$" \
         --filter label=com.docker.compose.project=local-proxy --filter label=com.docker.compose.service=corplink) || return 1
     [[ -n $id ]] || return 0
-    [[ ${1:-} == stop ]] || fail '旧 Colima default 中的飞连仍在运行。请先执行 make corplink stop 或从旧版面板停止飞连。'
+    [[ ${1:-} == stop ]] || fail 'Colima default 实例中的飞连仍在运行。请先执行 make corplink stop 或在启动它的面板中停止飞连。'
     mount=$("${client[@]}" inspect -f '{{range .Mounts}}{{if and (eq .Type "bind") (eq .Destination "/data")}}{{.Source}}{{end}}{{end}}' "$id") || return 1
-    [[ $mount -ef $legacy_data || $mount -ef $CORPLINK_DATA_DIR ]] || fail '旧飞连容器使用其他数据目录，请从对应的旧版面板停止。'
+    [[ $mount -ef $legacy_data || $mount -ef $CORPLINK_DATA_DIR ]] || fail '飞连容器使用其他数据目录，请在启动它的面板中停止。'
     "${client[@]}" stop "$id" >/dev/null
 }
 

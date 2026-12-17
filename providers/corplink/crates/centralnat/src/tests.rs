@@ -1,5 +1,5 @@
 //! 行为规格移植自 wireguard-go centralnat 的 nat_test.go 与 lifecycle_test.go，
-//! 并补充会话表（P0-1）的淘汰与拒绝语义。
+//! 同时验证会话表的淘汰与拒绝行为。
 
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};

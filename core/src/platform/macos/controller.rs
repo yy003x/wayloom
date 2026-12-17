@@ -227,7 +227,15 @@ impl Controller {
             .filter(|_| tracked)
             .and_then(|s| self.api(s, "version").ok())
             .filter(|v| v["version"].is_string());
-        let p = active.map(|s| s.profile);
+        let p = active
+            .map(|s| {
+                if s.profile.service_groups.is_some() {
+                    s.profile.with_services().map(|p| p.into_owned())
+                } else {
+                    Ok(s.profile)
+                }
+            })
+            .transpose()?;
         let live_routes = if let Some(record) = &record {
             record.remaining_routes()
         } else {
@@ -1072,7 +1080,7 @@ mod tests {
             passwords: BTreeMap::new(),
             password_revisions: BTreeMap::new(),
         };
-        let mut config = active.render()?;
+        let mut config = active.render_in(&c.state_dir)?;
         private_write(
             &c.path("runtime.json"),
             &serde_json::to_vec_pretty(&config)?,
@@ -1277,6 +1285,28 @@ mod tests {
         assert!(before["inbounds"].as_array().unwrap().iter().any(|i| {
             i["type"] == "mixed" && i["listen_port"] == 12080 && i["set_system_proxy"] == false
         }));
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_editor_drafts_preserve_the_saved_profile() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let controller = Controller::in_directory(dir.path());
+        let original = config::DEFAULT_PROFILE;
+        fs::write(controller.profile_location(), original)?;
+        let mut invalid: Value = serde_json::from_str(original)?;
+        invalid["rules"] = json!([{"domain":["example.org"],"outbound":"missing"}]);
+        for (draft, reason) in [
+            ("{".to_owned(), "line"),
+            (invalid.to_string(), "第 1 条规则"),
+        ] {
+            let request = json!({"replace":{"base":original, "text":draft}});
+            let error = controller
+                .run_change(Change::Panel(request.to_string()))
+                .unwrap_err();
+            assert!(format!("{error:#}").contains(reason));
+            assert_eq!(controller.profile_text()?, original);
+        }
         Ok(())
     }
 

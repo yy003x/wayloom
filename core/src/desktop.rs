@@ -110,6 +110,8 @@ impl Controller {
                 Ok(json!(message))
             }
             "connections" => self.connections(),
+            "lookup-rule" => self.lookup_rule(&request),
+            "service-chains" => self.service_chains(),
             "logs" => Ok(json!(self.logs()?)),
             "speed" => self.group_test(serde_json::from_value(request)?, |_, _| Ok(())),
             "preferences" | "refresh-due" => self.desktop_preferences(action, &request),

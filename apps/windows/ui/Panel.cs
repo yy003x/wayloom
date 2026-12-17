@@ -131,7 +131,13 @@ namespace Wayloom {
         void Preview(Func<string> read) {
             if(!Discard())return;
             string result=null;
-            Job(()=>{result=read();return "已生成导入预览，确认后点击“保存配置”。";},()=>editor.Text=result);
+            Job(()=>{result=read();return "已生成导入预览，确认后点击“保存配置”。";},()=>{
+                var draft=Runtime.Json.Deserialize<Dictionary<string,object>>(result);
+                if ((bool)draft["empty_refresh"] && MessageBox.Show(this,
+                    "订阅返回了空列表。是否预览移除原订阅节点的配置？","Wayloom",
+                    MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
+                editor.Text=(string)draft["text"];
+            });
         }
         void Download(bool refresh) {
             string url=subscription.Text.Trim();

@@ -13,6 +13,10 @@ fetch "$site/geosite-cn.srs" geosite-cn.srs
 fetch "$ip/country/cn/aggregated.json" blocks.json
 fetch "$ip/LICENSE" ipverse-LICENSE.txt
 fetch "$domain/LICENSE" v2fly-LICENSE.txt
+mkdir "$stage/services"
+for name in $(jq -r '.[].rule_set[]? | select(startswith("geosite-preset-")) | sub("geosite-preset-"; "geosite-")' "$root/config/sing-box/service-rules.json" | sort -u); do
+    fetch "$site/$name.srs" "services/$name.srs"
+done
 (
     cd "$stage"
     shasum -a 256 -c <<'DIGESTS'
@@ -22,6 +26,10 @@ DIGESTS
     jq -ce '{version:3,rules:[{ip_cidr:(.prefixes.ipv4 + .prefixes.ipv6)}]}' blocks.json > geoip-cn.json
     sing-box rule-set compile geoip-cn.json -o geoip-cn.srs
 )
+python3 "$root/scripts/package/build-rule-index.py" "$stage" "$stage/lookup"
 out="$root/config/sing-box/rules"
-mkdir -p "$out"
+mkdir -p "$out/services"
+install -m 644 "$stage/services/"*.srs "$out/services/"
 install -m 644 "$stage/"*.srs "$stage/"*LICENSE.txt "$out/"
+mkdir -p "$out/lookup"
+install -m 644 "$stage/lookup/"* "$out/lookup/"

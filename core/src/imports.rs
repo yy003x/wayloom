@@ -39,6 +39,8 @@ pub struct ImportRequest {
     #[serde(default)]
     pub refresh: bool,
     #[serde(default)]
+    pub confirm_empty: bool,
+    #[serde(default)]
     pub source_id: Option<String>,
     #[serde(default)]
     pub credentials: BTreeMap<String, String>,
@@ -55,16 +57,28 @@ pub enum Template {
     Original,
     Basic,
     China,
+    Services,
 }
 
 pub fn template_rules(p: &mut Profile, policy: Template) -> Result<()> {
     template_draft(p, policy)?;
-    ensure!(p.selected.is_some(), "请先添加一个节点");
+    ensure!(
+        p.selected.is_some() || policy == Template::Services,
+        "请先添加一个节点"
+    );
     Ok(())
 }
 
 pub fn template_draft(p: &mut Profile, policy: Template) -> Result<()> {
     ensure!(policy != Template::Original, "请选择分流模板");
+    if policy == Template::Services {
+        p.mode = RoutingMode::Rule;
+        p.service_groups.get_or_insert_with(BTreeMap::new);
+        p.rules.clear();
+        p.fallback = "direct".into();
+        return Ok(());
+    }
+    p.service_groups = None;
     if p.selected.as_deref().is_none_or(|t| t == "direct") {
         p.selected = p
             .groups
@@ -97,6 +111,7 @@ pub fn template_draft(p: &mut Profile, policy: Template) -> Result<()> {
 struct Candidate {
     profile: Profile,
     issues: Vec<String>,
+    empty_refresh: bool,
     format: &'static str,
     base: String,
     missing: Vec<Value>,
@@ -167,8 +182,9 @@ impl Controller {
         };
         let preview = self.preview_import(&request)?;
         ensure!(
-            preview["issues"].as_array().is_some_and(Vec::is_empty),
-            "订阅更新需要确认，请在节点规则页重新预览"
+            preview["issues"].as_array().is_some_and(Vec::is_empty)
+                && preview["empty_refresh"] == false,
+            "订阅更新需要确认，请在「节点与订阅」重新预览"
         );
         request.base = Some(preview["base"].as_str().context("缺少配置版本")?.to_owned());
         Ok(request)
@@ -182,7 +198,8 @@ impl Controller {
             req.base.as_ref().is_none_or(|expected| expected == &base),
             crate::desktop::Failure::new("profile_conflict", "本地配置已变化，请重新预览")
         );
-        let current: Profile = serde_json::from_str(&text)?;
+        let mut current: Profile = serde_json::from_str(&text)?;
+        current.stabilize_service_rules();
         let mut issues = Vec::new();
         let doc: Value =
             serde_yaml_ng::from_str(req.data.trim_start_matches('\u{feff}')).map_err(|e| {
@@ -229,20 +246,46 @@ impl Controller {
             }
             p
         };
+        p.stabilize_service_rules();
+        let explicit_selection = native && p.selected.is_some() && !req.refresh;
+        let empty_refresh = (req.refresh || req.url.is_some())
+            && p.nodes.is_empty()
+            && current
+                .subscription
+                .as_ref()
+                .is_some_and(|sub| current.nodes.iter().any(|n| sub.nodes.contains(&n.tag)));
         p.subscription = None;
         if req.url.is_some() || req.refresh {
             // 订阅作者的优先规则属于基础规则，随该来源一起替换。
             p.local_rules.append(&mut p.rules);
             p.rules = std::mem::take(&mut p.local_rules);
         }
-        if policy != Template::Original || was_nodes_only {
-            let policy = if policy == Template::Original {
+        if policy != Template::Original || (was_nodes_only && p.mode.is_rule()) {
+            let template = if policy == Template::Original && current.service_groups.is_some() {
+                Template::Services
+            } else if policy == Template::Original {
                 Template::Basic
             } else {
                 policy
             };
-            if let Err(e) = template_rules(&mut p, policy) {
+            if template == Template::Services && !native {
+                // Clash 的默认出口由转换器推导，服务模板择组优先，再择公网节点。
+                p.selected = None;
+            }
+            let result = if empty_refresh {
+                template_draft(&mut p, template)
+            } else {
+                template_rules(&mut p, template)
+            };
+            if let Err(e) = result {
                 issues.push(e.to_string());
+            }
+        }
+        if req.refresh {
+            // 是否启用内置分流属于用户设置，独立于订阅的转换模板。
+            p.service_groups = current.service_groups.as_ref().map(|_| BTreeMap::new());
+            if !native && p.service_groups.is_some() {
+                p.selected = None;
             }
         }
         p.tun = current.tun;
@@ -261,12 +304,21 @@ impl Controller {
         let upstream_nodes = p.nodes.iter().map(|n| n.tag.clone()).collect();
         let upstream_groups = p.groups.iter().map(|g| g.tag.clone()).collect();
         if !req.refresh {
-            // 用户的个人规则可能早于订阅创建，例如专用的飞连出口。只携带它们引用的本地节点和组。
+            // 保留个人规则引用的出口。仅导入节点时，服务分组还需保留用户自己的默认组。
             let mut refs: Vec<_> = current
                 .local_rules
                 .iter()
                 .map(|r| r.outbound.as_str())
                 .collect();
+            if p.service_groups.is_some()
+                && p.groups.is_empty()
+                && current
+                    .groups
+                    .iter()
+                    .any(|g| g.tag == current.default_selection())
+            {
+                refs.push(current.default_selection());
+            }
             let mut seen = HashSet::new();
             while let Some(tag) = refs.pop() {
                 if !seen.insert(tag) {
@@ -338,6 +390,26 @@ impl Controller {
         } else if !req.refresh && policy != Template::Original {
             p.mode = RoutingMode::Rule;
         }
+        if let Some(pins) = &mut p.service_groups
+            && (req.refresh || policy == Template::Services || was_nodes_only)
+        {
+            // 订阅移除被固定的节点后，该服务恢复跟随个人出口。
+            if let Some(previous) = &current.service_groups {
+                for (name, node) in previous {
+                    if p.nodes.iter().any(|n| n.tag == *node && !n.is_corplink()) {
+                        pins.insert(name.clone(), node.clone());
+                    }
+                }
+            }
+            let selected = current.default_selection();
+            if !explicit_selection
+                && (p.groups.iter().any(|g| g.tag == selected)
+                    || (current.selected.is_some()
+                        && (selected == "direct" || p.nodes.iter().any(|n| n.tag == selected))))
+            {
+                p.selected = Some(selected.into());
+            }
+        }
         let id = if let Some(url) = &req.url {
             ensure!(valid_url(url), "订阅地址必须使用 HTTPS");
             Some(format!("{:x}", Sha256::digest(url.as_bytes())))
@@ -392,6 +464,7 @@ impl Controller {
         Ok(Candidate {
             profile: p,
             issues,
+            empty_refresh,
             format: if native { "Wayloom JSON" } else { "Clash YAML" },
             base,
             missing,
@@ -416,18 +489,23 @@ impl Controller {
         } else {
             (None, None)
         };
+        let resolved = if c.issues.is_empty() {
+            c.profile.with_services()?
+        } else {
+            std::borrow::Cow::Borrowed(&c.profile)
+        };
         let effective = if c.profile.mode.is_rule() {
-            c.profile.rules.len() + c.profile.local_rules.len()
+            resolved.rules.len() + resolved.local_rules.len()
         } else {
             0
         };
         Ok(
-            json!({"format":c.format,"base":c.base,"nodes":c.profile.nodes.len(),"groups":c.profile.groups.len(),
-            "mode":c.profile.mode,"effective_rules":effective,"rules":c.profile.rules.len(),"local_rules":c.profile.local_rules.len(),
+            json!({"format":c.format,"base":c.base,"nodes":c.profile.nodes.len(),"groups":resolved.groups.len(),
+            "mode":c.profile.mode,"effective_rules":effective,"rules":resolved.rules.len(),"local_rules":c.profile.local_rules.len(),
             "fallback":outlet_label(&c.profile,fallback),
             "selection_default":(fallback == "selected").then(||outlet_label(&c.profile,c.profile.default_selection())),
             "selection_live":live_member,"selection_note":live_note,
-            "names":c.profile.nodes.iter().take(12).map(|n|outlet_label(&c.profile,&n.tag)).collect::<Vec<_>>(),"issues":c.issues,"missing":c.missing}),
+            "empty_refresh":c.empty_refresh,"names":c.profile.nodes.iter().take(12).map(|n|outlet_label(&c.profile,&n.tag)).collect::<Vec<_>>(),"issues":c.issues,"missing":c.missing}),
         )
     }
     #[cfg(not(windows))]
@@ -445,7 +523,7 @@ impl Controller {
     pub fn apply_import(&self, req: ImportRequest) -> Result<String> {
         Change::Import(req).submit()
     }
-    pub(crate) fn imported_profile(&self, req: &ImportRequest) -> Result<Profile> {
+    fn validated_import(&self, req: &ImportRequest) -> Result<Candidate> {
         let c = self.import_candidate(req)?;
         ensure!(c.issues.is_empty(), "无法应用：{}", c.issues.join("、"));
         if !req.credentials.is_empty() {
@@ -455,7 +533,27 @@ impl Controller {
                 crate::desktop::Failure::new("endpoint_changed", "凭据端点已变化，请重新预览")
             );
         }
+        Ok(c)
+    }
+
+    pub(crate) fn imported_profile(&self, req: &ImportRequest) -> Result<Profile> {
+        let c = self.validated_import(req)?;
+        ensure!(
+            !c.empty_refresh || (req.confirm_empty && req.base.is_some()),
+            "订阅返回了空节点列表。请预览并确认移除原订阅节点后再应用"
+        );
         Ok(c.profile)
+    }
+
+    #[cfg(windows)]
+    pub fn import_draft_to(&self, req: &ImportRequest, path: &std::path::Path) -> Result<()> {
+        let c = self.validated_import(req)?;
+        crate::private_write(
+            path,
+            &serde_json::to_vec(&json!({
+                "text": serde_json::to_string_pretty(&c.profile)?, "empty_refresh": c.empty_refresh
+            }))?,
+        )
     }
 
     #[cfg(not(windows))]
@@ -481,7 +579,9 @@ pub fn valid_url(url: &str) -> bool {
 }
 
 pub(super) fn empty_profile() -> Result<Profile> {
-    Ok(serde_json::from_str(DEFAULT_PROFILE)?)
+    let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
+    p.service_groups = None;
+    Ok(p)
 }
 
 #[cfg(all(test, not(windows)))]
@@ -502,10 +602,140 @@ mod tests {
             url: None,
             base: None,
             refresh: false,
+            confirm_empty: false,
             source_id: None,
             credentials: BTreeMap::new(),
             template: Template::Original,
         }
+    }
+
+    #[test]
+    fn empty_subscription_refresh_requires_confirmation_for_the_previewed_revision() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let c = controller(dir.path(), &empty_profile()?)?;
+        let mut req =
+            request("proxies: [{name: west, type: socks5, server: 192.0.2.1, port: 1080}]");
+        req.template = Template::Services;
+        req.url = Some("https://sub.test/nodes".into());
+        let original = c.imported_profile(&req)?;
+        let saved = serde_json::to_string(&original)?;
+        private_write(c.profile_location(), saved.as_bytes())?;
+        req.url = None;
+        req.source_id = original.subscription.map(|s| s.id);
+        req.refresh = true;
+        req.data = "proxies: []".into();
+        let preview = c.preview_import(&req)?;
+        assert_eq!(preview["empty_refresh"], true);
+        assert_eq!(preview["issues"], json!([]));
+        req.base = Some(preview["base"].as_str().unwrap().into());
+        assert!(c.imported_profile(&req).is_err());
+        assert_eq!(c.profile_text()?, saved);
+        req.confirm_empty = true;
+        assert!(c.imported_profile(&req)?.nodes.is_empty());
+        req.base = Some("old".into());
+        assert!(c.imported_profile(&req).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn original_subscription_refresh_keeps_local_services_and_legacy_rule_identity() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let c = controller(dir.path(), &empty_profile()?)?;
+        let mut req = request(
+            "proxies: [{name: west, type: socks5, server: 192.0.2.1, port: 1080}]\nrules: ['DOMAIN,original.test,west', 'MATCH,DIRECT']",
+        );
+        req.url = Some("https://sub.test/nodes".into());
+        let mut current = c.imported_profile(&req)?;
+        current.service_groups = Some(BTreeMap::from([("Models".into(), "west".into())]));
+        current.local_rules =
+            serde_json::from_value(json!([{"domain":["mine.test"],"outbound":"Models"}]))?;
+        private_write(c.profile_location(), &serde_json::to_vec(&current)?)?;
+        req.refresh = true;
+        req.url = None;
+        req.source_id = current.subscription.map(|s| s.id);
+        req.data = req
+            .data
+            .replace(
+                "}]",
+                "}, {name: Models, type: socks5, server: 192.0.2.2, port: 1080}]",
+            )
+            .replace("original.test,west", "original.test,Models");
+        let next = c.imported_profile(&req)?;
+        assert_eq!(next.service_groups, current.service_groups);
+        assert_eq!(next.local_rules[0].outbound, "service:Models");
+        let rendered = next.with_services()?;
+        assert_eq!(rendered.local_rules[0].outbound, "wayloom-Models-1");
+        assert_eq!(rendered.rules[0].outbound, "Models");
+        Ok(())
+    }
+
+    #[test]
+    fn nodes_only_original_preserves_mode_and_service_template_skips_inferred_corp() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let c = controller(dir.path(), &serde_json::from_str(DEFAULT_PROFILE)?)?;
+        let public = "proxies: [{name: west, type: socks5, server: 192.0.2.1, port: 1080}]";
+        for (name, mode) in [
+            ("global", RoutingMode::Global),
+            ("direct", RoutingMode::Direct),
+        ] {
+            let p = c.imported_profile(&request(&format!("mode: {name}\n{public}")))?;
+            assert!(p.mode == mode);
+            assert_eq!(
+                p.effective_fallback(),
+                if name == "global" { "west" } else { "direct" }
+            );
+        }
+        let mut req = request(
+            "proxies: [{name: corplink, type: socks5, server: 127.0.0.1, port: 1080}, {name: west, type: socks5, server: 192.0.2.1, port: 1080}]",
+        );
+        req.template = Template::Services;
+        let p = c.imported_profile(&req)?;
+        assert_eq!(p.default_selection(), "west");
+        let mut native = serde_json::to_value(&p)?;
+        native["selected"] = json!("corplink");
+        req.data = native.to_string();
+        assert_eq!(c.imported_profile(&req)?.default_selection(), "corplink");
+        Ok(())
+    }
+
+    #[test]
+    fn service_import_keeps_the_personal_group_and_resets_removed_subscription_pins() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let mut doc: Value = serde_json::from_str(DEFAULT_PROFILE)?;
+        doc["nodes"] = json!([{"tag":"west","server":"192.0.2.1","port":1080}]);
+        doc["groups"] = json!([{"tag":"Home","outbounds":["west"],"selected":"west"}]);
+        let c = controller(dir.path(), &serde_json::from_value(doc)?)?;
+        let mut req =
+            request("proxies:\n  - {name: east, type: socks5, server: 192.0.2.2, port: 1080}");
+        req.template = Template::Services;
+        req.url = Some("https://proxy.example/nodes".into());
+        let mut imported = c.import_candidate(&req)?.profile;
+        assert_eq!(imported.default_selection(), "Home");
+        assert_eq!(imported.with_services()?.groups.len(), 6);
+        imported.select_service("Models", "east".into())?;
+        assert!(imported.select_service("Checks", "Home".into()).is_err());
+        imported.select_service("Checks", "west".into())?;
+        imported.select_service("Checks", "selected".into())?;
+        private_write(c.profile_location(), &serde_json::to_vec(&imported)?)?;
+        let shown = c.desktop_profile()?;
+        assert_eq!(shown["service_entries"][1]["node"], "east");
+        let mut refresh =
+            request("proxies:\n  - {name: next, type: socks5, server: 192.0.2.3, port: 1080}");
+        refresh.refresh = true;
+        refresh.source_id = imported.subscription.map(|s| s.id);
+        let candidate = c.import_candidate(&refresh)?;
+        assert!(candidate.issues.is_empty(), "{:?}", candidate.issues);
+        assert!(
+            candidate
+                .profile
+                .service_groups
+                .as_ref()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(candidate.profile.default_selection(), "Home");
+        c.check_import_profile(&candidate.profile)
     }
 
     #[test]

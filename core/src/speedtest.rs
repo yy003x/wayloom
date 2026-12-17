@@ -133,6 +133,7 @@ impl Controller {
         p.system_proxy = false;
         p.mode = RoutingMode::Rule;
         p.groups.clear();
+        p.service_groups = None;
         p.rules.clear();
         p.local_rules.clear();
         p.selected = None;

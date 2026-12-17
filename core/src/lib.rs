@@ -30,6 +30,7 @@ impl Controller {
             node.password = None;
         }
         profile.subscription = None;
+        profile.stabilize_service_rules();
         Ok(profile)
     }
 
@@ -37,21 +38,33 @@ impl Controller {
         use serde_json::json;
         let text = self.profile_text()?;
         let p: Profile = serde_json::from_str(&text)?;
+        let effective = p.with_services()?;
+        let service_entries: Vec<_> = effective.groups[p.groups.len()..]
+            .iter()
+            .map(|g| {
+                json!({
+                    "name": g.label, "tag": g.tag,
+                    "node": p.service_groups.as_ref().and_then(|pins| pins.get(&g.label)),
+                    "outbounds": g.outbounds,
+                })
+            })
+            .collect();
         // 摘要只投影页面字段，避免将节点密码和私有订阅地址带入 WebView。
         let nodes: anyhow::Result<Vec<_>> = p.nodes.iter().map(|n| Ok(json!({
-            "tag":n.tag, "label":n.label, "protocol":n.protocol,
+            "tag":n.tag, "label":n.label, "protocol":n.protocol, "corplink":n.is_corplink(),
             "server":n.server, "port":n.port, "account":n.requires_secret().then(|| n.endpoint_key()).transpose()?,
             "has_password":n.password.as_ref().is_some_and(|v| !v.is_empty())
         }))).collect();
         Ok(json!({
             "version":env!("CARGO_PKG_VERSION"), "mode":p.mode, "mixed_port":p.mixed_port,
             "tun":p.tun, "system_proxy":p.system_proxy, "nodes":nodes?, "revision":profile_revision(&text),
-            "selected":p.default_selection(), "group_entries":p.groups,
+            "selected":p.default_selection(), "group_entries":p.groups, "service_entries":service_entries,
             "fallback":p.fallback,"dns":p.dns,"tun_checks":p.tun_checks,"api_port":p.api_port,
-            "rule_entries":p.rules,"local_rules":p.local_rules, "subscription":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|json!({"id":s.id,"updated":s.updated})),
+            "rule_entries":effective.rules, "ordinary_rule_count":p.rules.len(),
+            "service_names":config::SERVICES, "local_rules":effective.local_rules, "subscription":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|json!({"id":s.id,"updated":s.updated})),
             "platform":std::env::consts::OS,
-            "groups":p.groups.len(), "rules":p.rules.len()+p.local_rules.len(),
-            "subscription_id":p.subscription.filter(|s|s.url.is_some()).map(|s|s.id)
+            "groups":effective.groups.len(), "rules":effective.rules.len()+p.local_rules.len(),
+            "subscription_id":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|&s.id)
         }))
     }
 }

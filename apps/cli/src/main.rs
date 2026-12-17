@@ -116,32 +116,29 @@ fn run() -> Result<()> {
             println!("配置校验通过");
         }
         ["sing-box", "update"] => println!("{}", c.action("apply", Some(&read_input(16 << 20)?))?),
-        ["sing-box", "import-file"] => println!(
-            "{}",
-            c.apply_import(ImportRequest {
-                mode: None,
-                data: read_input(4 << 20)?,
-                url: None,
-                base: None,
-                refresh: false,
-                source_id: None,
-                credentials: Default::default(),
-                template: Template::Original
-            })?
-        ),
-        ["sing-box", "import-url"] => {
-            let url = read_input(16 * 1024)?.trim().to_owned();
-            let req = ImportRequest {
-                mode: None,
-                data: subscription(&url)?,
-                url: Some(url),
-                refresh: false,
-                source_id: None,
-                credentials: Default::default(),
-                base: None,
-                template: Template::Original,
+        ["sing-box", op @ ("import-file" | "import-url"), flags @ ..]
+            if flags.is_empty() || flags == ["--original"] =>
+        {
+            let (data, url) = if *op == "import-url" {
+                let url = read_input(16 * 1024)?.trim().to_owned();
+                (subscription(&url)?, Some(url))
+            } else {
+                (read_input(4 << 20)?, None)
             };
-            println!("{}", c.apply_import(req)?);
+            let template = if flags.is_empty() && c.profile()?.service_groups.is_some() {
+                Template::Services
+            } else {
+                Template::Original
+            };
+            println!(
+                "{}",
+                c.apply_import(ImportRequest {
+                    data,
+                    url,
+                    template,
+                    ..Default::default()
+                })?
+            );
         }
         ["subscription-status"] => println!("{}", c.subscription_status()?),
         ["subscription-fetch"] => {
@@ -171,6 +168,7 @@ fn run() -> Result<()> {
                 match *policy {
                     "basic" => Template::Basic,
                     "china" => Template::China,
+                    "services" => Template::Services,
                     _ => bail!("未知模板"),
                 },
             )?;

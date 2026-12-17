@@ -25,6 +25,7 @@ impl Controller {
             "配置已改变，请重新选择测速出口"
         );
         let profile: Profile = serde_json::from_str(&text)?;
+        let profile = profile.with_services()?;
         let mut queue = Vec::new();
         let mut visited = HashSet::new();
         fn expand(

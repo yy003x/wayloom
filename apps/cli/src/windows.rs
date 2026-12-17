@@ -21,7 +21,8 @@ fn host(runtime: &Path) -> Result<()> {
         .parent()
         .context("缺少程序目录")?
         .to_path_buf();
-    let work = wayloom_backend::layout::open(&wayloom_backend::layout::home()?)?.join("cache/sing-box");
+    let work =
+        wayloom_backend::layout::open(&wayloom_backend::layout::home()?)?.join("cache/sing-box");
     let log = OpenOptions::new()
         .create(true)
         .append(true)
@@ -146,12 +147,16 @@ fn run() -> Result<()> {
             profile_path: PathBuf::from(profile),
         }
         .write_edit_candidate(args[0], &input, Path::new(target)),
-        ["import", profile, target] => {
+        [op @ ("import" | "import-draft"), profile, target] => {
             let req: ImportRequest = serde_json::from_str(&input)?;
-            Controller {
+            let controller = Controller {
                 profile_path: PathBuf::from(profile),
+            };
+            if *op == "import-draft" {
+                controller.import_draft_to(&req, Path::new(target))
+            } else {
+                controller.import_to(&req, Path::new(target))
             }
-            .import_to(&req, Path::new(target))
         }
         _ => bail!(
             "用法：wayloom --version | render PROFILE RUNTIME IPV6 LOOPBACK | import PROFILE CANDIDATE | host RUNTIME"

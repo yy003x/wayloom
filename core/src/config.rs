@@ -1,4 +1,7 @@
 mod lan;
+mod lookup;
+mod services;
+pub(crate) use services::SERVICES;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::IpAddr;
@@ -43,6 +46,8 @@ pub struct Profile {
     pub nodes: Vec<Node>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<Group>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_groups: Option<BTreeMap<String, String>>,
     pub rules: Vec<Rule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local_rules: Vec<Rule>,
@@ -188,7 +193,11 @@ impl Node {
 
     pub(crate) fn is_corplink(&self) -> bool {
         self.protocol.is_socks()
-            && self.tag == "corplink"
+            && (self.tag == "corplink"
+                || self
+                    .tag
+                    .strip_prefix("wayloom-corplink-")
+                    .is_some_and(|s| s.parse::<usize>().is_ok()))
             && self.port == 1080
             && matches!(self.server.as_str(), "127.0.0.1" | "localhost" | "::1")
     }
@@ -197,6 +206,8 @@ impl Node {
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corplink_rules_tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_resolve: Option<bool>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -329,6 +340,19 @@ impl Profile {
         }
     }
     pub(crate) fn default_selection(&self) -> &str {
+        if self.service_groups.is_some() {
+            return self
+                .selected
+                .as_deref()
+                .or_else(|| self.groups.first().map(|g| g.tag.as_str()))
+                .or_else(|| {
+                    self.nodes
+                        .iter()
+                        .find(|n| !n.is_corplink())
+                        .map(|n| n.tag.as_str())
+                })
+                .unwrap_or("direct");
+        }
         self.selected
             .as_deref()
             .unwrap_or(match self.groups.as_slice() {
@@ -386,6 +410,10 @@ impl Profile {
         }
     }
     pub fn validate(&self) -> Result<()> {
+        self.with_services()?.validate_resolved()
+    }
+
+    fn validate_resolved(&self) -> Result<()> {
         for name in &self.lan_probe_domains {
             let host = name.strip_suffix('.').unwrap_or(name);
             ensure!(
@@ -519,14 +547,15 @@ impl Profile {
                 && tags.contains(self.fallback.as_str()),
             "默认或选中出口不存在"
         );
-        for r in self.local_rules.iter().chain(&self.rules) {
+        for (index, r) in self.local_rules.iter().chain(&self.rules).enumerate() {
+            let priority = index + 1;
             ensure!(
                 match r.action.as_deref() {
                     None | Some("route") => tags.contains(r.outbound.as_str()),
                     Some("reject") => r.outbound.is_empty(),
                     _ => false,
                 },
-                "规则动作或出口无效：{}",
+                "第 {priority} 条规则的动作或出口无效：{}",
                 r.outbound
             );
             ensure!(
@@ -536,11 +565,11 @@ impl Profile {
                     && r.ip_cidr.is_empty()
                     && r.rule_set.is_empty()
                     && r.network.is_none()),
-                "分流规则缺少匹配条件"
+                "第 {priority} 条分流规则缺少匹配条件"
             );
             ensure!(
                 matches!(r.network.as_deref(), None | Some("tcp" | "udp")),
-                "规则网络需要 tcp 或 udp"
+                "第 {priority} 条规则的网络需要 tcp 或 udp"
             );
             for tag in &r.rule_set {
                 let code = tag
@@ -553,7 +582,7 @@ impl Profile {
                         && code.bytes().all(|b| b.is_ascii_lowercase()
                             || b.is_ascii_digit()
                             || b"-_!@".contains(&b)),
-                    "无效的规则集名称"
+                    "第 {priority} 条规则的规则集名称无效"
                 );
             }
             ensure!(
@@ -561,17 +590,17 @@ impl Profile {
                     .iter()
                     .chain(&r.domain_suffix)
                     .all(|d| domain(d.trim_start_matches('.'))),
-                "分流域名无效"
+                "第 {priority} 条规则的分流域名无效"
             );
             ensure!(
                 r.ip_cidr.iter().all(|c| c.parse::<ipnet::IpNet>().is_ok()),
-                "IP 网段无效"
+                "第 {priority} 条规则的 IP 网段无效"
             );
             ensure!(
                 r.domain_keyword.iter().all(|s| !s.is_empty()
                     && s.len() <= 253
                     && !s.chars().any(|c| c.is_control() || c.is_whitespace())),
-                "域名关键词无效"
+                "第 {priority} 条规则的域名关键词无效"
             );
         }
         Ok(())
@@ -633,8 +662,9 @@ impl Snapshot {
         cache_root: Option<&std::path::Path>,
         loopback: &str,
     ) -> Result<Value> {
-        let p = &self.profile;
-        p.validate()?;
+        let resolved = self.profile.with_services()?;
+        let p = resolved.as_ref();
+        p.validate_resolved()?;
         let combined;
         let active_rules: &[Rule] = if !p.mode.is_rule() {
             &[]
@@ -893,6 +923,7 @@ impl Snapshot {
             let mut v = serde_json::to_value(r)?;
             // 分类名称仅供配置面板展示，内核只接收匹配条件和动作。
             v.as_object_mut().unwrap().remove("label");
+            v.as_object_mut().unwrap().remove("corplink_rules_tag");
             v.as_object_mut().unwrap().remove("no_resolve");
             v["action"] = json!(r.action.as_deref().unwrap_or("route"));
             rules.push(v);
@@ -930,9 +961,10 @@ mod probe_tests {
 
     #[test]
     fn probe_renders_without_a_controller_token_or_listener() -> Result<()> {
-        let snapshot: Snapshot = serde_json::from_value(
+        let mut snapshot: Snapshot = serde_json::from_value(
             json!({"profile": serde_json::from_str::<Value>(DEFAULT_PROFILE)?}),
         )?;
+        snapshot.profile.service_groups = None;
         assert!(snapshot.render_config(false, None, "").is_err());
         let config = snapshot.render_probe("")?;
         assert_eq!(config["route"]["final"], "direct");

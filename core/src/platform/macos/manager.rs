@@ -35,7 +35,7 @@ const JOB_SCRIPT: &str = concat!(
     include_str!("../../../../scripts/sing-box-tun.sh")
 );
 const LIMIT: u64 = 8 << 20;
-const PROTOCOL_VERSION: &str = "22";
+const PROTOCOL_VERSION: &str = "23";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TunCapability {
@@ -48,8 +48,8 @@ impl TunCapability {
     fn from_protocol(version: &str) -> Self {
         match version {
             PROTOCOL_VERSION => Self::Current,
-            // 旧后台可释放现有接管，局域网探测名单由新后台渲染。
-            "20" | "21" => Self::CleanupOnly,
+            // 旧后台仍可清理接管，但不能接收携带新分流字段的快照。
+            "20" | "21" | "22" => Self::CleanupOnly,
             _ => Self::Unsupported,
         }
     }
@@ -174,7 +174,7 @@ pub fn uninstall() -> Result<()> {
 pub(crate) fn ensure_installed() -> Result<()> {
     ensure!(
         is_installed()?,
-        "请先在「本地代理」安装 TUN 后台，或运行 make sing-box install-helper"
+        "请先在「设置 → TUN 后台服务」点击安装，或运行 make sing-box install-helper"
     );
     // 开机或 launchd 恢复时给监听套接字时间，日常命令不会重新请求管理员批准。
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -206,8 +206,8 @@ pub(crate) fn prepare_tun() -> Result<()> {
     ensure_installed()?;
     // 只有显式安装或升级才请求授权，普通启停只通过已批准的套接字执行。
     ensure!(
-        current_protocol().context("请在「本地代理」检查 TUN 后台")?,
-        "请在「本地代理」更新 TUN 后台后应用配置"
+        current_protocol().context("请在「设置」检查 TUN 后台服务")?,
+        "请在「设置 → TUN 后台服务」点击安装后再应用配置"
     );
     Ok(())
 }
@@ -232,7 +232,7 @@ pub(crate) fn running_tun_supports_proxies() -> Result<bool> {
 pub(super) fn repair_routes() -> Result<()> {
     ensure!(
         tun_capability()? != TunCapability::Unsupported,
-        "请在「设置」更新 TUN 后台后重试清理"
+        "请在「设置 → TUN 后台服务」点击安装后重试清理"
     );
     Request::RepairRoutes.call().map(|_| ())
 }
@@ -240,7 +240,7 @@ pub(super) fn repair_routes() -> Result<()> {
 pub(crate) fn refresh_dns() -> Result<()> {
     ensure!(
         tun_capability()? != TunCapability::Unsupported,
-        "请在「设置」更新 TUN 后台后重试清理 DNS 缓存"
+        "请在「设置 → TUN 后台服务」点击安装后重试清理 DNS 缓存"
     );
     Request::RefreshDns.call().map(|_| ())
 }
@@ -1000,6 +1000,10 @@ mod tests {
 
     #[test]
     fn manager_accepts_only_the_fixed_protocol() {
+        assert_eq!(
+            TunCapability::from_protocol("22"),
+            TunCapability::CleanupOnly
+        );
         assert_eq!(
             TunCapability::from_protocol("21"),
             TunCapability::CleanupOnly

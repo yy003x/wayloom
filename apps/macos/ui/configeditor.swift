@@ -16,6 +16,7 @@ struct ProfileDraft: Identifiable, Codable {
   var groups: [GroupDraft] = []
   var rules: [RuleDraft] = []
   var localRules: [RuleDraft] = []
+  var serviceGroups: [String: String]?
   var subscription: SubscriptionInfo?
   var selected: String? = nil
   var finalOutbound = "direct"
@@ -31,6 +32,7 @@ struct ProfileDraft: Identifiable, Codable {
     case tunChecks = "tun_checks"
     case nodes, groups, rules, selected
     case localRules = "local_rules"
+    case serviceGroups = "service_groups"
     case subscription
     case finalOutbound = "final"
   }
@@ -63,6 +65,7 @@ struct ProfileDraft: Identifiable, Codable {
     groups = try container.decodeIfPresent([GroupDraft].self, forKey: .groups) ?? []
     rules = try container.decodeIfPresent([RuleDraft].self, forKey: .rules) ?? []
     localRules = try container.decodeIfPresent([RuleDraft].self, forKey: .localRules) ?? []
+    serviceGroups = try container.decodeIfPresent([String: String].self, forKey: .serviceGroups)
     subscription = try container.decodeIfPresent(SubscriptionInfo.self, forKey: .subscription)
     selected = try container.decodeIfPresent(String.self, forKey: .selected)
     finalOutbound = try container.decodeIfPresent(String.self, forKey: .finalOutbound) ?? "direct"
@@ -199,6 +202,7 @@ struct RuleDraft: Identifiable, Codable {
   var cidrs: [String] = []
   var ruleSets: [String] = []
   var network: String? = nil
+  var corpRulesTag: String?
   var noResolve: Bool?
   var action = "route" {
     didSet {
@@ -217,6 +221,7 @@ struct RuleDraft: Identifiable, Codable {
     case ruleSets = "rule_set"
     case network, action, outbound
     case noResolve = "no_resolve"
+    case corpRulesTag = "corplink_rules_tag"
   }
 
   init() {}
@@ -230,6 +235,7 @@ struct RuleDraft: Identifiable, Codable {
     cidrs = try container.decodeIfPresent([String].self, forKey: .cidrs) ?? []
     ruleSets = try container.decodeIfPresent([String].self, forKey: .ruleSets) ?? []
     network = try container.decodeIfPresent(String.self, forKey: .network)
+    corpRulesTag = try container.decodeIfPresent(String.self, forKey: .corpRulesTag)
     noResolve = try container.decodeIfPresent(Bool.self, forKey: .noResolve)
     action = try container.decodeIfPresent(String.self, forKey: .action) ?? "route"
     outbound = try container.decodeIfPresent(String.self, forKey: .outbound) ?? ""
@@ -633,6 +639,7 @@ struct ConfigEditorSheet: View {
       let text = try await call(["rules-template", value], draft.jsonText())
       let template = try ProfileDraft(text: text)
       if selectRuleMode { draft.mode = RoutingMode.rule.rawValue }
+      draft.serviceGroups = template.serviceGroups
       draft.rules = template.rules
       draft.selected = template.selected
       draft.finalOutbound = template.finalOutbound

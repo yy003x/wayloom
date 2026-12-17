@@ -7,13 +7,106 @@ use std::{
 use wayloom_backend::{Profile, Snapshot};
 
 fn example() -> Snapshot {
+    let mut profile: Profile =
+        serde_json::from_str(include_str!("../../config/sing-box/profile.default.json")).unwrap();
+    profile.service_groups = None;
     Snapshot {
-        profile: serde_json::from_str(include_str!("../../config/sing-box/profile.default.json"))
-            .unwrap(),
+        profile,
         secret: "0123456789abcdef0123456789abcdef".into(),
         passwords: BTreeMap::new(),
         password_revisions: BTreeMap::new(),
     }
+}
+
+#[test]
+fn shipped_service_rules_follow_a_personal_group_and_allow_node_overrides() {
+    let mut s = example();
+    let mut doc: serde_json::Value =
+        serde_json::from_str(include_str!("../../config/sing-box/profile.default.json")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    s.profile = serde_json::from_value(doc.clone()).unwrap();
+    s.profile.mixed_port = 1080;
+    let fresh = s.render_in(dir.path()).unwrap();
+    assert!(
+        !fresh["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["tag"] == "corplink")
+    );
+    let mut needs_corp = s.profile.clone();
+    needs_corp.local_rules =
+        serde_json::from_value(json!([{"domain":["office.test"],"outbound":"corplink"}])).unwrap();
+    assert!(needs_corp.validate().is_err());
+    needs_corp.mixed_port = 2080;
+    needs_corp.validate().unwrap();
+    assert_eq!(fresh["route"]["final"], "direct");
+    check_kernel(&fresh);
+    doc["nodes"] = json!([
+        {"tag":"office","server":"192.0.2.1","port":1080},
+        {"tag":"travel","server":"192.0.2.2","port":1080}
+    ]);
+    doc["groups"] = json!([{"tag":"Home","outbounds":["office","travel"],"selected":"travel"}]);
+    doc["service_groups"]["Anthropic"] = json!("office");
+    s.profile = serde_json::from_value(doc.clone()).unwrap();
+    let config = s.render_in(dir.path()).unwrap();
+    check_kernel(&config);
+    let out = config["outbounds"].as_array().unwrap();
+    for (tag, member) in [
+        ("Anthropic", "office"),
+        ("Models", "Home"),
+        ("General", "Home"),
+        ("Leisure", "Home"),
+        ("Checks", "Home"),
+        ("Home", "travel"),
+    ] {
+        assert_eq!(
+            out.iter().find(|o| o["tag"] == tag).unwrap()["default"],
+            member
+        );
+    }
+    let sets = config["route"]["rule_set"].as_array().unwrap();
+    assert!(sets.iter().all(|set| set["type"] == "local"
+        && std::path::Path::new(set["path"].as_str().unwrap()).is_file()));
+    let routes = config["route"]["rules"].as_array().unwrap();
+    for (host, expected) in [
+        ("downloads.claude.ai", "Anthropic"),
+        ("grok.x.com", "Models"),
+        ("x.com", "General"),
+        ("youtube.googleapis.com", "Leisure"),
+        ("fast.com", "Checks"),
+    ] {
+        let found = routes.iter().find(|r| {
+            r["outbound"].is_string()
+                && (r["domain"]
+                    .as_array()
+                    .is_some_and(|v| v.iter().any(|s| s == host))
+                    || r["domain_suffix"].as_array().is_some_and(|v| {
+                        v.iter()
+                            .filter_map(|s| s.as_str())
+                            .any(|suffix| host == suffix || host.ends_with(&format!(".{suffix}")))
+                    }))
+        });
+        assert_eq!(found.unwrap()["outbound"], expected, "{host}");
+    }
+    doc["groups"][0]["tag"] = json!("Models");
+    s.profile = serde_json::from_value(doc.clone()).unwrap();
+    let config = s.render_in(dir.path()).unwrap();
+    check_kernel(&config);
+    let derived = config["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["tag"] == "wayloom-Models-1")
+        .unwrap();
+    assert_eq!(derived["default"], "Models");
+    doc["service_groups"]["Checks"] = json!("Models");
+    assert!(
+        serde_json::from_value::<Profile>(doc)
+            .unwrap()
+            .validate()
+            .is_err()
+    );
 }
 #[test]
 fn mixed_and_tun_are_accepted_by_installed_kernel() {

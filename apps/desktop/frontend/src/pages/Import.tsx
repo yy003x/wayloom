@@ -7,7 +7,7 @@ type Source = 'file' | 'paste' | 'url' | 'refresh'
 export default function Import() {
   const { profile, busy, perform } = useDesk()
   const [source, setSource] = useState<Source>('file'),
-    [template, setTemplate] = useState('original')
+    [template, setTemplate] = useState('services')
   const [file, setFile] = useState<File>(),
     [fileKey, setFileKey] = useState(0),
     [paste, setPaste] = useState(''),
@@ -63,6 +63,7 @@ export default function Import() {
     try {
       const msg = await call<string>('ApplyImport', {
         ...pending.request,
+        confirm_empty: pending.preview.empty_refresh,
         base: pending.preview.base
       })
       clear()
@@ -141,6 +142,7 @@ export default function Import() {
           label="路由模板"
           value={template}
           options={[
+            { value: 'services', label: '内置服务分流（使用个人出口）' },
             { value: 'original', label: '沿用原规则' },
             { value: 'basic', label: '基础分流' },
             { value: 'china', label: '国内直连' }
@@ -176,6 +178,9 @@ export default function Import() {
               <p>运行时出口 · {pending.preview.selection_live || pending.preview.selection_note}</p>
             )}
             {applyError && <p role="alert">{applyError}</p>}
+            {pending.preview.empty_refresh && (
+              <p role="alert">订阅返回了空列表。继续将移除该订阅的已有节点。</p>
+            )}
             {pending.preview.issues.map((s, i) => (
               <p role="alert" key={i}>
                 {s}
@@ -211,7 +216,7 @@ export default function Import() {
                 disabled={busy || !!applyError || pending.preview.issues.length > 0}
                 onClick={() => perform(apply, true)}
               >
-                应用配置
+                {pending.preview.empty_refresh ? '确认移除订阅节点' : '应用配置'}
               </button>
             </div>
           </>

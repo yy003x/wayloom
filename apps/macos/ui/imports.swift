@@ -52,6 +52,7 @@ private struct ImportPayload: Encodable {
   var mode: RoutingMode?
   var base: String?
   var source_id: String?
+  var confirm_empty = false
   var credentials: [String: String] = [:]
   func json() throws -> String { String(decoding: try JSONEncoder().encode(self), as: UTF8.self) }
 }
@@ -66,6 +67,7 @@ private struct ImportPreview: Decodable {
   let selection_default, selection_live, selection_note: String?
   let mode: RoutingMode
   let nodes, groups, rules, local_rules, effective_rules: Int
+  let empty_refresh: Bool
   let issues, names: [String]
   let missing: [Endpoint]
 }
@@ -129,7 +131,7 @@ extension Model {
     defer { busy = false; busyLabel = "" }
     do {
       let (payload, preview) = try await prepareImport(file: nil, url: "", refresh: true, source: source.id, template: "original")
-      guard preview.issues.isEmpty else {
+      guard preview.issues.isEmpty, !preview.empty_refresh else {
         error = "订阅更新需要确认，请打开「订阅管理」查看导入预览。"
         return
       }
@@ -214,6 +216,7 @@ struct ImportSheet: View {
             }
           }.frame(maxHeight: 190)
         }
+        if preview.empty_refresh { Text("订阅返回了空列表。继续将移除该订阅的已有节点。").foregroundStyle(Brand.rose) }
         if !preview.issues.isEmpty {
           ScrollView { Text(preview.issues.joined(separator: "\n")).frame(maxWidth: .infinity, alignment: .leading) }
             .frame(maxHeight: 140).foregroundStyle(Brand.rose).textSelection(.enabled)
@@ -225,7 +228,7 @@ struct ImportSheet: View {
         Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
         Button(working ? "处理中…" : "预览") { preview() }
           .disabled(working || (file == nil && !refresh && url.isEmpty))
-        Button("应用配置") { apply() }
+        Button(result?.1.empty_refresh == true ? "确认移除订阅节点" : "应用配置") { apply() }
           .buttonStyle(ProminentActionStyle())
           .disabled(working || m.busy || result?.1.issues.isEmpty != true)
       }
@@ -261,7 +264,9 @@ struct ImportSheet: View {
     }
   }
   private func apply() {
-    guard let (payload, preview) = result, preview.issues.isEmpty, !m.busy else { return }
+    guard let (previewed, preview) = result, preview.issues.isEmpty, !m.busy else { return }
+    var payload = previewed
+    payload.confirm_empty = preview.empty_refresh
     working = true
     m.busy = true
     m.busyLabel = "正在应用配置…"

@@ -98,6 +98,19 @@ fn trace(config: Value, node: &str) -> Result<String> {
 }
 
 impl Controller {
+    pub(crate) fn service_chains(&self) -> Result<Value> {
+        let (snapshot, proxies, _) = self.desktop_selections()?;
+        let profile = snapshot.profile.with_services()?;
+        let mut rows = serde_json::Map::new();
+        for service in &profile.groups[snapshot.profile.groups.len()..] {
+            let entry = match outbound_chain(&proxies, &service.tag) {
+                Ok(chain) => json!({"chain":chain}),
+                Err(err) => json!({"error":err.to_string()}),
+            };
+            rows.insert(service.label.clone(), entry);
+        }
+        Ok(Value::Object(rows))
+    }
     fn desktop_selections(&self) -> Result<(Snapshot, Value, String)> {
         #[cfg(not(windows))]
         {
@@ -165,7 +178,10 @@ impl Controller {
                 "route":{"default_domain_resolver":"echo"},"outbounds":[{"type":"direct","tag":"direct","bind_interface":iface}]});
             return Ok(json!({"interface":iface,"ip":trace(cfg,"direct")?}));
         }
-        let (snapshot, state, revision) = self.desktop_selections()?;
+        let (mut snapshot, state, revision) = self.desktop_selections()?;
+        if snapshot.profile.service_groups.is_some() {
+            snapshot.profile = snapshot.profile.with_services()?.into_owned();
+        }
         let targets = snapshot.profile.exit_ip_targets();
         if action == "outlets" {
             let rows: Vec<_> = targets

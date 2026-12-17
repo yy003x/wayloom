@@ -12,10 +12,18 @@ pub(crate) enum PanelEdit {
         mode: Option<config::RoutingMode>,
         #[serde(default)]
         group_selections: BTreeMap<String, String>,
+        #[serde(default)]
+        service_selections: BTreeMap<String, String>,
+        #[serde(default)]
+        enable_service_groups: bool,
     },
     CorpRoutes {
         domains: String,
         cidrs: String,
+    },
+    ImportCorpRules {
+        tag: String,
+        rules: crate::corplink::CorpRules,
     },
     Replace {
         base: String,
@@ -32,6 +40,8 @@ impl PanelEdit {
                 selected,
                 mode,
                 group_selections,
+                service_selections,
+                enable_service_groups,
             } => {
                 let mut p: Profile = serde_json::from_str(current)?;
                 if let Some(v) = tun {
@@ -42,6 +52,14 @@ impl PanelEdit {
                 }
                 if let Some(v) = selected {
                     p.selected = Some(v);
+                }
+                if enable_service_groups && p.service_groups.is_none() {
+                    // 启用内置分组只追加规则，已有规则引用的默认出口保持原义。
+                    let previous = p.default_selection().to_owned();
+                    p.service_groups = Some(BTreeMap::new());
+                    if p.default_selection() != previous {
+                        p.selected = Some(previous);
+                    }
                 }
                 if let Some(mode) = mode {
                     p.mode = mode;
@@ -55,11 +73,19 @@ impl PanelEdit {
                     ensure!(group.url_test.is_none(), "出口组 {tag} 由内核自动测速选择");
                     group.selected = selection;
                 }
+                for (service, node) in service_selections {
+                    p.select_service(&service, node)?;
+                }
                 Ok(p)
             }
             Self::CorpRoutes { domains, cidrs } => {
                 let mut p: Profile = serde_json::from_str(current)?;
                 p.add_corp_routes(&domains, &cidrs)?;
+                Ok(p)
+            }
+            Self::ImportCorpRules { tag, rules } => {
+                let mut p: Profile = serde_json::from_str(current)?;
+                p.import_corp_rules(tag, rules)?;
                 Ok(p)
             }
             Self::Replace { base, text } => {
@@ -70,7 +96,10 @@ impl PanelEdit {
                         "配置已被其他入口修改，请重新读取后合并编辑"
                     )
                 );
-                Ok(serde_json::from_str(&text)?)
+                let mut candidate: Profile = serde_json::from_str(&text)?;
+                candidate.stabilize_service_rules();
+                candidate.validate()?;
+                Ok(candidate)
             }
         }
     }
@@ -95,4 +124,31 @@ pub(crate) fn change_password(
     node.password = value.map(str::to_owned);
     // 允许逐个补填密码。运行中的服务在用户应用完整配置时一起更新。
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn enable_service_groups_appends_rules_and_preserves_default_and_pins() -> Result<()> {
+        let mut p: Profile = serde_json::from_str(config::DEFAULT_PROFILE)?;
+        p.service_groups = None;
+        p.nodes = serde_json::from_value(json!([{"tag":"n","server":"localhost","port":1081}]))?;
+        p.groups = serde_json::from_value(json!([
+            {"tag":"a","outbounds":["n"],"selected":"n"}, {"tag":"b","outbounds":["n"],"selected":"n"}]))?;
+        p.rules = serde_json::from_value(json!([{"network":"tcp","outbound":"selected"}]))?;
+        let enable = |p: &Profile| -> Result<Profile> {
+            serde_json::from_value::<PanelEdit>(json!({"changes":{"enable_service_groups":true}}))?
+                .merge(&serde_json::to_string(p)?)
+        };
+        let mut next = enable(&p)?;
+        assert_eq!(next.default_selection(), p.default_selection());
+        assert!(next.rules == p.rules);
+        assert!(next.with_services()?.rules.len() > next.rules.len());
+        next.select_service("Anthropic", "n".into())?;
+        assert_eq!(enable(&next)?.service_groups, next.service_groups);
+        Ok(())
+    }
 }

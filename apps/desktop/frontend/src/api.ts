@@ -10,6 +10,7 @@ export interface Preferences {
   daily: boolean
 }
 export interface Node {
+  corplink: boolean
   tag: string
   label: string
   protocol: string
@@ -40,6 +41,9 @@ export interface Profile {
   groups: number
   rules: number
   group_entries: Group[]
+  ordinary_rule_count: number
+  service_names: string[]
+  service_entries: { name: string; tag: string; node: string | null; outbounds: string[] }[]
   rule_entries: Record<string, unknown>[]
   local_rules: Record<string, unknown>[]
   dns: object | null
@@ -79,6 +83,7 @@ export interface Preview {
   selection_default: string | null
   selection_live: string | null
   selection_note: string | null
+  empty_refresh: boolean
   issues: string[]
   missing: { tag: string; account: string; server: string; port: number }[]
 }
@@ -87,6 +92,7 @@ export interface ImportRequest {
   base?: string
   url?: string
   source_id?: string
+  confirm_empty?: boolean
   refresh?: boolean
   template: string
   credentials?: Record<string, string>
@@ -119,4 +125,32 @@ export function endpoints(p: Profile) {
     ...p.nodes.map((n) => ({ value: n.tag, label: n.label || n.tag })),
     ...p.group_entries.map((g) => ({ value: g.tag, label: g.label || g.tag }))
   ]
+}
+
+export function configuredPath(p: Profile, tag: string): string {
+  const labels = new Map(endpoints(p).map((e) => [e.value, e.label]))
+  const path: string[] = []
+  const seen = new Set<string>()
+  while (!seen.has(tag)) {
+    seen.add(tag)
+    if (tag === 'selected') {
+      path.push('默认个人出口')
+      tag = p.selected
+      continue
+    }
+    const service = p.service_entries.find((s) => s.tag === tag)
+    path.push(service?.name || labels.get(tag) || (tag === 'reject' ? '拒绝' : tag))
+    if (service) {
+      tag = service.node ?? p.selected
+      continue
+    }
+    const group = p.group_entries.find((g) => g.tag === tag)
+    if (!group) break
+    if (group.url_test) {
+      path.push('内核自动选择')
+      break
+    }
+    tag = group.selected
+  }
+  return path.join(' → ')
 }

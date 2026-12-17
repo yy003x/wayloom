@@ -1,0 +1,348 @@
+use super::{Profile, Rule, domain};
+use crate::{Controller, speedtest};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Write,
+    net::IpAddr,
+    process::{Command, Stdio},
+};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hit {
+    No,
+    Possible,
+    Yes,
+}
+
+// 使用随包内核的同一匹配器，域名边界、二进制规则集及 IP 语义随内核保持一致。
+fn kernel_hits(host: &str, format: &str, input: &[u8]) -> Result<HashSet<usize>> {
+    let mut command = Command::new(speedtest::kernel()?);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+    let mut child = command
+        .args([
+            "--disable-color",
+            "rule-set",
+            "match",
+            "-f",
+            format,
+            "--",
+            "stdin",
+            host,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("无法启动规则匹配器")?;
+    let written = child.stdin.take().context("缺少规则输入")?.write_all(input);
+    let out = child.wait_with_output()?;
+    ensure!(
+        out.status.success(),
+        "内核规则查询失败：{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    written?;
+    let mut hits = HashSet::new();
+    for line in out
+        .stderr
+        .split(|b| *b == b'\n')
+        .chain(out.stdout.split(|b| *b == b'\n'))
+    {
+        if let Some(index) = line.strip_prefix(b"match rules.[") {
+            let n = index.split(|b| *b == b']').next().context("缺少规则序号")?;
+            hits.insert(std::str::from_utf8(n)?.parse()?);
+        }
+    }
+    Ok(hits)
+}
+
+impl Rule {
+    fn has_inline_addresses(&self) -> bool {
+        !(self.domain.is_empty()
+            && self.domain_suffix.is_empty()
+            && self.domain_keyword.is_empty()
+            && self.ip_cidr.is_empty())
+    }
+}
+
+impl Profile {
+    fn lookup(&self, host: &str, network: &str) -> Result<Value> {
+        let profile = self.with_services()?;
+        let fallback = profile.effective_fallback();
+        let mut matches = Vec::new();
+        let mut first = None;
+        let mut earlier_possible = false;
+        if profile.mode.is_rule() {
+            let rules: Vec<_> = profile
+                .local_rules
+                .iter()
+                .chain(&profile.rules)
+                .enumerate()
+                .filter(|(_, r)| r.network.as_deref().is_none_or(|n| n == network))
+                .collect();
+            let mut inline = Vec::new();
+            let mut priorities = Vec::new();
+            for &(i, rule) in &rules {
+                if rule.has_inline_addresses() {
+                    inline.push(
+                        json!({"domain":rule.domain, "domain_suffix":rule.domain_suffix,
+                        "domain_keyword":rule.domain_keyword, "ip_cidr":rule.ip_cidr}),
+                    );
+                    priorities.push(i);
+                }
+            }
+            let inline_hits = if inline.is_empty() {
+                HashSet::new()
+            } else {
+                let data = serde_json::to_vec(&json!({"version":3, "rules":inline}))?;
+                kernel_hits(host, "source", &data)?
+                    .into_iter()
+                    .map(|i| priorities.get(i).copied().context("内核返回了未知规则序号"))
+                    .collect::<Result<HashSet<_>>>()?
+            };
+            let bundled: HashMap<_, _> =
+                include_str!("../../../config/sing-box/rules/lookup/tags.txt")
+                    .lines()
+                    .enumerate()
+                    .map(|(i, tag)| (tag, i))
+                    .collect();
+            let mut needs_index = false;
+            for tag in rules.iter().flat_map(|(_, r)| &r.rule_set) {
+                let known = bundled.contains_key(tag.as_str());
+                ensure!(
+                    known || !tag.starts_with("geosite-preset-"),
+                    "未随包分发的服务规则集 {tag}"
+                );
+                needs_index |= known;
+            }
+            let set_hits = if needs_index {
+                kernel_hits(
+                    host,
+                    "binary",
+                    include_bytes!("../../../config/sing-box/rules/lookup/lookup.srs"),
+                )?
+            } else {
+                HashSet::new()
+            };
+            let named = host.parse::<IpAddr>().is_err();
+            // render_config 会跳过自动 DNS 查找，把后续显式代理域名原样交给上游。
+            let mut last_remote_name = None;
+            if named && !profile.remote_outbound(fallback) && !profile.switches_dns(fallback) {
+                for &(i, rule) in rules.iter().rev() {
+                    if rule.outbound.is_empty()
+                        || !(profile.remote_outbound(&rule.outbound)
+                            || profile.switches_dns(&rule.outbound))
+                    {
+                        continue;
+                    }
+                    let sites: Vec<_> = rule
+                        .rule_set
+                        .iter()
+                        .filter(|t| t.starts_with("geosite-"))
+                        .collect();
+                    let inline_hit = inline_hits.contains(&i);
+                    let matched = (sites.is_empty() && inline_hit)
+                        || sites.iter().any(|tag| {
+                            bundled
+                                .get(tag.as_str())
+                                .is_some_and(|n| inline_hit || set_hits.contains(n))
+                        });
+                    if matched {
+                        last_remote_name = Some(i);
+                        break;
+                    }
+                }
+            }
+            let probe = named
+                && profile
+                    .lan_probe_domains
+                    .iter()
+                    .any(|d| d.trim_end_matches('.').eq_ignore_ascii_case(host));
+            let mut lookup_possible = false;
+            let mut automatic_attempted = false;
+            for (i, rule) in rules {
+                if named && rule.has_address_condition() && rule.no_resolve != Some(true) {
+                    if rule.no_resolve == Some(false) {
+                        lookup_possible = true;
+                    } else if (!rule.is_lan_template() || profile.tun)
+                        && !automatic_attempted
+                        && !profile.remote_outbound(fallback)
+                        && !profile.switches_dns(fallback)
+                    {
+                        automatic_attempted = true;
+                        lookup_possible |= last_remote_name.is_none_or(|last| last < i);
+                    }
+                }
+                let inline_hit = inline_hits.contains(&i);
+                let unknown_ip = named
+                    && !rule.ip_cidr.is_empty()
+                    && (lookup_possible || (probe && rule.is_lan_template()));
+                let mut hit = if rule.rule_set.is_empty() {
+                    if inline_hit || !rule.has_inline_addresses() {
+                        Hit::Yes
+                    } else if unknown_ip {
+                        Hit::Possible
+                    } else {
+                        Hit::No
+                    }
+                } else {
+                    Hit::No
+                };
+                for tag in &rule.rule_set {
+                    // 索引中的每项都是单条可合并的目标地址规则，内联和集合条件取并集。
+                    if let Some(index) = bundled.get(tag.as_str()) {
+                        if inline_hit || set_hits.contains(index) {
+                            hit = Hit::Yes;
+                            break;
+                        }
+                        if unknown_ip || (named && lookup_possible && tag.starts_with("geoip-")) {
+                            hit = Hit::Possible;
+                        }
+                    } else if inline_hit
+                        || unknown_ip
+                        || !named
+                        || !tag.starts_with("geoip-")
+                        || lookup_possible
+                    {
+                        hit = Hit::Possible;
+                    }
+                }
+                if hit == Hit::No {
+                    continue;
+                }
+                let priority = i + 1;
+                matches.push(json!({"priority":priority,"certain":hit == Hit::Yes}));
+                if first.is_none() {
+                    if hit == Hit::Yes {
+                        first = Some(priority);
+                    } else {
+                        earlier_possible = true;
+                    }
+                }
+            }
+        }
+        Ok(
+            json!({"first":first,"uncertain":earlier_possible,"matches":matches,"fallback":fallback,"mode":profile.mode}),
+        )
+    }
+}
+
+impl Controller {
+    pub(crate) fn lookup_rule(&self, request: &Value) -> Result<Value> {
+        let host = request["host"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        ensure!(
+            host.parse::<IpAddr>().is_ok() || domain(&host),
+            "请输入域名或 IP 地址"
+        );
+        let network = request["network"].as_str().unwrap_or("tcp");
+        ensure!(matches!(network, "tcp" | "udp"), "请选择 TCP 或 UDP");
+        let text = self.profile_text()?;
+        let profile: Profile = serde_json::from_str(&text)?;
+        profile.validate()?;
+        let mut reply = profile.lookup(&host, network)?;
+        reply["revision"] = json!(crate::profile_revision(&text));
+        Ok(reply)
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+    use crate::config::DEFAULT_PROFILE;
+
+    #[test]
+    fn domain_query_uses_kernel_matching_and_preserves_priority() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let controller = Controller::in_directory(dir.path());
+        let mut p: Value = serde_json::from_str(DEFAULT_PROFILE)?;
+        p["nodes"] = json!([{"tag":"node","server":"localhost","port":1081}]);
+        p["local_rules"] =
+            json!([{"domain":["api.anthropic.com"],"network":"tcp","outbound":"direct"}]);
+        p["rules"] = json!([{"domain_suffix":[".anthropic.com"],"outbound":"Models"}]);
+        std::fs::write(controller.profile_location(), serde_json::to_vec(&p)?)?;
+        let lookup = |host, network| {
+            controller.desktop_action("lookup-rule", json!({ "host":host, "network":network }))
+        };
+        let tcp = lookup("API.ANTHROPIC.COM.", "tcp")?;
+        assert_eq!(tcp["first"], 1);
+        assert_eq!(tcp["uncertain"], false);
+        let hits = tcp["matches"].as_array().unwrap();
+        assert_eq!(hits[1]["priority"], 2);
+        let ordered = controller.desktop_profile()?;
+        assert!(hits.iter().skip(2).any(|h| {
+            ordered["rule_entries"][h["priority"].as_u64().unwrap() as usize - 2]["rule_set"]
+                .as_array()
+                .is_some_and(|sets| sets.contains(&json!("geosite-preset-anthropic")))
+        }));
+        let udp = lookup("anthropic.com", "udp")?;
+        let udp_index = udp["first"].as_u64().unwrap() as usize;
+        assert!(udp_index > 2);
+        assert_eq!(ordered["rule_entries"][udp_index - 2]["action"], "reject");
+        assert!(
+            udp["matches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["priority"] != 2)
+        );
+        assert!(
+            lookup("notanthropic.com", "tcp")?["matches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["priority"] != 2)
+        );
+        Ok(())
+    }
+    #[test]
+    fn bundled_and_inline_destination_conditions_match_as_a_union() -> Result<()> {
+        let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
+        p.service_groups = None;
+        p.rules = serde_json::from_value(json!([
+            {"ip_cidr":["192.0.2.0/24"],"rule_set":["geoip-builtin-cn"],"outbound":"direct"},
+            {"domain":["local.test"],"rule_set":["geosite-preset-anthropic"],"outbound":"direct"}]))?;
+        for (host, priority) in [
+            ("192.0.2.1", 1),
+            ("223.5.5.5", 1),
+            ("local.test", 2),
+            ("api.anthropic.com", 2),
+        ] {
+            let result = p.lookup(host, "tcp")?;
+            assert_eq!(result["first"], priority, "{host}");
+        }
+        let result = p.lookup("192.0.2.1", "tcp")?;
+        assert_eq!(result["uncertain"], false);
+        assert!(p.lookup("203.0.113.42", "tcp")?["first"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn uncertain_candidate_precedes_definite_rule_and_direct_mode_skips_rules() -> Result<()> {
+        let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
+        p.service_groups = None;
+        p.rules = serde_json::from_value(json!([
+            {"rule_set":["geosite-external"],"outbound":"direct"},
+            {"ip_cidr":["192.0.2.0/24"],"no_resolve":false,"outbound":"direct"},
+            {"network":"tcp","action":"reject"}]))?;
+        let r = p.lookup("host.example", "tcp")?;
+        assert_eq!(
+            (r["first"].as_u64(), r["uncertain"].as_bool()),
+            (Some(3), Some(true))
+        );
+        let ip = p.lookup("192.0.2.10", "udp")?;
+        assert_eq!(ip["first"], 2);
+        p.mode = super::super::RoutingMode::Direct;
+        let r = p.lookup("host.example", "tcp")?;
+        assert!(r["first"].is_null());
+        assert_eq!(r["fallback"], "direct");
+        Ok(())
+    }
+}

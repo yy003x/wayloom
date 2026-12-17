@@ -31,6 +31,7 @@ impl Controller {
         };
         let selections: Vec<_> = active
             .profile
+            .with_services()?
             .exit_ip_targets()
             .into_iter()
             .map(|target| match service::outbound_chain(&state, target) {
@@ -70,7 +71,11 @@ impl Controller {
             .context("请在「设置」更新运行中的 TUN 后台后查询节点出口")?;
         ensure!(
             revision == expected_revision
-                && active.profile.exit_ip_targets().contains(&target)
+                && active
+                    .profile
+                    .with_services()?
+                    .exit_ip_targets()
+                    .contains(&target)
                 && service::outbound_chain(&state, target)?.last() == Some(&node),
             "所选出口已更改，请重新查询"
         );

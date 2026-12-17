@@ -121,14 +121,15 @@ func (s *DesktopService) SetActivity(dirty, busy bool) error {
 }
 
 type ImportRequest struct {
-	Data        string            `json:"data"`
-	Mode        string            `json:"mode,omitempty"`
-	Base        string            `json:"base,omitempty"`
-	URL         string            `json:"url,omitempty"`
-	SourceID    string            `json:"source_id,omitempty"`
-	Refresh     bool              `json:"refresh,omitempty"`
-	Template    string            `json:"template,omitempty"`
-	Credentials map[string]string `json:"credentials,omitempty"`
+	Data         string            `json:"data"`
+	Mode         string            `json:"mode,omitempty"`
+	Base         string            `json:"base,omitempty"`
+	URL          string            `json:"url,omitempty"`
+	SourceID     string            `json:"source_id,omitempty"`
+	Refresh      bool              `json:"refresh,omitempty"`
+	ConfirmEmpty bool              `json:"confirm_empty,omitempty"`
+	Template     string            `json:"template,omitempty"`
+	Credentials  map[string]string `json:"credentials,omitempty"`
 }
 
 func (s *DesktopService) FetchSubscription(ctx context.Context, url, sourceID string) (string, error) {

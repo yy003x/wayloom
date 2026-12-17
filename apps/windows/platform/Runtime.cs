@@ -127,7 +127,7 @@ namespace Wayloom {
         internal string Import(string content,string url,bool refresh,string sourceId=null) {
             var request=new Dictionary<string,object> { {"data",content},{"url",url},{"refresh",refresh} };
             if (refresh) request.Add("source_id",sourceId);
-            return Candidate("import",Json.Serialize(request));
+            return Candidate("import-draft",Json.Serialize(request));
         }
         internal void ApplyEdit(string operation,string request) {
             using(ProfileLock()) {

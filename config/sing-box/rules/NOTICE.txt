@@ -8,4 +8,6 @@ geoip-cn.srs 来自 ipverse 汇总的区域互联网注册机构 CN 分配记录
 来源 https://github.com/ipverse/country-ip-blocks/tree/f226b6e815eed007f7ce1051ad54ebd8593e9c1d
 ipverse 使用 CC0 1.0，全文见 ipverse-LICENSE.txt。地区归属采用地址注册地。
 
-两个文件随应用更新。可通过 scripts/package/update-rules.sh 从固定来源重新生成。
+services/ 中的服务域名规则集与 geosite-cn.srs 使用同一 SagerNet 快照和 V2Fly 域名数据。
+安装包内置这些快照，使用服务分组无需联网下载规则。可通过 scripts/package/update-rules.sh 从固定来源重新生成。
+lookup/ 按 tags.txt 的顺序聚合上述固定快照中的原始二进制匹配规则，用于本地查询。

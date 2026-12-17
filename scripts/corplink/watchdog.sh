@@ -1,5 +1,7 @@
 #!/bin/bash
 set -euo pipefail
+# 旧 LaunchAgent 将当时的默认路径固化到了环境里，重启任务也会再次传入它。
+if [[ ${CORPLINK_DATA_DIR:-} == "$HOME/.config/wayloom/corplink" ]]; then unset CORPLINK_DATA_DIR; fi
 source "$(dirname "$0")/common.sh"
 source "$root/scripts/colima.sh"
 

@@ -1,6 +1,7 @@
 #!/bin/bash
 # 日常飞连只启停 default 实例，构建脚本可按名称查询自己的实例。
 source "$(dirname "${BASH_SOURCE[0]}")/corplink/environment.sh"
+use_colima_environment
 require_tool() {
     command -v "$1" >/dev/null || { echo "缺少 $1，请先运行 make deps。" >&2; return 1; }
 }
@@ -13,7 +14,6 @@ start_colima() {
     local state
     require_tool colima
     require_tool jq
-    /bin/bash "$(dirname "${BASH_SOURCE[0]}")/corplink/import-colima.sh" || return
     state=$(profile_state)
     if [[ $state == Running ]]; then
         echo 'Colima default 已运行。'

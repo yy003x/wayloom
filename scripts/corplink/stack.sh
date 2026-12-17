@@ -3,12 +3,9 @@ set -euo pipefail
 source "$(dirname "$0")/common.sh"
 source "$root/scripts/colima.sh"
 source "$root/scripts/corplink/storage-guard.sh"
-# 从 Finder 启动也能找到随包工具。其他已有 Colima 配置仍可使用本机的可选组件。
-if [[ -d $root/bin ]]; then
-    export PATH="$root/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-/usr/bin}"
-fi
 
 if [[ ${1:-} == status ]]; then
+    check_legacy_proxy
     vm=$(profile_state)
     container=stopped
     auth=

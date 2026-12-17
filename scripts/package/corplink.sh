@@ -1,21 +1,22 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-source "$root/scripts/corplink/environment.sh"
+source "$root/scripts/corplink/build-context.sh"
 dest=$1
-context=$(/bin/bash "$root/scripts/corplink/build-context.sh")
+prepare_build_context
+context=$DOCKER_CONTEXT
 stage=$(mktemp -d "$TMPDIR/lima-runtime.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-client_config=$DOCKER_CONFIG
-if [[ $client_config != /* ]]; then client_config="$PWD/$client_config"; fi
-export BUILDX_CONFIG="${BUILDX_CONFIG:-$client_config/buildx}"
-export DOCKER_CONFIG="$stage/docker"
-mkdir "$DOCKER_CONFIG"
-for dir in contexts cli-plugins; do
-    if [[ -d $client_config/$dir ]]; then ln -s "$client_config/$dir" "$DOCKER_CONFIG/$dir"; fi
-done
-# 保留构建所需的插件、代理及 Docker Hub 文件凭据。空配置会触发 Docker 查找系统凭据助手。
-python3 - "$client_config/config.json" "$DOCKER_CONFIG/config.json" <<'PY'
+if [[ -z ${CORPLINK_BUILD_CONTEXT:-} ]]; then
+    client_config=$DOCKER_CONFIG
+    export BUILDX_CONFIG="${BUILDX_CONFIG:-$client_config/buildx}"
+    export DOCKER_CONFIG="$stage/docker"
+    mkdir "$DOCKER_CONFIG"
+    for dir in contexts cli-plugins; do
+        if [[ -d $client_config/$dir ]]; then ln -s "$client_config/$dir" "$DOCKER_CONFIG/$dir"; fi
+    done
+    # 专用构建使用隔离配置；外部 context 原样使用调用者注册的插件和认证。
+    python3 - "$client_config/config.json" "$DOCKER_CONFIG/config.json" <<'PY'
 import json
 import os
 import sys
@@ -33,6 +34,7 @@ os.umask(0o077)
 with target.open("x") as output:
     json.dump(config, output)
 PY
+fi
 builder=(docker --context "$context" buildx)
 if ! "${builder[@]}" version >/dev/null 2>&1; then
     builder=("$(brew --prefix)/lib/docker/cli-plugins/docker-buildx")
@@ -71,7 +73,7 @@ install -m 644 "$stage/share/doc/lima/LICENSE" "$dest/licenses/lima-LICENSE"
 install -m 644 "$root/compose.yaml" "$dest/"
 install -m 644 "$root/config/corplink.example.json" "$dest/config/"
 install -m 644 "$root/scripts/colima.sh" "$dest/scripts/"
-install -m 644 "$root"/scripts/corplink/{common,environment,image,import-colima,service,stack,storage-guard}.sh "$dest/scripts/corplink/"
+install -m 644 "$root"/scripts/corplink/{common,environment,image,service,stack,storage-guard}.sh "$dest/scripts/corplink/"
 install -m 644 "$root/scripts/corplink/compose.password.yaml" "$dest/scripts/corplink/"
 install -m 644 "$root/providers/corplink/LICENSE" "$dest/licenses/corplink-LICENSE"
 install -m 644 "$root/providers/corplink/NOTICE.md" "$dest/licenses/corplink-NOTICE.md"

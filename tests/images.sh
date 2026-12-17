@@ -3,12 +3,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/dev-env.sh
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export CORPLINK_DATA_DIR="$tmp/data" CORPLINK_STATE_DIR="$tmp"
 source scripts/corplink/common.sh
 source scripts/corplink/image.sh
-docker_context=$(/bin/bash "$root/scripts/corplink/build-context.sh")
-tmp=$(mktemp -d)
-control="$tmp"
-settings="$tmp"
+source "$root/scripts/corplink/build-context.sh"
+prepare_build_context
+docker_context=$DOCKER_CONTEXT
 project="localproxytest$(uuidgen | tr -d - | tr A-Z a-z)"
 repo="local-proxy/test-$project"
 base=local-proxy/corplink:local

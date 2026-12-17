@@ -25,6 +25,7 @@ else
     echo '代理运行意图：尚未启用'
 fi
 
+check_legacy_proxy
 vm=$(profile_state) || fail '无法查询 Colima default 状态。'
 echo "Colima default：$vm"
 if [[ $vm != Running ]]; then

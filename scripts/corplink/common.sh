@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-if [[ ! -f $HOME/.wayloom/.storage-v2 && -d $HOME/.config/wayloom && ! $HOME/.config/wayloom -ef $HOME/.wayloom/config && -z ${CORPLINK_STATE_DIR:-} && -z ${CORPLINK_DATA_DIR:-} ]]; then
+if [[ ! -f $HOME/.wayloom/.storage-v2 && -d $HOME/.config/wayloom && ! $HOME/.config/wayloom -ef $HOME/.wayloom/config &&
+      ( -z ${CORPLINK_STATE_DIR:-} || ${CORPLINK_DATA_DIR:-$HOME/.wayloom/corplink/data} == "$HOME/.wayloom/corplink/data" ) ]]; then
     if [[ -x $root/../../Helpers/wayloom ]]; then
         "$root/../../Helpers/wayloom" init-storage
     else
@@ -9,6 +10,18 @@ if [[ ! -f $HOME/.wayloom/.storage-v2 && -d $HOME/.config/wayloom && ! $HOME/.co
     fi
 fi
 source "$root/scripts/corplink/environment.sh"
+use_colima_environment
+# 源码始终使用本次检出的服务脚本。已安装 App 只提供可复用的工具和镜像。
+runtime_assets="$root"
+if [[ ! -d $root/bin ]]; then
+    for app in /Applications/Wayloom.app "$HOME/Applications/Wayloom.app"; do
+        bundle="$app/Contents/Resources/corplink"
+        if [[ -d $bundle/bin && -f $bundle/image.id ]]; then runtime_assets="$bundle"; break; fi
+    done
+fi
+if [[ -d $runtime_assets/bin && ${PATH%%:*} != "$runtime_assets/bin" ]]; then
+    export PATH="$runtime_assets/bin:${PATH:-/usr/bin:/bin}"
+fi
 export CORPLINK_DATA_DIR="${CORPLINK_DATA_DIR:-$HOME/.wayloom/corplink/data}"
 control="${CORPLINK_STATE_DIR:-$HOME/.wayloom/corplink/cache}"
 settings="${CORPLINK_STATE_DIR:-$HOME/.wayloom/corplink/state}"
@@ -22,8 +35,8 @@ dc() { docker --context "$docker_context" "$@"; }
 compose_file() {
     local file=$1
     shift
-    if [[ -x $root/bin/docker-compose ]]; then
-        DOCKER_CONTEXT="$docker_context" "$root/bin/docker-compose" -f "$file" "$@"
+    if [[ -x $runtime_assets/bin/docker-compose ]]; then
+        DOCKER_CONTEXT="$docker_context" "$runtime_assets/bin/docker-compose" -f "$file" "$@"
     elif dc compose version >/dev/null 2>&1; then
         dc compose -f "$file" "$@"
     else
@@ -89,6 +102,46 @@ password_id() {
         else "" end' "$1"
 }
 
+legacy_colima() {
+    COLIMA_HOME="$HOME/.colima" LIMA_HOME="$HOME/.colima/_lima" COLIMA_CACHE_HOME="$HOME/.cache/colima" \
+        DOCKER_CONFIG="$WAYLOOM_CALLER_DOCKER_CONFIG" colima "$@"
+}
+
+# 升级前仍在旧实例运行的代理占用相同的宿主端口，不能把专用实例的空状态报为已停止。
+check_legacy_proxy() {
+    local socket="$HOME/.colima/default/docker.sock" state id mount
+    local legacy_data="$HOME/.config/wayloom/corplink"
+    local client=(docker --host "unix://$socket")
+    [[ -S $socket && ! $socket -ef $COLIMA_HOME/default/docker.sock ]] || return 0
+    state=$(legacy_colima list --json | jq -rs 'map(select(.name=="default")) | .[0].status // "Absent"') || return 1
+    [[ $state == Running ]] || return 0
+    id=$("${client[@]}" ps -q --filter "name=^/${name}$" \
+        --filter label=com.docker.compose.project=local-proxy --filter label=com.docker.compose.service=corplink) || return 1
+    [[ -n $id ]] || return 0
+    [[ ${1:-} == stop ]] || fail '旧 Colima default 中的飞连仍在运行。请先执行 make corplink stop 或从旧版面板停止飞连。'
+    mount=$("${client[@]}" inspect -f '{{range .Mounts}}{{if and (eq .Type "bind") (eq .Destination "/data")}}{{.Source}}{{end}}{{end}}' "$id") || return 1
+    [[ $mount -ef $legacy_data || $mount -ef $CORPLINK_DATA_DIR ]] || fail '旧飞连容器使用其他数据目录，请从对应的旧版面板停止。'
+    "${client[@]}" stop "$id" >/dev/null
+}
+
+# 旧虚拟机可能运行其他项目。只从已运行的旧来宾传送当前企业引用的一份凭据。
+import_login_password() {
+    local id=$1 company=$2 legacy="$HOME/.config/wayloom/corplink/config.json" state present legacy_id
+    [[ -f $legacy && -d $HOME/.colima/_lima/colima ]] || return 0
+    [[ $CORPLINK_DATA_DIR == "$HOME/.wayloom/corplink/data" ]] || return 0
+    present=$(colima ssh --profile default -- sudo -n sh -ec 'if test -s "$1"; then echo yes; else echo no; fi' \
+        sh "/var/lib/wayloom/corplink-login/$id" </dev/null) || return 1
+    if [[ $present == yes ]]; then return 0; fi
+    [[ $present == no ]] || fail '无法确认专用实例中的飞连凭据。'
+    legacy_id=$(password_id "$legacy") || fail '旧飞连配置无效，无法确认凭据归属。'
+    [[ $legacy_id == "$id" ]] || return 0
+    state=$(legacy_colima list --json | jq -rs 'map(select(.name=="default")) | .[0].status // "Absent"') || return 1
+    [[ $state == Running ]] || fail '旧来宾未运行。可在飞连设置重新填写密码，或自行启动旧实例后重试以沿用已保存的密码。'
+    legacy_colima ssh --profile default -- sudo -n cat "/var/lib/wayloom/corplink-login/$id" </dev/null |
+        jq -ces --arg company "$company" 'select(length==1) | .[0] | select(.company==$company)' |
+        store_password "$company" "$id" || fail '未能导入旧飞连凭据。请在飞连设置重新填写密码。'
+}
+
 # 密码只经管道进入虚拟机。文件独占创建，且在配置原子切换前不会挂载给飞连。
 store_password() {
     jq -ces --arg company "$1" '
@@ -99,9 +152,11 @@ store_password() {
             umask 077
             dir=/var/lib/wayloom/corplink-login
             mkdir -p "$dir"
-            set -C
-            cat > "$dir/$1"
-            test -s "$dir/$1"
+            tmp=$(mktemp "$dir/.login.XXXXXX")
+            trap '\''rm -f "$tmp"'\'' EXIT
+            cat > "$tmp"
+            test -s "$tmp"
+            ln "$tmp" "$dir/$1"
         ' sh "$2"
 }
 

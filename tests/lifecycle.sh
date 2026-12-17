@@ -133,6 +133,14 @@ CHECK_STORAGE
     /bin/bash scripts/corplink/watchdog.sh recover
     test ! -e "$control/enabled"
 CHECK_INTENT
+# 登录守护在独立进程中继承旧 plist。只替换曾自动写入的默认路径。
+for data_dir in "$sandbox/home/.config/wayloom/corplink" "$sandbox/custom-data"; do
+    expected=$data_dir
+    if [[ $data_dir != "$sandbox/custom-data" ]]; then expected="$sandbox/home/.wayloom/corplink/data"; fi
+    HOME="$sandbox/home" CORPLINK_DATA_DIR="$data_dir" CORPLINK_STATE_DIR="$sandbox/idle-state" \
+        /bin/bash -ec 'expected_data=$1; source "$0" recover; test "$CORPLINK_DATA_DIR" = "$expected_data"' \
+        "$root/scripts/corplink/watchdog.sh" "$expected"
+done
 # 解析部署文件，检查端口仅对回环地址开放，容器故障由 Docker 恢复。
 source scripts/corplink/common.sh
 docker_context=default

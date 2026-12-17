@@ -129,7 +129,7 @@ macOS 上的密码保存在本机 Colima 虚拟机内的 root 专用文件中，
 
 - 飞连的本机 SOCKS5 地址是 `127.0.0.1:1080`，授权与状态页位于 `http://127.0.0.1:18080/`。
 - 在个人配置中添加 `{"tag":"corplink","server":"127.0.0.1","port":1080}`，把公司域名或网段的 `outbound` 设为 `corplink`。需要访问的公网域名可以继续使用其他节点。
-- 源码安装可用 `make watchdog enable` 注册登录守护。守护按用户保存的启停意图恢复服务。`make corplink stop` 主动停止容器。`make corplink stop-all` 在没有其他运行容器时一并关闭虚拟机。
+- 源码入口的飞连启停、状态查询和登录守护使用同一套脚本和专用实例，已安装 App 可提供工具和镜像。用 `make watchdog enable` 注册守护后，它按保存的启停意图恢复服务。`make corplink stop` 停止飞连容器；升级时也能识别并停止旧 default 中使用原数据目录的飞连。`make corplink stop-all` 在专用实例没有其他运行容器时一并关闭该实例。
 
 ## 配置、凭据与运行数据
 
@@ -153,7 +153,7 @@ macOS 上的密码保存在本机 Colima 虚拟机内的 root 专用文件中，
 | `build/<checkout>/`、`dist/` | 对应工作区的依赖、缓存和构建物 | 编译中间文件、测试工作区和分发包 |
 | `release/` | 发布工具读取 GitLab 令牌、Sparkle 私钥和显式指定的签名材料 | 由发布者配置 |
 
-升级前先退出旧版并停止其代理和虚拟机。首次启动从旧配置目录导入数据，保留旧文件。同名目标的原有内容存入 `backups/storage/`。macOS 首次迁移飞连虚拟机时，原 Colima default 实例需要处于停止状态，原实例和磁盘保留。飞连密码仍在来宾的 `/var/lib/wayloom/corplink-login` 中，容器只读挂载。Windows 使用当前用户的 DPAPI。
+升级前先停止旧版飞连代理并退出面板。首次启动按条目导入旧配置、企业数据和启停状态；同名目标的原有内容存入 `backups/storage/`，中断后从未完成的条目继续。macOS 在专用 Colima 实例中启动飞连。使用密码登录且新实例缺少凭据时，可从已运行的旧 default 实例导入当前企业的一份凭据；旧实例已停止时，可在飞连设置中重新填写密码。原虚拟机、镜像和其他项目的容器仍保存在旧实例中。Windows 使用当前用户的 DPAPI。
 
 macOS 的 launchd 注册、`/private/var/db/io.localproxy.manager/`、`/private/var/db/io.localproxy.singbox-tun/`、系统代理设置和系统框架的缓存按平台要求保存。家目录超过 Unix 套接字路径长度限制时，测速会在系统临时目录创建短链接，套接字仍在 `tmp/`。Windows 的系统代理注册表和内核设备由平台管理。
 
@@ -204,7 +204,7 @@ make test all
 make build app
 ```
 
-`make build app` 和 `make build local-dmg` 在构建实例中准备飞连镜像，输出本机 ad-hoc 签名产物并打印路径。`make corplink build` 则会把构建好的镜像导入日常实例，供飞连下次启动使用。完成构建后可用 `colima stop wayloom-build` 释放内存，镜像和构建缓存会保留。如果已有其他 Docker 构建环境，可用 `CORPLINK_BUILD_CONTEXT` 指定可连接的 context。
+`make build app` 和 `make build local-dmg` 在构建实例中准备飞连镜像，输出本机 ad-hoc 签名产物并打印路径。`make corplink build` 则会把构建好的镜像导入日常实例，供飞连下次启动使用。默认构建只准备专用的 `wayloom-build`。完成后可在仓库中运行 `(source scripts/corplink/environment.sh && use_colima_environment && colima stop --profile wayloom-build)` 释放内存，镜像和构建缓存会保留。显式设置 `CORPLINK_BUILD_CONTEXT` 时，构建和恢复测试使用调用者的 `DOCKER_CONFIG`（默认 `~/.docker`）中注册的 context。
 
 Rust、Swift、共享桌面和测试的构建缓存位于 `~/.wayloom/build/<checkout>/`。`make test tun` 使用隔离的 launchd 服务。`make test live URL=…` 会短暂停止本机飞连容器，检查真实守护恢复。
 

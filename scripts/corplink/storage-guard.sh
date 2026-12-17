@@ -91,6 +91,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     set -euo pipefail
     umask 077
     source "$(dirname "$0")/environment.sh"
+    use_colima_environment
     migrated_storage || exit 0
     images="$HOME/.wayloom/docker"
     login="$HOME/.wayloom/corplink"

@@ -1,15 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-stack=scripts/corplink/stack.sh
-for app in /Applications/Wayloom.app "$HOME/Applications/Wayloom.app"; do
-    bundled="$app/Contents/Resources/corplink/scripts/corplink/stack.sh"
-    if [[ -f $bundled ]]; then stack=$bundled; break; fi
-done
 case ${1:-} in
     '') exec /bin/bash scripts/help.sh corplink ;;
-    start) exec /bin/bash "$stack" start ;;
-    stop-all) exec /bin/bash "$stack" stop ;;
+    start) exec /bin/bash scripts/corplink/stack.sh start ;;
+    stop-all) exec /bin/bash scripts/corplink/stack.sh stop ;;
     rollback|build)
         if [[ -z ${CORPLINK_STATE_DIR:-} && -z ${CORPLINK_DATA_DIR:-} ]]; then
             source scripts/corplink/common.sh

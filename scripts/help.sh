@@ -48,13 +48,12 @@ EOF
         build) cat <<'EOF'
 app                    构建本机 arm64 App（默认 React，WAYLOOM_SHARED_DESKTOP=0 选择 SwiftUI）
 desktop                构建共享桌面开发版 App
-local-dmg              生成可在本机安装的 arm64 DMG
-dmg                    生成 GitHub Releases 用的 arm64 DMG，附 sing-box 对应源码
+zip                    生成 macOS 内部分发 ZIP 和签名更新清单，附 sing-box 对应源码
 EOF
             ;;
         test) cat <<'EOF'
 all                    运行常规测试和隔离回归
-updates                验证 App 更新版本判断和 DMG 附件选择
+updates                验证 macOS 更新配置和版本判断
 tun                    单独验证 launchd 启停与 TUN 回退
 images                 单独验证镜像升级与回退
 live URL=https://公司地址/   短暂停止本机飞连容器，实测守护恢复

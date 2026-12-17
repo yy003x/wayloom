@@ -1730,7 +1730,7 @@ struct SettingsPage: View {
           KeyValueRow(
             title: "仓库", value: "yangyang/wayloom", icon: "chevron.left.forwardslash.chevron.right",
             tint: .secondary)
-          Text("App、控制程序与 sing-box 内核共同完成本机分流；sing-box 以 GPL-3.0 分发，对应源码随正式 DMG 提供。")
+          Text("App、控制程序与 sing-box 内核共同完成本机分流。sing-box 以 GPL-3.0 分发，对应源码随安装包提供。")
             .font(.caption)
             .foregroundStyle(.secondary)
           Button("退出界面") { NSApp.terminate(nil) }

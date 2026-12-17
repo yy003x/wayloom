@@ -87,5 +87,5 @@ def pack_source(resources):
 
 bundle, mode = Path(sys.argv[1]), sys.argv[2]
 set_minimum(bundle)
-if mode == "dmg":
+if mode == "zip":
     pack_source(bundle / "Resources")

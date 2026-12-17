@@ -58,8 +58,7 @@ def exercise(work):
     info.update(CFBundleShortVersionString=version, CFBundleVersion=build)
     (candidate / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     run("codesign", "--force", "--sign", "-", candidate)
-    (payload / "Applications").symlink_to("/Applications")
-    run("hdiutil", "create", "-quiet", "-format", "UDZO", "-srcfolder", payload, feed / "wayloom-arm64.dmg")
+    run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", "--noqtn", candidate, feed / "wayloom-arm64.zip")
     run(sparkle / "bin/generate_appcast", "--ed-key-file", private, "--maximum-deltas", "0", "--download-url-prefix", url, feed)
     run(sparkle / "bin/sign_update", "--verify", "--ed-key-file", private, feed / "appcast.xml")
     hold = work / "editing"

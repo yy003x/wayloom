@@ -3,9 +3,9 @@
 prepare_signing() {
     signing_mode=$1
     case $signing_mode in
-        app|local-dmg) return ;;
-        dmg) ;;
-        *) echo '用法：macos.sh app|local-dmg|dmg' >&2; return 1 ;;
+        app) return ;;
+        zip) ;;
+        *) echo '用法：macos.sh app|zip' >&2; return 1 ;;
     esac
     if [[ ! -f ${WAYLOOM_SIGNING_P12:-} || ! -r ${WAYLOOM_SIGNING_P12:-} ||
           ! -f ${WAYLOOM_SIGNING_PASSWORD_FILE:-} || ! -r ${WAYLOOM_SIGNING_PASSWORD_FILE:-} ]]; then
@@ -25,7 +25,7 @@ prepare_signing() {
 sign_binary() {
     local path=$1 identifier=$2
     shift 2
-    if [[ $signing_mode == dmg ]]; then
+    if [[ $signing_mode == zip ]]; then
         rcodesign -C /dev/null sign "${release_identity[@]}" --timestamp-url none \
             --binary-identifier "$identifier" "$@" "$path"
     else
@@ -50,7 +50,7 @@ sign_app() {
     plutil -replace WayloomTUNBuild -string "${helper_hash%% *} ${kernel_hash%% *}" "$bundle/Info.plist"
     for bin in "$bundle"/Resources/corplink/bin/{colima,limactl,docker,docker-compose}; do
         id="io.localproxy.${bin##*/}"
-        if [[ $signing_mode != dmg ]]; then
+        if [[ $signing_mode == app ]]; then
             sign_binary "$bin" "$id" --preserve-metadata=entitlements
         else
             # limactl 需要随上游二进制分发的虚拟化授权。显式使用嵌入的 plist。
@@ -63,7 +63,7 @@ sign_app() {
             fi
         fi
     done
-    if [[ $signing_mode == dmg ]]; then
+    if [[ $signing_mode == zip ]]; then
         # Sparkle 内含独立安装器和 XPC 服务，按嵌套顺序用同一发行身份签名。
         rcodesign -C /dev/null sign "${release_identity[@]}" --timestamp-url none "$bundle/Frameworks/Sparkle.framework"
         rcodesign -C /dev/null sign "${release_identity[@]}" --timestamp-url none --shallow \
@@ -73,14 +73,4 @@ sign_app() {
         /usr/bin/codesign --force --sign - --timestamp=none "$app"
         /usr/bin/codesign --verify --strict --deep "$app"
     fi
-}
-
-sign_dmg() {
-    sign_binary "$1" io.localproxy.dmg
-    if [[ $signing_mode == dmg ]]; then
-        /usr/bin/codesign --verify --strict "-R=certificate leaf = H\"$signing_pin\"" "$1"
-    else
-        /usr/bin/codesign --verify --strict "$1"
-    fi
-    hdiutil verify -quiet "$1"
 }

@@ -43,10 +43,10 @@ def sync(key):
     release = json.loads(gitlab(project + "/releases/permalink/latest", "--location"))
     version = release["tag_name"].removeprefix("v")
     base = packages + "/" + quote(version, safe="") + "/"
-    links = {entry["url"]: entry for entry in release["assets"]["links"]}
-    dmg, feed = base + "wayloom-arm64.dmg", base + "appcast.xml"
-    if dmg not in links:
-        raise ValueError("最新 GitLab Release 缺少指向对应版本软件包的 DMG 附件")
+    feed = base + "appcast.xml"
+    installer = base + "wayloom-arm64.zip"
+    if installer not in {entry["url"] for entry in release["assets"]["links"]}:
+        raise ValueError("最新 GitLab Release 缺少对应版本的 macOS ZIP")
 
     scratch = Path.home() / ".wayloom/tmp"
     scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -58,22 +58,16 @@ def sync(key):
                                           cwd=ROOT, text=True).strip()
         signer = [str(Path(sparkle) / "bin/sign_update"), "--ed-key-file", str(key)]
         subprocess.run([*signer, "--verify", path], check=True)
-        tree = ET.parse(path)
-        item = tree.find("./channel/item")
+        item = ET.parse(path).find("./channel/item")
         if item is None or item.findtext(f"{{{SPARKLE}}}shortVersionString") != version:
             raise ValueError("签名清单的版本与最新 GitLab Release 不一致")
         enclosure = item.find("enclosure")
-        if enclosure is None or not enclosure.get("url") or enclosure.get("url") not in (dmg, links[dmg].get("direct_asset_url")):
-            raise ValueError("签名清单与 Release 的 DMG 附件不匹配")
-        with urlopen(Request(dmg, method="HEAD"), timeout=30) as response:
+        archive = enclosure.get("url") if enclosure is not None else None
+        if archive not in (installer, base + "wayloom-arm64.dmg"):
+            raise ValueError("更新包必须使用当前版本软件包库的匿名下载地址")
+        with urlopen(Request(archive, method="HEAD"), timeout=30) as response:
             if int(response.headers["Content-Length"]) != int(enclosure.attrib["length"]):
-                raise ValueError("匿名下载的 DMG 长度与签名清单不一致")
-        if enclosure.get("url") != dmg:
-            # 早期清单使用需要登录的 Release 跳转地址。保留 DMG 签名，只重新签署公开清单。
-            ET.register_namespace("sparkle", SPARKLE)
-            enclosure.set("url", dmg)
-            tree.write(path, encoding="utf-8", xml_declaration=True)
-            subprocess.run([*signer, path], check=True)
+                raise ValueError("匿名下载的 macOS 安装包长度与签名清单不一致")
         try:
             with urlopen(stable, timeout=30) as response:
                 current = response.read()
@@ -87,6 +81,8 @@ def sync(key):
         except HTTPError as error:
             if error.code != 404:
                 raise
+        if archive != installer:
+            raise ValueError("发布新的更新清单时，更新包必须与 Release 的 macOS ZIP 一致")
         gitlab(stable, "--upload-file", str(path), expected=201)
         print(f"已将 {release['tag_name']} 的签名清单发布到 {stable}")
 

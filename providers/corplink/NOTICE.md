@@ -9,4 +9,4 @@
 | [PinkD/corplink-rs](https://github.com/PinkD/corplink-rs) | `ac25703e0c8c937a91b13081b4125dbd7dbc7525`（0.5.6） | GPL-2.0 |
 | [PinkD/wireguard-go](https://github.com/PinkD/wireguard-go)（`libwg` 分支，派生自 WireGuard 的 wireguard-go） | `8936d2de0f2587fabeff9be7053eaef719d506d7` | MIT |
 
-构建镜像时下载的 Rust crate 由 `Cargo.lock` 固定版本，各自适用其许可证。其中 WireGuard 协议实现 [boringtun](https://github.com/cloudflare/boringtun)（版本锁定为 0.7.1）为 BSD-3-Clause，已固定在 `vendor/boringtun`，补丁与来源见 [说明](vendor/boringtun/FEILIAN.md)，许可证见 [LICENSE.md](vendor/boringtun/LICENSE.md)。Wayloom DMG 附带生产镜像及 Colima、Lima、Docker CLI、Compose 和 sing-box。集成测试专用的 iproute2 与 wireguard-tools 位于测试镜像。
+构建镜像时下载的 Rust crate 由 `Cargo.lock` 固定版本，各自适用其许可证。其中 WireGuard 协议实现 [boringtun](https://github.com/cloudflare/boringtun)（版本锁定为 0.7.1）为 BSD-3-Clause，已固定在 `vendor/boringtun`，补丁与来源见 [说明](vendor/boringtun/FEILIAN.md)，许可证见 [LICENSE.md](vendor/boringtun/LICENSE.md)。Wayloom 的 macOS 安装包附带生产镜像及 Colima、Lima、Docker CLI、Compose 和 sing-box。集成测试专用的 iproute2 与 wireguard-tools 位于测试镜像。

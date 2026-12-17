@@ -5,7 +5,7 @@ cd "$root"
 source "$root/scripts/dev-env.sh"
 source "$root/scripts/package/signing.sh"
 fail() { echo "$*" >&2; exit 1; }
-[[ $(uname -sm) == 'Darwin arm64' ]] || fail '首版需要 Apple Silicon Mac。'
+[[ $(uname -sm) == 'Darwin arm64' ]] || fail 'macOS 打包需要 Apple Silicon Mac。'
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 mode=${1:-app}
 case ${WAYLOOM_SHARED_DESKTOP-1} in
@@ -17,7 +17,7 @@ prepare_signing "$mode" "$root/packaging/macos/local-signing.sha1"
 stage=$(mktemp -d "$TMPDIR/package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 prefix=$(/bin/bash scripts/package/bottle.sh sing-box "$stage/bottles")
-if [[ $mode == dmg ]]; then
+if [[ $mode == zip ]]; then
     if [[ -z ${SING_BOX_SOURCE_DIR:-} ]]; then
         SING_BOX_SOURCE_DIR="$stage/kernel-source"
         /bin/bash scripts/package/prepare-source.sh "$prefix/.brew/sing-box.rb" "$SING_BOX_SOURCE_DIR"
@@ -53,6 +53,7 @@ if [[ $shared_desktop == 1 ]]; then
     cp apps/desktop/frontend/packages/{MZ-GUI,Bootstrap-Icons}-LICENSE "$bundle/Resources/"
     xcrun --sdk macosx swiftc -O -target arm64-apple-macos15.0 -emit-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
         -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker '@loader_path' \
+        -Xlinker -install_name -Xlinker '@rpath/libWayloomUpdates.dylib' \
         -file-prefix-map "$root=/src/wayloom" apps/macos/updates/{updatechecker,bridge}.swift \
         -o "$bundle/Frameworks/libWayloomUpdates.dylib"
 else
@@ -74,30 +75,16 @@ if [[ $mode == app ]]; then
     echo "$output"
     exit
 fi
-mkdir "$stage/payload"
-name=wayloom-arm64-local.dmg
-out="$LOCAL_PROXY_WORK_DIR"
-if [[ $mode == dmg ]]; then
-    name=wayloom-arm64.dmg
-    out=${WAYLOOM_DIST_DIR:-"$HOME/.wayloom/dist"}
-fi
-mv "$app" "$stage/payload/"
-ln -s /Applications "$stage/payload/Applications"
-dmg="$stage/$name"
-hdiutil create -quiet -format UDZO -volname Wayloom -srcfolder "$stage/payload" "$dmg"
-sign_dmg "$dmg"
-if [[ $mode == dmg ]]; then
-    # 安装包使用匿名可读的版本地址，发布后的清单再同步到客户端订阅的固定地址。
-    key=${WAYLOOM_UPDATE_KEY_FILE:-"$HOME/.wayloom/release/sparkle/ed25519.key"}
-    feed_url=$(plutil -extract SUFeedURL raw "$stage/payload/Wayloom.app/Contents/Info.plist")
-    mkdir "$stage/feed"
-    ln "$dmg" "$stage/feed/$name"
-    "$sparkle/bin/generate_appcast" --ed-key-file "$key" --maximum-deltas 0 \
-        --download-url-prefix "${feed_url%/stable/appcast.xml}/${version#wayloom }/" "$stage/feed"
-    "$sparkle/bin/sign_update" --verify --ed-key-file "$key" "$stage/feed/appcast.xml"
-    mkdir -p "$out"
-    mv "$stage/feed/appcast.xml" "$out/appcast.xml"
-fi
+out=${WAYLOOM_DIST_DIR:-"$HOME/.wayloom/dist"}
+name=wayloom-arm64.zip
+mkdir "$stage/feed"
+ditto -c -k --sequesterRsrc --keepParent --noqtn "$app" "$stage/feed/$name"
+key=${WAYLOOM_UPDATE_KEY_FILE:-"$HOME/.wayloom/release/sparkle/ed25519.key"}
+feed_url=$(plutil -extract SUFeedURL raw "$app/Contents/Info.plist")
+"$sparkle/bin/generate_appcast" --ed-key-file "$key" --maximum-deltas 0 \
+    --download-url-prefix "${feed_url%/stable/appcast.xml}/${version#wayloom }/" "$stage/feed"
+"$sparkle/bin/sign_update" --verify --ed-key-file "$key" "$stage/feed/appcast.xml"
 mkdir -p "$out"
-mv "$dmg" "$out/$name"
+mv "$stage/feed/$name" "$out/$name"
+mv "$stage/feed/appcast.xml" "$out/appcast.xml"
 echo "$out/$name"

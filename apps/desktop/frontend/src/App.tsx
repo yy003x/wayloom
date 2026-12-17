@@ -1,24 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ThemeProvider } from '@mz-gui/ui-kit'
 import { action, call, describe, type Preferences, type Profile, type Status } from './api'
-import { Context, type ConfigView } from './components/Workspace'
-import { ModePage, CredentialPage, SettingsPage } from './pages/Profile'
+import { Context, type Collection, type ConfigView } from './components/Workspace'
+import { ModePage, SettingsPage } from './pages/Profile'
 import { ProxyPage, ProxyActions } from './pages/Proxy'
 import { pages, Sidebar, type Page } from './components/Navigation'
 import { Icon } from './components/Icon'
 import ConfigPage from './pages/Config'
 import CorpPage from './pages/CorpLink'
-import { SpeedPage, ConnectionsPage, LogsPage } from './pages/Diagnostics'
+import RulesPage from './pages/Rules'
+import { ConnectionsPage, DiagnosticsPage } from './pages/Diagnostics'
 
 const views = {
   proxy: ProxyPage,
   mode: ModePage,
   config: ConfigPage,
-  credentials: CredentialPage,
+  rules: RulesPage,
   corp: CorpPage,
-  speed: SpeedPage,
+  diagnostics: DiagnosticsPage,
   connections: ConnectionsPage,
-  logs: LogsPage,
   settings: SettingsPage
 }
 
@@ -63,6 +63,9 @@ export default function App() {
   const [profile, setProfile] = useState<Profile>(),
     [status, setStatus] = useState<Status>()
   const [configView, setConfigView] = useState<ConfigView>('overview')
+  const [lookupNetwork, setLookupNetwork] = useState('tcp')
+  const [domainQuery, setDomainQuery] = useState('')
+  const [editorCollection, setEditorCollection] = useState<Collection>('nodes')
   const [collapsed, setCollapsed] = useState(false)
   const visible = useWindowVisible()
   const [helper, setHelper] = useState<string>()
@@ -253,7 +256,13 @@ export default function App() {
           helper,
           navigate: select,
           configView,
-          openConfig: (view) => {
+          domainQuery,
+          setDomainQuery,
+          lookupNetwork,
+          setLookupNetwork,
+          editorCollection,
+          openConfig: (view, collection) => {
+            if (collection) setEditorCollection(collection)
             setConfigView(view)
             select('config')
           }

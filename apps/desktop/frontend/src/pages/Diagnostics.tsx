@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { DataTable, Select } from '@mz-gui/ui-kit'
+import { DataTable, Select, Tabs } from '@mz-gui/ui-kit'
 import { action, call, describe, endpoints } from '../api'
 import { Icon } from '../components/Icon'
 import { EmptyState, SectionTitle, useDesk } from '../components/Workspace'
@@ -155,6 +155,8 @@ interface Connection {
     process?: string
     processPath?: string
   }
+  rule?: string
+  rulePayload?: string
   chains?: string[]
   upload?: number
   download?: number
@@ -216,39 +218,44 @@ async function loadConnections() {
 const loadLogs = () => action<string>('logs')
 
 export function ConnectionsPage({ active }: { active: boolean }) {
-  const { status, busy } = useDesk(),
-    [search, setSearch] = useState(''),
-    [auto, setAuto] = useState(true)
+  const {
+    status,
+    busy,
+    domainQuery: search,
+    setDomainQuery: setSearch,
+    navigate,
+    setLookupNetwork
+  } = useDesk()
+  const [auto, setAuto] = useState(true)
   const enabled = active && !busy && !!status?.ready
-  const { snapshot: rows = [], error, refresh } =
-    useDiagnosticSnapshot(loadConnections, enabled, auto, 4000)
-  const query = search.trim().toLocaleLowerCase()
+  const {
+    snapshot: rows = [],
+    error,
+    refresh
+  } = useDiagnosticSnapshot(loadConnections, enabled, auto, 4000)
+  const [detailFilter, setDetailFilter] = useState('')
+  const detail = detailFilter.trim().toLowerCase()
+  const query = search.trim().toLowerCase().replace(/\.$/, '')
   const shown = rows
     .map((r) => ({
-      target:
-        (r.metadata?.host || r.metadata?.destinationIP || '—') +
-        ':' +
-        (r.metadata?.destinationPort || '—'),
+      id: r.id,
+      host: r.metadata?.host || r.metadata?.destinationIP || '',
+      ip: r.metadata?.destinationIP || '',
+      rule: [r.rule, r.rulePayload].filter(Boolean).join(' · ') || '内核未提供',
+      port: r.metadata?.destinationPort || '—',
       process: r.metadata?.process || r.metadata?.processPath?.split(/[\\/]/).pop() || '—',
       net: r.metadata?.network || '—',
-      chain: r.chains?.join(' → ') || '—',
+      chain: r.chains?.slice().reverse().join(' → ') || '内核未提供',
       bytes: (r.upload || 0) + ' / ' + (r.download || 0)
     }))
-    .filter((row) =>
-      [row.target, row.process, row.chain].some((value) =>
-        value.toLocaleLowerCase().includes(query)
-      )
+    .filter(
+      (row) =>
+        [row.host, row.ip].some((value) => value.toLowerCase().includes(query)) &&
+        [row.process, row.chain].some((value) => value.toLowerCase().includes(detail))
     )
   return (
     <section>
-      <SectionTitle title="内核连接" icon="diagram-3" tone="mint">
-        <input
-          type="search"
-          aria-label="搜索目标、进程或出口"
-          placeholder="搜索目标、进程或出口"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
+      <SectionTitle title="实际连接" icon="diagram-3" tone="mint">
         <label>
           <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />{' '}
           自动刷新
@@ -257,6 +264,28 @@ export function ConnectionsPage({ active }: { active: boolean }) {
           刷新
         </button>
       </SectionTitle>
+      <div className="row">
+        <label className="field">
+          域名或 IP 地址
+          <input
+            type="search"
+            placeholder="api.anthropic.com"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </label>
+        <label className="field">
+          进程或出口
+          <input
+            type="search"
+            value={detailFilter}
+            onChange={(e) => setDetailFilter(e.target.value)}
+          />
+        </label>
+        <button disabled={!query} onClick={() => navigate('rules')}>
+          查看该地址的分流规则
+        </button>
+      </div>
       {error && <p role="alert">{error}</p>}
       {!status?.ready ? (
         <EmptyState
@@ -267,21 +296,59 @@ export function ConnectionsPage({ active }: { active: boolean }) {
       ) : !shown.length ? (
         <EmptyState
           icon="diagram-3"
-          title={query ? '没有匹配的连接' : '当前没有活动连接'}
-          detail={query ? '尝试更换搜索关键词。' : '浏览网页或运行网络程序后，连接会显示在这里。'}
+          title={query || detail ? '没有匹配的连接' : '当前没有活动连接'}
+          detail={
+            query || detail
+              ? '只显示仍然活跃的连接。可访问目标后刷新。'
+              : '浏览网页或运行网络程序后，连接会显示在这里。'
+          }
         />
       ) : (
-        <DataTable
-          caption={shown.length + ' 条活动连接'}
-          columns={[
-            { key: 'target', header: '目标' },
-            { key: 'process', header: '进程' },
-            { key: 'net', header: '协议' },
-            { key: 'chain', header: '出口链' },
-            { key: 'bytes', header: '上传 / 下载（字节）' }
-          ]}
-          rows={shown}
-        />
+        <div className="connection-table">
+          <table>
+            <caption>{shown.length} 条活动连接</caption>
+            <thead>
+              <tr>
+                {['目标', '进程 / 协议', '实际命中规则', '实际出口链', '上传 / 下载（字节）'].map(
+                  (h) => (
+                    <th key={h} scope="col">
+                      {h}
+                    </th>
+                  )
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((row) => (
+                <tr key={row.id}>
+                  <td>
+                    <button
+                      className="link"
+                      disabled={!row.host}
+                      title="查询该连接的配置规则"
+                      onClick={() => {
+                        setSearch(row.host)
+                        if (['tcp', 'udp'].includes(row.net.toLowerCase()))
+                          setLookupNetwork(row.net.toLowerCase())
+                        navigate('rules')
+                      }}
+                    >
+                      {(row.host.includes(':') ? '[' + row.host + ']' : row.host || '—') +
+                        ':' +
+                        row.port}
+                    </button>
+                  </td>
+                  <td>
+                    {row.process} · {row.net.toUpperCase()}
+                  </td>
+                  <td>{row.rule}</td>
+                  <td>{row.chain}</td>
+                  <td>{row.bytes}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </section>
   )
@@ -525,5 +592,33 @@ export function NetworkChecks({ active }: { active: boolean }) {
         </p>
       ))}
     </div>
+  )
+}
+
+type DiagnosticTab = 'network' | 'speed' | 'logs'
+export function DiagnosticsPage({ active }: { active: boolean }) {
+  const [tab, setTab] = useState<DiagnosticTab>('network')
+  return (
+    <>
+      <Tabs<DiagnosticTab>
+        ariaLabel="网络诊断"
+        value={tab}
+        onChange={setTab}
+        options={[
+          { value: 'network', label: '网络检查' },
+          { value: 'speed', label: '出口测速' },
+          { value: 'logs', label: '运行日志' }
+        ]}
+      />
+      <section hidden={tab !== 'network'}>
+        <NetworkChecks active={active && tab === 'network'} />
+      </section>
+      <div hidden={tab !== 'speed'}>
+        <SpeedPage />
+      </div>
+      <div hidden={tab !== 'logs'}>
+        <LogsPage active={active && tab === 'logs'} />
+      </div>
+    </>
   )
 }

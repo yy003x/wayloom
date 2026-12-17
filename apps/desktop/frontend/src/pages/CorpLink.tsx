@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Select } from '@mz-gui/ui-kit'
-import { action, describe } from '../api'
+import { action, call, describe } from '../api'
 import { Icon } from '../components/Icon'
 import { SectionTitle, useDesk, useDraft } from '../components/Workspace'
 
@@ -34,6 +34,8 @@ export default function CorpPage({ active }: { active: boolean }) {
     [url, setUrl] = useState('')
   const [domains, setDomains] = useState(''),
     [cidrs, setCidrs] = useState('')
+  const [rulesTag, setRulesTag] = useState('internal-rules-v1.0.1'),
+    [rulesToken, setRulesToken] = useState('')
   useDraft('corp-routes', !!(domains || cidrs))
   const pending = useRef<Promise<Corp> | null>(null)
   const read = useCallback(() => {
@@ -271,6 +273,32 @@ export default function CorpPage({ active }: { active: boolean }) {
       </section>
       <section>
         <SectionTitle title="内网分流规则" icon="signpost-split" tone="violet" />
+        <label className="field">
+          GitLab 规则标签
+          <input value={rulesTag} onChange={(e) => setRulesTag(e.target.value)} />
+        </label>
+        <label className="field">
+          GitLab 仓库读取令牌（仅本次使用）
+          <input
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            value={rulesToken}
+            onChange={(e) => setRulesToken(e.target.value)}
+          />
+        </label>
+        <button
+          disabled={busy || !rulesTag.trim() || !rulesToken.trim()}
+          onClick={() =>
+            perform(async () => {
+              const token = rulesToken
+              setRulesToken('')
+              return call<string>('ImportCorpRules', rulesTag.trim(), token, corp?.state === 'ready')
+            }, true)
+          }
+        >
+          从 GitLab 导入内网规则
+        </button>
         <label className="field">
           公司域名后缀
           <input value={domains} onChange={(e) => setDomains(e.target.value)} />

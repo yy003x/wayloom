@@ -9,30 +9,29 @@ export const pages = {
     subtitle: '连接公司内网，管理飞连授权和本机 SOCKS5 出口'
   },
   mode: {
-    name: '代理模式',
+    name: '代理策略',
     icon: 'signpost-split',
     subtitle: '选择规则分流、全局代理或直连，并设置对应出口'
   },
-  config: { name: '节点规则', icon: 'sliders', subtitle: '查看、导入并编辑代理节点和分流规则' },
-  credentials: {
-    name: '节点密码',
-    icon: 'key-fill',
-    subtitle: '管理个人配置中的节点密码和 VLESS UUID'
-  },
+  config: { name: '节点与订阅', icon: 'sliders', subtitle: '管理节点、个人出口组与订阅来源' },
+  rules: { name: '分流规则', icon: 'card-list', subtitle: '按优先级查看规则，查询域名的配置出口' },
   connections: {
     name: '活动连接',
     icon: 'diagram-3',
     subtitle: '实时查看经过代理的 TCP / UDP 连接'
   },
-  speed: { name: '出口测速', icon: 'speedometer', subtitle: '通过本机直连或指定节点测量网络表现' },
-  logs: { name: '运行日志', icon: 'text-left', subtitle: '查看最近的内核输出' },
+  diagnostics: {
+    name: '网络诊断',
+    icon: 'activity',
+    subtitle: '检查连通性、出口 IP、节点速度和运行日志'
+  },
   settings: { name: '设置', icon: 'gear-fill', subtitle: '桌面外观、后台服务与软件更新' }
 } as const satisfies Record<string, { name: string; icon: IconName; subtitle: string }>
 export type Page = keyof typeof pages
 const groups: { name: string; pages: Page[] }[] = [
   { name: '代理服务', pages: ['proxy', 'corp'] },
-  { name: '代理配置', pages: ['mode', 'config', 'credentials'] },
-  { name: '网络诊断', pages: ['connections', 'speed', 'logs'] }
+  { name: '代理配置', pages: ['mode', 'config', 'rules'] },
+  { name: '网络诊断', pages: ['connections', 'diagnostics'] }
 ]
 const logo = new URL('../../../assets/wayloom.png', import.meta.url).href
 export function StatusDot({ state }: { state?: string }) {

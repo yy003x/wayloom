@@ -771,6 +771,57 @@ h3 {
   padding: 12px;
   overflow-wrap: anywhere;
 }
+.service-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 20px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.selection-type {
+  margin-left: 8px;
+  color: var(--accent);
+  font-size: 12px;
+}
+.live-path {
+  display: block;
+}
+.service-choice p {
+  margin: 4px 0;
+}
+.service-choice small {
+  color: var(--muted);
+}
+.service-choice .mzgui-select {
+  margin: 0;
+}
+.member-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.connection-table {
+  overflow-x: auto;
+}
+.connection-table th,
+.connection-table td {
+  padding: 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+}
+.connection-table td {
+  max-width: 25rem;
+  overflow-wrap: anywhere;
+}
+.item-card:has(details[open]) {
+  grid-column: 1 / -1;
+}
+.item-card summary {
+  cursor: pointer;
+}
 .item-card span,
 .item-card small,
 .empty-state p {

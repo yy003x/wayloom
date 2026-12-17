@@ -1,17 +1,17 @@
-import { useMemo, useState } from 'react'
-import { DataTable, Dialog, Select, Tabs } from '@mz-gui/ui-kit'
-import { action, call } from '../api'
+import { useEffect, useState } from 'react'
+import { Dialog, Select, Tabs } from '@mz-gui/ui-kit'
+import { action, call, describe } from '../api'
 import {
   ConfirmAction,
   EmptyState,
   SectionTitle,
   useDesk,
   useDraft,
+  type Collection,
   type ConfigView
 } from '../components/Workspace'
 import Import from './Import'
-
-type Collection = 'nodes' | 'groups' | 'rules' | 'local_rules'
+import { NodeCredential } from './Profile'
 type Row = Record<string, unknown>
 interface Editable {
   nodes: Row[]
@@ -29,26 +29,48 @@ const blank: Record<Collection, Row> = {
   local_rules: { domain_suffix: [], outbound: 'direct' }
 }
 function Editor({ active }: { active: boolean }) {
-  const { busy, perform } = useDesk()
+  const { busy, perform, openConfig, editorCollection, profile } = useDesk()
   const [base, setBase] = useState<string | null>(null),
     [text, setText] = useState(''),
     [mode, setMode] = useState<'form' | 'json'>('form')
   const [discarding, setDiscarding] = useState(false)
+  const [issue, setIssue] = useState('')
+  const [retry, setRetry] = useState(0)
   function closeEditor() {
+    openConfig('overview')
+    setIssue('')
     setBase(null)
     setText('')
   }
-  const [kind, setKind] = useState<Collection>('nodes'),
+  const [kind, setKind] = useState<Collection>(editorCollection),
     [index, setIndex] = useState(0),
-    [policy, setPolicy] = useState('basic')
+    [policy, setPolicy] = useState('services')
   useDraft('config', base !== null && base !== text)
-  if (!active) return null
-  async function open() {
-    const raw = await action<string>('raw-profile')
-    setBase(raw)
-    setText(raw)
+  useEffect(() => {
+    if (!active || base !== null) return
+    let current = true
+    setIssue('')
+    action<string>('raw-profile')
+      .then((raw) => {
+        if (current) {
+          setBase(raw)
+          setText(raw)
+          setIndex(0)
+          setKind(editorCollection)
+        }
+      })
+      .catch((err) => {
+        if (current) setIssue(describe(err))
+      })
+    return () => {
+      current = false
+    }
+  }, [active, base, editorCollection, retry])
+  useEffect(() => {
+    setKind(editorCollection)
     setIndex(0)
-  }
+  }, [editorCollection])
+  if (!active) return null
   let obj: Editable | undefined
   try {
     const parsed = JSON.parse(text)
@@ -72,10 +94,20 @@ function Editor({ active }: { active: boolean }) {
     item = list[idx]
   function write(value: Editable) {
     if (busy) return
+    setIssue('')
     setText(JSON.stringify(value, null, 2))
   }
   function replace(row: Row) {
     if (obj) write({ ...obj, [kind]: list.map((r, i) => (i === idx ? row : r)) })
+  }
+  function moveRule(offset: number) {
+    if (!obj) return
+    const rows = [...list]
+    const next = idx + offset
+    rows[idx] = rows[next]
+    rows[next] = item
+    write({ ...obj, [kind]: rows })
+    setIndex(next)
   }
   function field(
     name: string,
@@ -84,38 +116,91 @@ function Editor({ active }: { active: boolean }) {
   ) {
     if (!item) return null
     const v = item[name]
+    if (type === 'array') {
+      const values = Array.isArray(v) ? v.map(String) : []
+      return (
+        <label className="field" key={name}>
+          {label}
+          <textarea
+            rows={3}
+            spellCheck={false}
+            value={values.join('\n')}
+            onChange={(e) => setField(name, e.target.value.split(/[\n,，]/))}
+            onBlur={() => {
+              const clean = values.map((s) => s.trim()).filter(Boolean)
+              if (clean.join('\n') !== values.join('\n')) setField(name, clean)
+            }}
+          />
+        </label>
+      )
+    }
     return (
       <label className="field" key={name}>
         {label}
         <input
-          type={type === 'array' ? 'text' : type}
+          type={type}
           value={Array.isArray(v) ? v.join(', ') : String(v ?? '')}
           onChange={(e) => {
             const s = e.target.value
             const row = { ...item }
             if (!s) delete row[name]
-            else
-              row[name] =
-                type === 'number'
-                  ? Number(s)
-                  : type === 'array'
-                    ? s.split(',').map((v) => v.trim())
-                    : s
+            else row[name] = type === 'number' ? Number(s) : s
             replace(row)
           }}
         />
       </label>
     )
   }
+  function setField(name: string, value: unknown) {
+    if (!item) return
+    const next = { ...item, [name]: value }
+    if (value === '') delete next[name]
+    replace(next)
+  }
+  const nodeOptions: Row =
+    item?.options && typeof item.options === 'object' && !Array.isArray(item.options)
+      ? (item.options as Row)
+      : {}
+  const personalTags = [...(obj?.nodes ?? []), ...(obj?.groups ?? [])]
+    .map((r) => String(r.tag || ''))
+    .filter(Boolean)
+  const choices = (values: string[], current: string) =>
+    [...new Set([...values, ...(current ? [current] : [])])].map((value) => ({
+      value,
+      label: value.startsWith('service:') ? '服务组 · ' + value.slice(8) : value || '不限'
+    }))
+  const ruleOutlets = ['direct', 'selected', ...personalTags]
+  if (obj?.service_groups) {
+    const used = new Set(personalTags)
+    const generated = (base: string) => {
+      let name = base
+      for (let i = 1; used.has(name); i++) name = 'wayloom-' + base + '-' + i
+      used.add(name)
+      return name
+    }
+    const corp = obj.nodes?.find(
+      (n) =>
+        (n.tag === 'corplink' || /^wayloom-corplink-\d+$/.test(String(n.tag))) &&
+        (n.protocol ?? 'socks5') === 'socks5' &&
+        n.port === 1080 &&
+        ['localhost', '127.0.0.1', '::1'].includes(String(n.server))
+    )
+    ruleOutlets.push(corp ? String(corp.tag) : generated('corplink'))
+    for (const name of profile?.service_names ?? []) ruleOutlets.push('service:' + name)
+  }
   return (
     <section>
       <SectionTitle title="编辑个人配置" icon="sliders" tone="violet" />
       {base === null ? (
         <>
-          <p className="hint">编辑器会读取完整配置，包含已有的节点凭据和订阅地址。</p>
-          <button disabled={busy} onClick={() => perform(open)}>
-            打开编辑器
-          </button>
+          {issue ? (
+            <>
+              <p role="alert">{issue}</p>
+              <button onClick={() => setRetry((v) => v + 1)}>重新读取</button>
+            </>
+          ) : (
+            <p role="status">正在读取配置…</p>
+          )}
         </>
       ) : (
         <fieldset className="editor-fields" disabled={busy}>
@@ -124,18 +209,27 @@ function Editor({ active }: { active: boolean }) {
             value={mode}
             options={[
               { value: 'form', label: '可视化编辑' },
-              { value: 'json', label: '完整 JSON' }
+              { value: 'json', label: 'JSON 编辑' }
             ]}
-            onChange={setMode}
+            onChange={(next) => {
+              if (next === 'form' && !obj) {
+                setIssue('请先修复 JSON，再切换到可视化编辑。')
+                return
+              }
+              setMode(next)
+            }}
           />
           {mode === 'json' ? (
             <label className="field">
-              配置 JSON
+              配置 JSON（含节点凭据）
               <textarea
                 rows={18}
                 spellCheck={false}
                 value={text}
-                onChange={(e) => setText(e.target.value)}
+                onChange={(e) => {
+                  setText(e.target.value)
+                  setIssue('')
+                }}
               />
             </label>
           ) : !obj ? (
@@ -174,6 +268,16 @@ function Editor({ active }: { active: boolean }) {
                 >
                   添加{names[kind]}
                 </button>
+                {item && (kind === 'rules' || kind === 'local_rules') && (
+                  <>
+                    <button disabled={idx === 0} onClick={() => moveRule(-1)}>
+                      上移规则
+                    </button>
+                    <button disabled={idx === list.length - 1} onClick={() => moveRule(1)}>
+                      下移规则
+                    </button>
+                  </>
+                )}
                 {item && (
                   <button
                     onClick={() => {
@@ -191,13 +295,34 @@ function Editor({ active }: { active: boolean }) {
                     <div className="row">
                       {field('tag', '标识')}
                       {field('label', '显示名称')}
-                      {field('protocol', '协议')}
+                      <Select
+                        label="节点协议"
+                        value={String(item.protocol ?? 'socks5')}
+                        options={choices(
+                          ['socks5', 'http', 'shadowsocks', 'trojan', 'vless'],
+                          String(item.protocol ?? '')
+                        )}
+                        onChange={(v) => setField('protocol', v)}
+                      />
                     </div>
                     <div className="row">
                       {field('server', '服务器')}
                       {field('port', '端口', 'number')}
-                      {field('username', '账号')}
-                      {field('password', '密码或 UUID', 'password')}
+                      {['socks5', 'http'].includes(String(item.protocol ?? 'socks5')) &&
+                        field('username', '账号')}
+                      {field('password', item.protocol === 'vless' ? 'UUID' : '密码', 'password')}
+                      {item.protocol === 'shadowsocks' && (
+                        <label className="field">
+                          加密方式
+                          <input
+                            value={String(nodeOptions.method ?? '')}
+                            placeholder="aes-256-gcm"
+                            onChange={(e) =>
+                              setField('options', { ...nodeOptions, method: e.target.value })
+                            }
+                          />
+                        </label>
+                      )}
                     </div>
                   </>
                 ) : kind === 'groups' ? (
@@ -206,17 +331,92 @@ function Editor({ active }: { active: boolean }) {
                       {field('tag', '标识')}
                       {field('label', '显示名称')}
                     </div>
-                    {field('outbounds', '成员（逗号分隔）', 'array')}
-                    {field('selected', '默认成员')}
+                    <fieldset>
+                      <legend>组内成员</legend>
+                      <div className="member-options">
+                        {choices(
+                          [
+                            'direct',
+                            ...personalTags.filter((t) => t !== item.tag),
+                            ...(Array.isArray(item.outbounds) ? item.outbounds.map(String) : [])
+                          ],
+                          ''
+                        ).map((o) => {
+                          const members = Array.isArray(item.outbounds)
+                            ? item.outbounds.map(String)
+                            : []
+                          return (
+                            <label key={o.value}>
+                              <input
+                                type="checkbox"
+                                checked={members.includes(o.value)}
+                                onChange={(e) => {
+                                  const outbounds = e.target.checked
+                                    ? [...members, o.value]
+                                    : members.filter((v) => v !== o.value)
+                                  replace({
+                                    ...item,
+                                    outbounds,
+                                    selected: outbounds.includes(String(item.selected))
+                                      ? item.selected
+                                      : outbounds[0] || ''
+                                  })
+                                }}
+                              />{' '}
+                              {o.label}
+                            </label>
+                          )
+                        })}
+                      </div>
+                    </fieldset>
+                    <Select
+                      label="默认成员"
+                      value={String(item.selected ?? '')}
+                      options={choices(
+                        Array.isArray(item.outbounds) ? item.outbounds.map(String) : [],
+                        String(item.selected ?? '')
+                      )}
+                      onChange={(v) => setField('selected', v)}
+                    />
                   </>
                 ) : (
                   <>
                     <div className="row">
                       {field('label', '名称')}
-                      {field('outbound', '出口')}
+                      <Select
+                        label="动作"
+                        value={String(item.action || 'route')}
+                        options={[
+                          { value: 'route', label: '转发' },
+                          { value: 'reject', label: '拒绝' }
+                        ]}
+                        onChange={(action) => {
+                          const row: Row = { ...item, action }
+                          if (action === 'reject') delete row.outbound
+                          else row.outbound = item.outbound || 'direct'
+                          replace(row)
+                        }}
+                      />
+                      {item.action !== 'reject' && (
+                        <Select
+                          label="转发出口"
+                          value={String(item.outbound || '')}
+                          options={choices(ruleOutlets, String(item.outbound || ''))}
+                          onChange={(v) => setField('outbound', v)}
+                        />
+                      )}
                     </div>
-                    {field('domain_suffix', '域名后缀（逗号分隔）', 'array')}
-                    {field('ip_cidr', 'IP 网段（逗号分隔）', 'array')}
+                    <Select
+                      label="网络协议"
+                      value={String(item.network || '')}
+                      options={choices(['', 'tcp', 'udp'], String(item.network || ''))}
+                      onChange={(v) => setField('network', v)}
+                    />
+                    {field('domain', '精确域名（每行一项）', 'array')}
+                    {field('domain_suffix', '域名后缀（每行一项）', 'array')}
+                    {field('domain_keyword', '域名关键词（每行一项）', 'array')}
+                    {field('rule_set', '规则集（每行一项）', 'array')}
+                    {field('ip_cidr', 'IP 网段（每行一项）', 'array')}
                   </>
                 ))}
               <h3>DNS 上游</h3>
@@ -252,6 +452,7 @@ function Editor({ active }: { active: boolean }) {
                   label="重设草稿规则"
                   value={policy}
                   options={[
+                    { value: 'services', label: '内置服务分流（使用个人出口）' },
                     { value: 'basic', label: '基础分流' },
                     { value: 'china', label: '国内直连' }
                   ]}
@@ -270,15 +471,23 @@ function Editor({ active }: { active: boolean }) {
               </div>
             </>
           )}
+          {issue && <p role="alert">{issue}</p>}
           <div className="actions">
             <button
               className="primary"
               disabled={busy || text === base}
               onClick={() =>
                 perform(async () => {
-                  const msg = await action<string>('edit', { replace: { base, text } })
-                  closeEditor()
-                  return msg
+                  try {
+                    const msg = await action<string>('edit', { replace: { base, text } })
+                    closeEditor()
+                    return msg
+                  } catch (e) {
+                    setIssue(
+                      describe(e).replace(/at line (\d+) column (\d+)/g, '（第 $1 行，第 $2 列）')
+                    )
+                    throw e
+                  }
                 }, true)
               }
             >
@@ -306,27 +515,6 @@ function Editor({ active }: { active: boolean }) {
     </section>
   )
 }
-const ruleConditions = [
-  ['domain', '精确域名'],
-  ['domain_suffix', '域名后缀'],
-  ['domain_keyword', '域名关键词'],
-  ['ip_cidr', 'IP 网段'],
-  ['rule_set', '规则集'],
-  ['network', '网络协议']
-] as const
-function ruleRow(rule: Row) {
-  const criteria = ruleConditions.flatMap(([key, label]) => {
-    const field = rule[key]
-    const value = Array.isArray(field) ? field.join('、') : field
-    return value ? [label + '：' + value] : []
-  })
-  return {
-    title: String(rule.label || '分流规则'),
-    criteria: criteria.join(' · '),
-    outlet: String(rule.outbound || rule.action || '—')
-  }
-}
-const rulesPerPage = 50
 function matches(query: string, ...terms: string[]) {
   return terms.some((value) => value.toLocaleLowerCase().includes(query))
 }
@@ -334,27 +522,20 @@ function matches(query: string, ...terms: string[]) {
 export default function ConfigPage({ active }: { active: boolean }) {
   const { profile, busy, perform, configView: view, openConfig } = useDesk()
   const overview = active && view === 'overview'
-  const p = overview ? profile : undefined
+  const p = profile
   const [share, setShare] = useState('')
   const [search, setSearch] = useState('')
-  const [rulePage, setRulePage] = useState(0)
+
   const query = search.trim().toLocaleLowerCase()
-  const nodes = p?.nodes.filter((n) => matches(query, n.tag, n.label || '', n.server, n.protocol)) ?? []
-  const groups = p?.group_entries.filter((g) => matches(query, g.tag, g.label || '', ...g.outbounds)) ?? []
-  const rules = useMemo(
-    () => [...(p?.local_rules ?? []), ...(p?.rule_entries ?? [])].map(ruleRow),
-    [p]
-  )
-  const filteredRules = useMemo(
-    () => query ? rules.filter((r) => matches(query, r.title, r.criteria, r.outlet)) : rules,
-    [query, rules]
-  )
-  const pageCount = Math.ceil(filteredRules.length / rulesPerPage)
-  const page = Math.min(rulePage, Math.max(0, pageCount - 1))
+  const nodes =
+    p?.nodes.filter((n) => matches(query, n.tag, n.label || '', n.server, n.protocol)) ?? []
+  const groups = p
+    ? p.group_entries.filter((g) => matches(query, g.tag, g.label || '', ...g.outbounds))
+    : []
   return (
     <>
       <Tabs<ConfigView>
-        ariaLabel="节点规则导航"
+        ariaLabel="节点与订阅"
         value={view}
         options={[
           { value: 'overview', label: '当前配置' },
@@ -384,12 +565,11 @@ export default function ConfigPage({ active }: { active: boolean }) {
           </SectionTitle>
           <input
             type="search"
-            aria-label="搜索节点、域名或出口"
-            placeholder="搜索节点、域名或出口"
+            aria-label="搜索节点或出口组"
+            placeholder="搜索节点、服务器或出口组"
             value={search}
             onChange={(e) => {
               setSearch(e.target.value)
-              setRulePage(0)
             }}
           />
         </section>
@@ -397,24 +577,33 @@ export default function ConfigPage({ active }: { active: boolean }) {
           <>
             <section>
               <SectionTitle title="代理节点" subtitle="上游协议、地址与认证状态" icon="hdd-network">
-                <button className="link" onClick={() => openConfig('editor')}>
+                <button className="link" onClick={() => openConfig('editor', 'nodes')}>
                   添加或编辑
                 </button>
               </SectionTitle>
-              {nodes.length ? (
+              {p.nodes.length > 0 && (
                 <div className="item-grid">
-                  {nodes.map((n) => (
-                    <div className="item-card" key={n.tag}>
+                  {p.nodes.map((n) => (
+                    <div
+                      className="item-card"
+                      key={n.tag}
+                      hidden={!matches(query, n.tag, n.label || '', n.server, n.protocol)}
+                    >
                       <strong>{n.label || n.tag}</strong>
                       <span>
                         {n.protocol.toUpperCase()} ·{' '}
                         {(n.server.includes(':') ? '[' + n.server + ']' : n.server) + ':' + n.port}
                       </span>
                       {n.account && <small>{n.has_password ? '凭据已保存' : '待补录凭据'}</small>}
+                      <details>
+                        <summary>节点详情</summary>
+                        <NodeCredential key={n.account ?? n.tag} node={n} />
+                      </details>
                     </div>
                   ))}
                 </div>
-              ) : (
+              )}
+              {!nodes.length && (
                 <EmptyState
                   icon="hdd-network"
                   title={query ? '没有匹配的节点' : '尚未配置节点'}
@@ -428,8 +617,8 @@ export default function ConfigPage({ active }: { active: boolean }) {
             </section>
             <section>
               <SectionTitle
-                title="出口组"
-                subtitle="在一个组内切换具体节点"
+                title="个人出口组"
+                subtitle="在代理策略页切换组内节点"
                 icon="diagram-3"
                 tone="violet"
               />
@@ -444,40 +633,6 @@ export default function ConfigPage({ active }: { active: boolean }) {
                 </div>
               ) : (
                 <p className="hint">{query ? '没有匹配的出口组' : '当前没有命名出口组。'}</p>
-              )}
-            </section>
-            <section>
-              <SectionTitle
-                title="分流规则"
-                subtitle={'默认出口 ' + p.fallback}
-                icon="signpost-split"
-                tone="mint"
-              />
-              {filteredRules.length ? (
-                <DataTable
-                  caption="分流规则"
-                  columns={[
-                    { key: 'title', header: '规则' },
-                    { key: 'criteria', header: '匹配条件' },
-                    { key: 'outlet', header: '出口 / 动作' }
-                  ]}
-                  rows={filteredRules.slice(page * rulesPerPage, (page + 1) * rulesPerPage)}
-                />
-              ) : (
-                <p className="hint">{query ? '没有匹配的规则' : '当前没有分流规则。'}</p>
-              )}
-              {pageCount > 1 && (
-                <nav className="actions" aria-label="分流规则分页">
-                  <button disabled={page === 0} onClick={() => setRulePage(page - 1)}>
-                    上一页
-                  </button>
-                  <span>
-                    第 {page + 1} / {pageCount} 页 · 共 {filteredRules.length} 条
-                  </span>
-                  <button disabled={page + 1 === pageCount} onClick={() => setRulePage(page + 1)}>
-                    下一页
-                  </button>
-                </nav>
               )}
             </section>
           </>

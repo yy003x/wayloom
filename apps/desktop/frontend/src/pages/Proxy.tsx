@@ -4,7 +4,6 @@ import { action, call, describe, modes, states, type Status } from '../api'
 import { SectionTitle, useDesk } from '../components/Workspace'
 import { Icon, IconTile, type IconName, type Tone } from '../components/Icon'
 import { StatusDot } from '../components/Navigation'
-import { NetworkChecks } from './Diagnostics'
 
 function activeKernel(status?: Status) {
   return status?.state === 'running' || status?.state === 'local_only'
@@ -223,7 +222,7 @@ export function ProxyPage({ active }: { active: boolean }) {
             <button className="primary" onClick={() => openConfig('import')}>
               导入节点或订阅
             </button>
-            <button onClick={() => openConfig('editor')}>手动添加节点</button>
+            <button onClick={() => openConfig('editor', 'nodes')}>手动添加节点</button>
           </div>
         </section>
       )}
@@ -323,7 +322,7 @@ export function ProxyPage({ active }: { active: boolean }) {
                   : '—'}
             </b>
           </div>
-          <NetworkChecks active={active} />
+          <button onClick={() => navigate('diagnostics')}>查看网络诊断</button>
           {[s?.tun_error, s?.system_proxy_error].filter(Boolean).map((msg, i) => (
             <p role="alert" key={i}>
               {msg}

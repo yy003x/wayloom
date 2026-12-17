@@ -1678,13 +1678,13 @@ struct SettingsPage: View {
             title: "当前状态", value: m.helperStatus, icon: "shield.lefthalf.filled",
             tint: m.helperState == .ready ? Brand.mint : .secondary)
           HStack(spacing: 8) {
-            if let action = m.helperState.recoveryAction {
-              Button(action) { Task { await m.repairHelper() } }
+            if m.helperState.recoveryAction != nil {
+              Button("安装") { Task { await m.repairHelper() } }
                 .buttonStyle(QuietActionStyle())
                 .disabled(m.busy)
             }
             if m.helperState.installed {
-              Button("卸载 TUN 服务…") { confirmUninstall = true }
+              Button("卸载") { confirmUninstall = true }
                 .buttonStyle(QuietActionStyle())
                 .disabled(m.busy || m.service.tun == true)
             }
@@ -1741,7 +1741,7 @@ struct SettingsPage: View {
       .padding(24)
     }
     .confirmationDialog("卸载 TUN 服务？", isPresented: $confirmUninstall) {
-      Button("卸载 TUN 服务", role: .destructive) {
+      Button("卸载", role: .destructive) {
         Task { await m.act("uninstall-helper") }
       }
       Button("取消", role: .cancel) {}

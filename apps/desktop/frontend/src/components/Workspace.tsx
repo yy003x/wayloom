@@ -5,9 +5,15 @@ import type { Page } from './Navigation'
 import type { Preferences, Profile, Status } from '../api'
 
 export type ConfigView = 'overview' | 'editor' | 'import'
+export type Collection = 'nodes' | 'groups' | 'rules' | 'local_rules'
 export interface Workspace {
+  domainQuery: string
+  setDomainQuery: (value: string) => void
+  lookupNetwork: string
+  setLookupNetwork: (network: string) => void
+  editorCollection: Collection
   configView: ConfigView
-  openConfig: (view: ConfigView) => void
+  openConfig: (view: ConfigView, collection?: Collection) => void
   profile?: Profile
   status?: Status
   prefs: Preferences

@@ -1,10 +1,146 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Select, Switch, Tabs } from '@mz-gui/ui-kit'
-import { action, call, endpoints, modes, type Mode, type Theme } from '../api'
+import {
+  action,
+  call,
+  configuredPath,
+  endpoints,
+  modes,
+  describe,
+  type Node,
+  type Profile,
+  type Mode,
+  type Theme
+} from '../api'
 import { ConfirmAction, Facts, SectionTitle, useDesk, useDraft } from '../components/Workspace'
 import { Icon, IconTile } from '../components/Icon'
 
-export function ModePage() {
+interface LiveSelection {
+  chain?: string[]
+  error?: string
+}
+
+function Services({ profile: p, ready }: { profile: Profile; ready: boolean }) {
+  const { busy, perform } = useDesk()
+  const [live, setLive] = useState<Record<string, LiveSelection>>()
+  const [error, setError] = useState('')
+  const enabled = p.service_entries.length > 0
+  const groups = enabled
+    ? p.service_entries
+    : p.service_names.map((name) => ({ name, tag: name, node: null }))
+  useEffect(() => {
+    if (!ready || !enabled) return
+    let cancelled = false
+    let timer: number
+    async function read() {
+      try {
+        const next = await action<Record<string, LiveSelection>>('service-chains')
+        if (!cancelled) {
+          setLive(next)
+          setError('')
+        }
+      } catch (e) {
+        if (!cancelled) {
+          setLive(undefined)
+          setError(describe(e))
+        }
+      } finally {
+        if (!cancelled) timer = window.setTimeout(read, 5000)
+      }
+    }
+    void read()
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [ready, enabled, p.revision])
+  const labels = new Map(endpoints(p).map((e) => [e.value, e.label]))
+  const label = (tag: string) => labels.get(tag) || tag
+  return (
+    <section>
+      <SectionTitle title="服务分组" icon="signpost-split" tone="mint">
+        {!enabled && (
+          <button
+            disabled={busy}
+            onClick={() =>
+              void perform(
+                () => action<string>('edit', { changes: { enable_service_groups: true } }),
+                true
+              )
+            }
+          >
+            启用内置服务分流
+          </button>
+        )}
+      </SectionTitle>
+      {!enabled && <p>启用后，五组规则排在现有个人规则和普通规则之后。</p>}
+      {p.mode !== 'rule' && (
+        <p role="status">当前保存的是{modes[p.mode]}模式，以下分组在规则分流模式使用。</p>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {groups.map((service) => {
+        const outlet = service.node ?? p.selected
+        const chain = live?.[service.name]
+        const currentNode = chain?.chain?.at(-1)
+        return (
+          <div className="service-choice" key={service.tag}>
+            <div>
+              <strong>{service.name}</strong>
+              <span className="selection-type">
+                {enabled ? (service.node ? '单独指定' : '跟随默认出口') : '未启用'}
+              </span>
+              <p>
+                默认个人出口 · {label(p.selected)}
+                {service.node ? '（此组已覆盖）' : ''}
+              </p>
+              <p>
+                {service.node ? '指定节点' : '配置路径'} · {configuredPath(p, outlet)}
+              </p>
+              <small>
+                当前节点 ·{' '}
+                {!enabled
+                  ? '未启用'
+                  : ready
+                    ? currentNode
+                      ? label(currentNode)
+                      : chain?.error ||
+                        (error ? '无法读取' : live ? '运行配置未启用此组' : '等待读取')
+                    : '内核未就绪'}
+              </small>
+              {ready && chain?.chain && chain.chain.length > 2 && (
+                <small className="live-path">
+                  实际路径 · {chain.chain.slice(1).map(label).join(' → ')}
+                </small>
+              )}
+            </div>
+            <Select
+              label={service.name + ' 节点选择'}
+              value={service.node ?? 'selected'}
+              options={[
+                { value: 'selected', label: '跟随 · ' + label(p.selected) },
+                ...p.nodes
+                  .filter((n) => !n.corplink)
+                  .map((n) => ({ value: n.tag, label: n.label || n.tag }))
+              ]}
+              disabled={busy || !enabled}
+              onChange={(node) =>
+                void perform(
+                  () =>
+                    action<string>('edit', {
+                      changes: { service_selections: { [service.name]: node } }
+                    }),
+                  true
+                )
+              }
+            />
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+
+export function ModePage({ active }: { active: boolean }) {
   const { profile: p, status, busy, perform } = useDesk()
   if (!p) return null
   const save = (changes: Record<string, unknown>) =>
@@ -14,7 +150,7 @@ export function ModePage() {
       <section>
         <SectionTitle
           title="路由策略"
-          subtitle="规则模式会保留并执行下方分流规则"
+          subtitle="规则分流按优先级选择出口，全局代理使用默认个人出口"
           icon="signpost-split"
           tone="violet"
         />
@@ -60,16 +196,21 @@ export function ModePage() {
           }}
         />
         <Select
-          label="所选出口"
+          label="默认个人出口"
           value={p.selected}
           options={endpoints(p)}
           disabled={busy}
           onChange={(selected) => void save({ selected })}
         />
       </section>
+      <Services
+        key={p.revision + String(active && status?.ready)}
+        profile={p}
+        ready={active && !!status?.ready}
+      />
       {p.group_entries.length > 0 && (
         <section>
-          <SectionTitle title="出口组" icon="diagram-3" tone="mint" />
+          <SectionTitle title="个人出口组" icon="diagram-3" tone="mint" />
           {p.group_entries.map((g) => (
             <div key={g.tag}>
               {g.url_test ? (
@@ -95,15 +236,11 @@ export function ModePage() {
     </>
   )
 }
-export function CredentialPage() {
-  const { profile: p, busy, perform } = useDesk()
-  const [selected, setSelected] = useState(''),
-    [password, setPassword] = useState('')
+export function NodeCredential({ node }: { node: Node }) {
+  const { busy, perform } = useDesk()
+  const [password, setPassword] = useState('')
   const [removing, setRemoving] = useState<string | null>(null)
-  const nodes = p?.nodes.filter((n) => n.account) || []
-  const node = nodes.find((n) => n.account === selected) || nodes[0]
-  useEffect(() => setPassword(''), [node?.account])
-  useDraft('credential', password !== '')
+  useDraft('credential-' + node.tag, password !== '')
   const save = (value: string | null) =>
     perform(async () => {
       const msg = await action<string>('credential', {
@@ -117,18 +254,8 @@ export function CredentialPage() {
   return (
     <section>
       <SectionTitle title="节点凭据" icon="key-fill" tone="amber" />
-      {node ? (
+      {node.account ? (
         <>
-          <Select
-            label="认证端点"
-            value={node.account!}
-            options={nodes.map((n) => ({ value: n.account!, label: n.label || n.tag }))}
-            disabled={busy}
-            onChange={(v) => {
-              setPassword('')
-              setSelected(v)
-            }}
-          />
           <Facts
             items={{
               服务器: node.server,
@@ -171,7 +298,7 @@ export function CredentialPage() {
           />
         </>
       ) : (
-        <p>当前配置没有需要密码的节点。</p>
+        <p>该节点无需认证。</p>
       )}
     </section>
   )
@@ -267,15 +394,15 @@ export function SettingsPage({ active }: { active: boolean }) {
                 })
               }
             >
-              安装或更新后台
+              安装
             </button>
             <button disabled={busy} onClick={() => setUninstalling(true)}>
-              卸载后台
+              卸载
             </button>
           </div>
           <ConfirmAction
             title="卸载系统 TUN 后台服务？"
-            label="卸载后台"
+            label="卸载"
             open={uninstalling}
             dismiss={() => setUninstalling(false)}
             confirm={() =>

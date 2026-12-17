@@ -46,7 +46,7 @@ disable                移除守护和登录项，运行中的代理继续服务
 EOF
             ;;
         build) cat <<'EOF'
-app                    构建本机 arm64 App
+app                    构建本机 arm64 App（默认 React，WAYLOOM_SHARED_DESKTOP=0 选择 SwiftUI）
 desktop                构建共享桌面开发版 App
 local-dmg              生成可在本机安装的 arm64 DMG
 dmg                    生成 GitHub Releases 用的 arm64 DMG，附 sing-box 对应源码

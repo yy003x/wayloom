@@ -1,4 +1,4 @@
-const sprite = new URL('../assets/bootstrap-icons.svg', import.meta.url).href
+const sprite = new URL('../../../assets/bootstrap-icons.svg', import.meta.url).href
 
 export type IconName =
   | 'speedometer2'

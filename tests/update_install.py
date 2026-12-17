@@ -38,7 +38,7 @@ def exercise(work):
     binary = c / "MacOS/UpdateTest"
     run("ditto", sparkle / "Sparkle.framework", c / "Frameworks/Sparkle.framework")
     run("xcrun", "--sdk", "macosx", "swiftc", "-F", sparkle, "-framework", "Sparkle", "-Xlinker", "-rpath",
-        "-Xlinker", "@executable_path/../Frameworks", "apps/macos/app/updatechecker.swift", "apps/macos/updates/bridge.swift", "tests/update_host.swift", "-o", binary)
+        "-Xlinker", "@executable_path/../Frameworks", "apps/macos/updates/updatechecker.swift", "apps/macos/updates/bridge.swift", "tests/update_host.swift", "-o", binary)
     private = work / "test.key"
     public = run(binary, "--generate-test-key", private)
     info = plistlib.loads(Path("packaging/macos/info.plist").read_bytes())

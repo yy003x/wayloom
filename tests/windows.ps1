@@ -1,9 +1,36 @@
-param([Parameter(Mandatory)][string]$Bundle, [switch]$SharedDesktop)
+param([Parameter(Mandatory)][string]$Bundle, [switch]$SharedDesktop = $true)
 $ErrorActionPreference = 'Stop'
 $bundle = (Resolve-Path $Bundle).Path
-$state = Join-Path $env:LOCALAPPDATA 'Wayloom'
-if (Test-Path $state) { throw '此测试需要无 Wayloom 配置的独立 Windows 测试账户。' }
-$profilePath = "$state/profile.json"
+$state = Join-Path $env:USERPROFILE '.wayloom'
+if ((Test-Path "$state/config/profile.json") -or (Test-Path "$env:LOCALAPPDATA/Wayloom/profile.json")) { throw '此测试需要无 Wayloom 配置的独立 Windows 测试账户。' }
+$profilePath = "$state/config/profile.json"
+$fixture = Join-Path $state ("tmp/migration-" + [guid]::NewGuid())
+$realHome = $env:USERPROFILE
+$realLocal = $env:LOCALAPPDATA
+try {
+    $env:USERPROFILE = "$fixture/user"
+    $env:LOCALAPPDATA = "$fixture/local"
+    $old = New-Item -ItemType Directory -Force "$env:LOCALAPPDATA/Wayloom"
+    Copy-Item "$bundle/profile.default.json" "$old/profile.json"
+    $oldState = '{"ProxyEnable":0}'
+    Set-Content -Encoding ascii "$old/system-proxy.json" $oldState
+    & "$bundle/wayloom-cli.exe" init-storage
+    if ($LASTEXITCODE) { throw '旧目录迁移失败' }
+    $dest = "$env:USERPROFILE/.wayloom"
+    $reported = & "$bundle/wayloom-cli.exe" profile-path
+    if ($LASTEXITCODE -or [IO.Path]::GetFullPath($reported) -ne [IO.Path]::GetFullPath("$dest/config/profile.json")) { throw 'Windows CLI 使用了不同的配置位置' }
+    if ((Get-FileHash "$old/profile.json").Hash -ne (Get-FileHash "$dest/config/profile.json").Hash -or
+        (Get-Content "$dest/config/service/system-proxy.json") -ne $oldState) { throw '旧配置或系统代理恢复记录未迁移' }
+    Set-Content -Encoding ascii "$old/profile.json" '{}'
+    & "$bundle/wayloom-cli.exe" init-storage
+    if ($LASTEXITCODE -or (Get-FileHash "$dest/config/profile.json").Hash -ne (Get-FileHash "$bundle/profile.default.json").Hash) {
+        throw '再次启动覆盖了新位置的配置'
+    }
+} finally {
+    $env:USERPROFILE = $realHome
+    $env:LOCALAPPDATA = $realLocal
+    if (Test-Path $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
+}
 $proxyKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
 function Proxy-State {
     $p = Get-ItemProperty $proxyKey
@@ -89,7 +116,7 @@ foreach ($mode in @('mixed','system','tun')) {
     $p = Start-Process "$bundle/Wayloom.exe" -ArgumentList '--check','https://example.com/' -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
     if (!$p.WaitForExit(90000)) { $p.Kill(); throw "$mode 超时" }
     if ($p.ExitCode -ne 0) {
-        if (Test-Path "$state/sing-box.log") { Get-Content "$state/sing-box.log" -Tail 20 }
+        if (Test-Path "$state/cache/sing-box/sing-box.log") { Get-Content "$state/cache/sing-box/sing-box.log" -Tail 20 }
         throw "$mode 失败：$(Get-Content $err -Raw)"
     }
     if ((Get-Content $out -Raw) -notmatch 'HTTP [23][0-9]{2}') { throw "$mode 缺少成功 HTTP 响应" }

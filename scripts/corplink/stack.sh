@@ -41,8 +41,8 @@ fi
 
 case "${1:-}" in
     start|init|reconfigure)
-        if migrated_storage && [[ $settings == "$HOME/.config/wayloom/corplink-state" &&
-            $CORPLINK_DATA_DIR == "$HOME/.config/wayloom/corplink" ]]; then
+        if [[ $settings == "$HOME/.wayloom/corplink/state" &&
+            $CORPLINK_DATA_DIR == "$HOME/.wayloom/corplink/data" ]]; then
             exec /usr/bin/lockf -k "$HOME/.wayloom/docker/service.lock" /bin/bash "$0" --storage-locked "$@"
         fi ;;
 esac

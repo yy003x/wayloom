@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
+source "$root/scripts/corplink/environment.sh"
 stage=${1:-runtime}
 case "$stage" in
     runtime) image=local-proxy/corplink:local ;;

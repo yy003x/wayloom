@@ -15,7 +15,7 @@ select_proxy_cli() {
     done
 
     source "$root/scripts/dev-env.sh" || return 1
-    bin="$HOME/.config/wayloom/bin"
+    bin="$HOME/.wayloom/bin"
     if [[ $purpose == status ]]; then
         if [[ -x "$bin/wayloom" ]]; then cli="$bin/wayloom"
         elif [[ -x "$CARGO_TARGET_DIR/release/wayloom" ]]; then cli="$CARGO_TARGET_DIR/release/wayloom"

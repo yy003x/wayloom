@@ -6,8 +6,9 @@ local_proxy_dev_env() {
     source "$root/.env.example" || return 1
     if [[ -f $root/.env ]]; then source "$root/.env" || return 1; fi
     checkout=$(printf '%s' "$root" | cksum) || return 1
-    export LOCAL_PROXY_WORK_DIR="${LOCAL_PROXY_TMP_PREFIX}-$(id -u)-${checkout%% *}"
-    # /tmp 是共享目录，编译缓存和测试数据只允许当前用户读写。
+    export LOCAL_PROXY_WORK_DIR="$HOME/.wayloom/build/${checkout%% *}"
+    (umask 077 && mkdir -p "$HOME/.wayloom/build") || return 1
+    # 不同源码检出各自保留编译缓存和测试数据。
     mkdir -m 700 "$LOCAL_PROXY_WORK_DIR" 2>/dev/null || {
         [[ -d $LOCAL_PROXY_WORK_DIR && ! -L $LOCAL_PROXY_WORK_DIR && -O $LOCAL_PROXY_WORK_DIR ]] || {
             echo "不可使用临时工作目录：$LOCAL_PROXY_WORK_DIR" >&2
@@ -18,6 +19,10 @@ local_proxy_dev_env() {
     export TMPDIR="$LOCAL_PROXY_WORK_DIR/tmp"
     export CARGO_TARGET_DIR="$LOCAL_PROXY_WORK_DIR/target"
     export CARGO_HOME="$LOCAL_PROXY_WORK_DIR/cargo"
+    export GOPATH="$LOCAL_PROXY_WORK_DIR/go"
+    export GOCACHE="$LOCAL_PROXY_WORK_DIR/go-build"
+    export GOMODCACHE="$LOCAL_PROXY_WORK_DIR/go-mod"
+    export npm_config_cache="$LOCAL_PROXY_WORK_DIR/npm"
     export PYTHONPYCACHEPREFIX="$LOCAL_PROXY_WORK_DIR/python"
     export CLANG_MODULE_CACHE_PATH="$LOCAL_PROXY_WORK_DIR/modules"
     export SWIFT_MODULECACHE_PATH="$CLANG_MODULE_CACHE_PATH"

@@ -1,5 +1,6 @@
 #!/bin/bash
 # 日常飞连只启停 default 实例，构建脚本可按名称查询自己的实例。
+source "$(dirname "${BASH_SOURCE[0]}")/corplink/environment.sh"
 require_tool() {
     command -v "$1" >/dev/null || { echo "缺少 $1，请先运行 make deps。" >&2; return 1; }
 }
@@ -12,6 +13,7 @@ start_colima() {
     local state
     require_tool colima
     require_tool jq
+    /bin/bash "$(dirname "${BASH_SOURCE[0]}")/corplink/import-colima.sh" || return
     state=$(profile_state)
     if [[ $state == Running ]]; then
         echo 'Colima default 已运行。'
@@ -30,15 +32,9 @@ start_colima() {
 }
 
 stop_colima() {
-    local brew loaded state
+    local state
     require_tool colima
     require_tool jq
-    # 已有 Homebrew 登录服务时只停止本次运行，保留用户的登录启动设置。
-    if launchctl print "gui/$(id -u)/homebrew.mxcl.colima" >/dev/null 2>&1; then
-        brew=$(command -v brew || echo /opt/homebrew/bin/brew)
-        loaded=$("$brew" services info colima --json | jq -r '.[0].loaded // false')
-        if [[ $loaded == true ]]; then "$brew" services kill colima; fi
-    fi
     state=$(profile_state)
     case "$state" in
         Absent|Stopped) echo 'Colima default 已停止或尚未创建。' ;;

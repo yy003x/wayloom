@@ -2,7 +2,7 @@
 
 **Wayloom 的业务功能在 Rust 中实现一次，产品页面在 React 中实现一次。** 在已有平台能力范围内，修改导入规则、代理就绪条件或测速结果归属，只改共享业务代码。从同一提交构建 macOS 和 Windows 安装包，两端即获得相同的新行为。新增系统能力时，由相应平台补充适配。
 
-共享桌面已接入 Wayloom 的 Rust 后端，宿主使用 MZ-GUI `v0.0.5` 和 Wails `v3.1.0`。macOS 已可本地构建运行，Windows 已实现共享入口和原生会话控制。阶段 5 的默认入口切换与旧页面移除，等待 Windows 11 真机验收。[桌面依赖](../../apps/desktop/go.mod)
+共享桌面已接入 Wayloom 的 Rust 后端，宿主使用 MZ-GUI `v0.0.5` 和 Wails `v3.1.0`。macOS 已可本地构建运行，Windows 已实现共享入口和原生会话控制。两端已默认构建 React 界面，原生面板可显式选择。Windows 11 真机验收与旧页面退役仍待完成。[桌面依赖](../../apps/desktop/backend/go.mod)
 
 ## 一、目标目录与迁移归属
 
@@ -11,14 +11,9 @@
 ```text
 wayloom/
 ├── apps/
-│   ├── desktop/                     两端共用的 Go/Wails 桌面宿主
-│   │   ├── go.mod
-│   │   ├── main.go                  注册服务、加载页面、装配系统资源
-│   │   ├── desktop_service.go       React 调用的 DesktopService 方法和类型
-│   │   ├── backend_client.go        调用 Rust 后端，传递请求、结果、错误和进度
-│   │   ├── tray.go                  共享托盘状态、菜单动作、窗口唤起
-│   │   ├── tray_darwin.go           macOS 菜单栏事件及资源接入
-│   │   ├── tray_windows.go          Windows 托盘事件及资源接入
+│   ├── desktop/
+│   │   ├── assets/                  页面图片、图标集和 tray/ 托盘图标
+│   │   ├── backend/                 Go/Wails 宿主、DesktopService、托盘和 CLI 调用
 │   │   └── frontend/
 │   │       ├── package.json
 │   │       ├── packages/            固定版本的 UI Kit 分发包及许可
@@ -30,11 +25,14 @@ wayloom/
 │   ├── cli/src/                     桌面、终端和 Make 共用的 Rust 命令入口
 │   ├── macos/
 │   │   ├── health/                  保留的原生探测工具
-│   │   └── app/                     迁移期 SwiftUI 入口，正式切换后移除旧页面
-│   └── windows/                     原生控制进程、系统代理守护、提权及 VM 句柄
-│                                    旧 WinForms 页面保留至正式切换
-├── backend/src/                     两端共用的 Rust 业务核心
-│   ├── entry.rs                     装配共享用例和平台适配
+│   │   ├── ui/                      SwiftUI 原生面板
+│   │   └── updates/                 两种界面共用的更新检查与 Sparkle 桥接
+│   └── windows/
+│       ├── Program.cs               原生进程入口
+│       ├── ui/                      WinForms 面板
+│       └── platform/                会话、系统代理和 VM 控制
+├── core/src/                        Rust 业务核心
+│   ├── lib.rs                       装配共享用例和平台适配
 │   ├── config.rs                    配置模型、路由语义、校验和渲染
 │   ├── imports.rs                   候选配置、版本冲突、预览和提交规则
 │   ├── imports/                     格式解析和订阅下载
@@ -56,9 +54,9 @@ wayloom/
 
 | 现有入口 | 迁移时如何拆分 |
 | --- | --- |
-| `apps/desktop/service.go`、`frontend/src/main.tsx` | 将原型的 Wails 方法移入 `desktop_service.go`，子进程通信移入 `backend_client.go`。React 挂载留在 `main.tsx`，导航迁到 `App.tsx`，具体页面随功能迁入 `pages/`。 |
-| `backend/src/lib.rs`、`windows_backend.rs`、`apps/windows/Runtime.cs` | 在 `proxy.rs` 提取一份代理生命周期。把现有 `platform/macos.rs` 及 macOS 专用的 manager、TUN 等模块归入 `platform/macos/`；将调用 Windows 原生操作的 Rust 代码归入 `platform/windows/`。保持 CLI 的命令和结果兼容。 |
-| `apps/macos/app/`、`apps/windows/Wayloom.cs` | 产品页面、编辑草稿和展示迁到共享 React。订阅刷新、测速排队等业务判断迁到相应用例。原生层保留系统回调与进程句柄，旧页面在阶段 5 退出。 |
+| `apps/desktop/backend/`、`apps/desktop/frontend/` | `desktop_service.go` 提供 Wails 方法，`backend_client.go` 负责子进程通信；React 的 `App.tsx` 装配共享页面。 |
+| `core/src/lib.rs`、`core/src/platform/` | 公共入口装配配置、规则、导入与平台控制器。macOS 控制器在 `platform/macos/controller.rs`，Windows 控制器在 `platform/windows/mod.rs`。 |
+| `apps/macos/ui/`、`apps/windows/ui/Panel.cs` | 产品页面、编辑草稿和展示迁到共享 React。订阅刷新、测速排队等业务判断迁到相应用例。原生层保留系统回调与进程句柄，旧页面在阶段 5 退出。 |
 | `providers/corplink/`、`scripts/corplink/`、Windows VM 代码 | 现有飞连客户端继续处理认证和隧道。Wayloom 的 `corplink.rs` 统一“启动、等待授权、报告就绪、停止”的流程，通过适配分别操作 Colima 和 Windows VM。 |
 
 **调用关系。** 两端页面均经过 Wails 绑定调用同一个 `DesktopService`。普通短操作由 Go 通过标准输入输出调用随包 Rust CLI；已有 CLI、Make 和脚本也进入同一份 Rust 用例。持续持有进程的操作交给阶段 3 的会话后台。Rust 定义请求、结果及错误码，Go 负责传递，React 负责展示。界面根据后端返回的状态和可用操作绘制控件。[CLI 入口](../../apps/cli/src/entry.rs)
@@ -77,14 +75,14 @@ wayloom/
 
 1. 复用现有 Go module 和 npm 锁文件。原型引用的 `vendor/mz-gui-ui-kit-0.0.5.tgz` 被本机 Git 忽略。将按 MZ-GUI 固定版本生成的 npm 包连同许可放入前端可跟踪的 `packages/`，同步更新 `package.json` 和锁文件。独立检出后用 `npm ci` 构建，两端使用同一份组件。
 2. 先做一个真正的“关于 Wayloom”区域。两端嵌入同一份前端构建产物，读取各自随包 Rust CLI 的版本。macOS 解析 App 的 Helpers 目录，Windows 解析 EXE 同目录。版本查询失败时显示真实错误。同步验证 Windows 11 免安装包所需的 WebView2 在目标环境可用，缺失时给出明确的启动提示。
-3. macOS 复用 `make build desktop`，Windows 开发包运行 `./scripts/package/windows.ps1 -SharedDesktop -OutputDirectory <新目录>`。沿用现有 Windows 工作流的构建步骤时须显式传入该开关。保留旧产品入口用于对照，在隔离账户或测试机上验收会写入配置或改变系统网络的操作。[macOS 开发包](../../scripts/package/desktop-macos.sh) · [Windows 打包入口](../../scripts/package/windows.ps1)
+3. macOS 复用 `make build desktop`，Windows 开发包运行 `./scripts/package/windows.ps1 -OutputDirectory <新目录>`。Windows 工作流的分支推送和手动构建均默认使用 React。保留旧产品入口用于对照，在隔离账户或测试机上验收会写入配置或改变系统网络的操作。[macOS 开发包](../../scripts/package/desktop-macos.sh) · [Windows 打包入口](../../scripts/package/windows.ps1)
 4. 由 `tray.go` 统一管理托盘实例，将 Wayloom 提供的正常、异常、可更新状态映射为菜单和图标，接入 MZ-GUI 的窗口隐藏和唤起能力。MZ-GUI v0.0.5 的 `Controller.Bind` 会自行创建托盘，只在绑定时设置图标。实现动态更新时应由同一个托盘实例接收状态变化。两个平台文件分别把 macOS 点击、Windows 双击及右键菜单接到共享动作。
 
 **两端各开一次真实窗口。** 从仓库独立构建的两个桌面程序都能打开同一页面，显示正确的后端版本。关闭窗口后能从菜单栏或托盘重新打开。此时旧包仍可正常构建。
 
 ### 阶段 2　从预览到应用，打通配置导入
 
-共享导入页面将文件或订阅交给 Rust 生成候选配置、校验内核并读取可用的当前出口。macOS 控制器负责运行中应用，Windows 会话控制进程负责协调运行状态与保存。旧原生页面保留作验收对照。[Rust 导入实现](../../backend/src/imports.rs) · [共享导入页](../../apps/desktop/frontend/src/pages/Import.tsx) · [Windows 会话控制](../../apps/windows/DesktopSession.cs)
+共享导入页面将文件或订阅交给 Rust 生成候选配置、校验内核并读取可用的当前出口。macOS 控制器负责运行中应用，Windows 会话控制进程负责协调运行状态与保存。旧原生页面保留作验收对照。[Rust 导入实现](../../core/src/imports.rs) · [共享导入页](../../apps/desktop/frontend/src/pages/Import.tsx) · [Windows 会话控制](../../apps/windows/platform/DesktopSession.cs)
 
 React 和 Go 的 `PreviewImport`、`ApplyImport` 均使用一个 `ImportRequest` 对象。预览时发送文件内容、订阅来源、模板和本次填写的凭据，确认时复用同一份请求并填入预览返回的 `base`。Rust 在写锁内检查版本及端点，冲突由页面显示并允许重新预览。
 
@@ -100,9 +98,9 @@ React 和 Go 的 `PreviewImport`、`ApplyImport` 均使用一个 `ImportRequest`
 
 ### 阶段 3　迁移配置、服务状态和网络接管
 
-1. **配置与路由。** 从 [Swift 模型](../../apps/macos/app/app.swift)、[可视化编辑器](../../apps/macos/app/configeditor.swift) 和 [Windows 面板](../../apps/windows/Wayloom.cs) 迁移节点与组、规则与 DNS、模式、出口选择、节点密码、完整 JSON 和设置页。共用现有 `Profile`、`Snapshot`、渲染器及校验。局部修改保留未编辑字段，完整替换保留并发冲突检查。按日刷新订阅沿用来源检查、重试时间和编辑中推迟刷新的行为。
+1. **配置与路由。** 从 [Swift 模型](../../apps/macos/ui/app.swift)、[可视化编辑器](../../apps/macos/ui/configeditor.swift) 和 [Windows 面板](../../apps/windows/ui/Panel.cs) 迁移节点与组、规则与 DNS、模式、出口选择、节点密码、完整 JSON 和设置页。共用现有 `Profile`、`Snapshot`、渲染器及校验。局部修改保留未编辑字段，完整替换保留并发冲突检查。按日刷新订阅沿用来源检查、重试时间和编辑中推迟刷新的行为。
 2. **配置与运行状态分别返回。** 桌面同时显示已保存设置和实际生效状态。Rust 返回服务是否运行、TUN/系统代理实际状态、权限或恢复动作，以及操作失败的原因。共享页面按返回值绘制控件。macOS 可运行中应用、Windows 当前要求先停代理等差异由平台能力表达。
-3. **共享启停用例。** 把 macOS 控制器和 Windows `Runtime.Start/Stop` 的共同决策迁入 `proxy.rs`，以“读取配置 → 请求平台启动 → 检查就绪 → 返回状态或恢复资源”串起一次操作。桌面和 CLI 调用同一入口。平台适配返回实际进程、网络与权限状态，并按共享流程的决定取得或释放资源。[macOS 控制器](../../backend/src/lib.rs) · [Windows 运行时](../../apps/windows/Runtime.cs)
+3. **共享启停用例。** 把 macOS 控制器和 Windows `Runtime.Start/Stop` 的共同决策迁入 `proxy.rs`，以“读取配置 → 请求平台启动 → 检查就绪 → 返回状态或恢复资源”串起一次操作。桌面和 CLI 调用同一入口。平台适配返回实际进程、网络与权限状态，并按共享流程的决定取得或释放资源。[macOS 控制器](../../core/src/platform/macos/controller.rs) · [Windows 运行时](../../apps/windows/platform/Runtime.cs)
 4. **平台持有进程。** macOS 复用 launchd、现有 manager、操作锁和恢复记录；桌面退出后，已启动的代理可继续运行。Windows 由托盘宿主持有当前用户会话唯一的控制子进程。桌面和独立 CLI 的启停、查询都路由到这个实例，通过当前用户专用的命名管道连接；CLI 请求启动时可以唤起托盘宿主，单纯查询可以直接报告未运行。关闭面板时隐藏窗口，退出宿主时释放资源，宿主崩溃时沿用控制管道关闭触发恢复。现有 `host`、系统代理守护和 Job Object 继续承担各自的系统操作。
 
 **用旧配置走一遍新入口。** 两端在同一套页面完成编辑、启动、停止和状态查询，能直接使用已有配置、凭据及偏好。macOS 检查既有 helper 及 TUN 切换失败后的恢复。Windows 检查收起窗口后代理继续运行、退出后恢复先前系统设置、崩溃后回收资源，并保留用户期间自行改动的设置。
@@ -122,7 +120,7 @@ React 和 Go 的 `PreviewImport`、`ApplyImport` 均使用一个 `ImportRequest`
 
 - **macOS。** 调整 [macOS 打包脚本](../../scripts/package/macos.sh)，把 Wails 主程序放入 `Contents/MacOS/Wayloom`。沿用 `io.localproxy.app`、Helpers 路径、菜单栏打开面板及异常/更新图标、Sparkle 验签、签名顺序和随包内核。用旧配置运行新包，实测草稿保护、helper 兼容和更新重启。
 - **Windows。** 调整 [Windows 打包脚本](../../scripts/package/windows.ps1)，让 `Wayloom.exe` 启动共享桌面。C# 控制程序使用独立的 `Wayloom.Platform.exe`。Rust 适配器、系统代理守护和宿主的诊断命令均调用这个原生程序。保留 `wayloom-cli.exe`、单实例、`--check`、`--check-corplink` 和代理恢复路径。沿用 [Windows 工作流](../../.github/workflows/windows.yml) 中的内核、QEMU、guest、许可和源码归档，验证免安装包。
-- **兼容与回退。** 切换期沿用原配置格式、macOS 用户目录、Windows 的 `%LOCALAPPDATA%\Wayloom` 及企业数据盘。若某阶段出现必须升级数据格式的需求，先单列迁移和恢复方案。切换前在测试账户正常退出新桌面并释放其资源，再用旧入口重新读取同一份配置。切换失败时可以恢复旧打包入口，保留用户切换后保存的编辑。
+- **兼容与回退。** 切换期沿用原配置格式。两端的用户数据目录按 [README 中的目录表](../../README.md#配置凭据与运行数据) 迁移，保留原企业数据盘。若某阶段出现必须升级数据格式的需求，先单列迁移和恢复方案。切换前在测试账户正常退出新桌面并释放其资源，再用旧入口重新读取同一份配置。切换失败时可以恢复旧打包入口，保留用户切换后保存的编辑。
 - **收尾。** 正式入口覆盖全部功能后移除旧 SwiftUI、WinForms 页面和重复业务分支。更新仓库里的构建说明与测试调用，让日常开发、CI、打包都走同一套入口。
 
 ## 三、如何判定两端已统一
@@ -135,10 +133,10 @@ React 和 Go 的 `PreviewImport`、`ApplyImport` 均使用一个 `ImportRequest`
 ## 四、本地构建与验收入口
 
 - `make build desktop` 生成 macOS 共享桌面开发包，包含 Rust CLI、sing-box、网站健康工具和随包飞连资源。
-- `WAYLOOM_SHARED_DESKTOP=1 make build app` 生成沿用原标识和目录的候选 App，使用共享桌面并加载 Sparkle 桥接库。`make build app` 仍可构建原生入口。
-- Windows 使用 `./scripts/package/windows.ps1 -SharedDesktop -OutputDirectory <新目录>` 生成共享 `Wayloom.exe` 和原生控制程序 `Wayloom.Platform.exe`。完整便携包通过 Windows 工作流组装内核、QEMU 与 guest。
+- `make build app` 生成沿用原标识和目录的候选 App，使用共享桌面并加载 Sparkle 桥接库。`WAYLOOM_SHARED_DESKTOP=0 make build app` 构建 SwiftUI 原生面板。
+- Windows 使用 `./scripts/package/windows.ps1 -OutputDirectory <新目录>` 生成共享 `Wayloom.exe` 和原生控制程序 `Wayloom.Platform.exe`。加 `-SharedDesktop:$false` 构建 WinForms 面板。完整便携包通过 Windows 工作流组装内核、QEMU 与 guest。
 - 本地回归入口为 `cargo test --workspace --locked`、`make test tun`、`make test updates`。运行 `bash scripts/dev-env.sh python3 tests/update_install.py` 在独立测试 App 内通过同一 Sparkle 桥接入口验证草稿阻止重启、解除保护后安装签名更新。
-- 核心实现见 [桌面命令](../../backend/src/desktop.rs)、[代理生命周期](../../backend/src/proxy.rs)、[Windows 会话控制](../../apps/windows/DesktopSession.cs) 和 [共享页面](../../apps/desktop/frontend/src/App.tsx)。
+- 核心实现见 [桌面命令](../../core/src/desktop.rs)、[代理生命周期](../../core/src/proxy.rs)、[Windows 会话控制](../../apps/windows/platform/DesktopSession.cs) 和 [共享页面](../../apps/desktop/frontend/src/App.tsx)。
 
 本地实测已覆盖 macOS 窗口读取随包 Rust 版本、菜单栏重新打开窗口、Clash 预览与取消，以及另一 CLI 写入后拒绝旧预览。配置落盘在临时目录中通过真实内核校验。隔离的 launchd 任务验证了启动、失败恢复和清缓存后重启。嵌套组测速返回了回环 HTTP 服务的实际延迟，HTTPS 订阅刷新验证了来源、配置版本和重试间隔。独立 Sparkle 测试 App 完成了带草稿保护的签名更新和重启。
 
@@ -156,4 +154,4 @@ Windows x64 的 Go 宿主、Rust CLI 和 C# 控制程序已在 macOS 编译。ma
 | 诊断和飞连 | 验证嵌套出口组的延迟与带宽、指定网卡和节点的出口 IP、日志与活动连接，核对两次 HEAD 的连接复用及首次样本标注。TUN 开启时核对公网直连探测的物理网卡，切换节点后核对出口 IP 失效，并在整组测速期间操作代理面板。用测试企业完成本人授权，验证运行中切换登录方式、DPAPI 凭据复用、内网探测和退出清理。 |
 | 完整 ZIP 与回退 | 在完整 ZIP 上运行 `tests/windows.ps1 -SharedDesktop -Bundle <目录>` 和 `tests/windows-corplink.ps1 -Bundle <目录>`。退出共享桌面后用原入口打开同一份配置。 |
 
-正式发布切换和旧页面移除以双端实机验收为准。
+正式发布及旧页面退役以双端实机验收为准。

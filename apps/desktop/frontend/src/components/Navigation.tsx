@@ -34,7 +34,7 @@ const groups: { name: string; pages: Page[] }[] = [
   { name: '代理配置', pages: ['mode', 'config', 'credentials'] },
   { name: '网络诊断', pages: ['connections', 'speed', 'logs'] }
 ]
-const logo = new URL('../assets/wayloom.png', import.meta.url).href
+const logo = new URL('../../../assets/wayloom.png', import.meta.url).href
 export function StatusDot({ state }: { state?: string }) {
   return <i className="status-dot" data-state={state} aria-hidden="true" />
 }

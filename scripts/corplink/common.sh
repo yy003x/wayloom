@@ -1,9 +1,17 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-export CORPLINK_DATA_DIR="${CORPLINK_DATA_DIR:-$HOME/.config/wayloom/corplink}"
-control="${CORPLINK_STATE_DIR:-$HOME/.cache/wayloom/corplink}"
-settings="${CORPLINK_STATE_DIR:-$HOME/.config/wayloom/corplink-state}"
+if [[ ! -f $HOME/.wayloom/.storage-v2 && -d $HOME/.config/wayloom && ! $HOME/.config/wayloom -ef $HOME/.wayloom/config && -z ${CORPLINK_STATE_DIR:-} && -z ${CORPLINK_DATA_DIR:-} ]]; then
+    if [[ -x $root/../../Helpers/wayloom ]]; then
+        "$root/../../Helpers/wayloom" init-storage
+    else
+        (cd "$root" && /bin/bash scripts/dev-env.sh cargo run --quiet --locked -p wayloom -- init-storage)
+    fi
+fi
+source "$root/scripts/corplink/environment.sh"
+export CORPLINK_DATA_DIR="${CORPLINK_DATA_DIR:-$HOME/.wayloom/corplink/data}"
+control="${CORPLINK_STATE_DIR:-$HOME/.wayloom/corplink/cache}"
+settings="${CORPLINK_STATE_DIR:-$HOME/.wayloom/corplink/state}"
 name=local-proxy-corplink
 auth_url=http://127.0.0.1:18080
 umask 077
@@ -35,7 +43,9 @@ compose() (
 )
 locked() {
     mkdir -p "$control" "$settings"
-    /usr/bin/lockf -k "$settings/service.lock" /bin/bash "$@"
+    local lock="$settings/service.lock"
+    if [[ $settings == "$HOME/.wayloom/corplink/state" ]]; then lock="$docker_root/service.lock"; fi
+    /usr/bin/lockf -k "$lock" /bin/bash "$@"
 }
 auth_state() { curl --disable --noproxy '*' -fsS --connect-timeout 1 --max-time 2 "$auth_url/auth-status" 2>/dev/null; }
 desired() { [[ -f $settings/enabled && ! -f $settings/colima-paused ]]; }

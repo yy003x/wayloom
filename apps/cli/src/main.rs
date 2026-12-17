@@ -68,6 +68,7 @@ fn run() -> Result<()> {
     }
     let c = Controller::open()?;
     match cmd.as_slice() {
+        ["init-storage"] => (),
         ["service-change"] => println!(
             "{}",
             c.run_change(serde_json::from_reader(stdin().lock())?)?

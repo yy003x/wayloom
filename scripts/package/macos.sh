@@ -8,6 +8,11 @@ fail() { echo "$*" >&2; exit 1; }
 [[ $(uname -sm) == 'Darwin arm64' ]] || fail '首版需要 Apple Silicon Mac。'
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 mode=${1:-app}
+case ${WAYLOOM_SHARED_DESKTOP-1} in
+    1) shared_desktop=1; echo '桌面界面：React' ;;
+    0) shared_desktop=0; echo '桌面界面：SwiftUI' ;;
+    *) fail 'WAYLOOM_SHARED_DESKTOP 只接受 1（React）或 0（SwiftUI）。' ;;
+esac
 prepare_signing "$mode" "$root/packaging/macos/local-signing.sha1"
 stage=$(mktemp -d "$TMPDIR/package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
@@ -28,10 +33,10 @@ mkdir -p "$bundle"/{MacOS,Resources,Helpers}
 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$root=/src/wayloom --remap-path-prefix=$CARGO_HOME=/cargo --remap-path-prefix=$HOME=/build" \
     cargo build --locked --release --target aarch64-apple-darwin -p wayloom
 cp packaging/macos/info.plist "$bundle/Info.plist"
-mkdir "$stage/Wayloom.iconset" "$stage/menubar"
-xcrun swift -module-cache-path "$CLANG_MODULE_CACHE_PATH" scripts/package/icon.swift "$stage/Wayloom.iconset" "$stage/menubar"
+mkdir "$stage/Wayloom.iconset"
+xcrun swift -module-cache-path "$CLANG_MODULE_CACHE_PATH" scripts/package/icon.swift "$stage/Wayloom.iconset"
 iconutil -c icns "$stage/Wayloom.iconset" -o "$bundle/Resources/Wayloom.icns"
-cp "$stage/menubar/"*.png "$bundle/Resources/"
+cp apps/desktop/assets/tray/*.png "$bundle/Resources/"
 cp "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/wayloom" "$bundle/Helpers/wayloom"
 version=$("$bundle/Helpers/wayloom" --version)
 plutil -replace CFBundleShortVersionString -string "${version#wayloom }" "$bundle/Info.plist"
@@ -43,17 +48,17 @@ cp packaging/macos/GPL-3.0.txt "$prefix/.brew/sing-box.rb" "$prefix/sbom.spdx.js
 /bin/bash "$root/scripts/package/corplink.sh" "$bundle/Resources/corplink"
 sparkle=$(/bin/bash "$root/scripts/package/sparkle.sh")
 mkdir "$bundle/Frameworks"
-if [[ ${WAYLOOM_SHARED_DESKTOP:-0} == 1 ]]; then
+if [[ $shared_desktop == 1 ]]; then
     /bin/bash scripts/package/shared-host.sh "$bundle/MacOS/Wayloom"
     cp apps/desktop/frontend/packages/{MZ-GUI,Bootstrap-Icons}-LICENSE "$bundle/Resources/"
     xcrun --sdk macosx swiftc -O -target arm64-apple-macos15.0 -emit-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
         -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker '@loader_path' \
-        -file-prefix-map "$root=/src/wayloom" apps/macos/app/updatechecker.swift apps/macos/updates/bridge.swift \
+        -file-prefix-map "$root=/src/wayloom" apps/macos/updates/{updatechecker,bridge}.swift \
         -o "$bundle/Frameworks/libWayloomUpdates.dylib"
 else
     xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
         -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' \
-        -file-prefix-map "$root=/src/wayloom" apps/macos/app/*.swift apps/macos/health/{types,tool,ipcheck}.swift -o "$bundle/MacOS/Wayloom"
+        -file-prefix-map "$root=/src/wayloom" apps/macos/ui/*.swift apps/macos/updates/updatechecker.swift apps/macos/health/{types,tool,ipcheck}.swift -o "$bundle/MacOS/Wayloom"
 fi
 xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
     -file-prefix-map "$root=/src/wayloom" apps/macos/health/{types,tool,probe}.swift \
@@ -74,7 +79,7 @@ name=wayloom-arm64-local.dmg
 out="$LOCAL_PROXY_WORK_DIR"
 if [[ $mode == dmg ]]; then
     name=wayloom-arm64.dmg
-    out=${WAYLOOM_DIST_DIR:-"$root/dist"}
+    out=${WAYLOOM_DIST_DIR:-"$HOME/.wayloom/dist"}
 fi
 mv "$app" "$stage/payload/"
 ln -s /Applications "$stage/payload/Applications"
@@ -83,7 +88,7 @@ hdiutil create -quiet -format UDZO -volname Wayloom -srcfolder "$stage/payload" 
 sign_dmg "$dmg"
 if [[ $mode == dmg ]]; then
     # 安装包使用匿名可读的版本地址，发布后的清单再同步到客户端订阅的固定地址。
-    key=${WAYLOOM_UPDATE_KEY_FILE:-"$HOME/.local/share/wayloom-release/sparkle/ed25519.key"}
+    key=${WAYLOOM_UPDATE_KEY_FILE:-"$HOME/.wayloom/release/sparkle/ed25519.key"}
     feed_url=$(plutil -extract SUFeedURL raw "$stage/payload/Wayloom.app/Contents/Info.plist")
     mkdir "$stage/feed"
     ln "$dmg" "$stage/feed/$name"

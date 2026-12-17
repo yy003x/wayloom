@@ -23,7 +23,7 @@ def sync(key):
     if packages == stable or origin.netloc != "gitlab.xiaoluxue.cn" or origin.scheme != "https":
         raise ValueError("更新源必须使用项目 GitLab 的 HTTPS 软件包地址")
     project = packages.split("/packages/generic/")[0]
-    token_file = Path(os.environ.get("WAYLOOM_GITLAB_TOKEN_FILE", "~/.config/wayloom/gitlab-token")).expanduser()
+    token_file = Path(os.environ.get("WAYLOOM_GITLAB_TOKEN_FILE", "~/.wayloom/release/gitlab-token")).expanduser()
     token = token_file.read_text().strip()
     if not token or len(token.splitlines()) != 1:
         raise ValueError("GitLab 发布令牌文件无效")
@@ -48,7 +48,9 @@ def sync(key):
     if dmg not in links or feed not in links:
         raise ValueError("最新 GitLab Release 缺少指向对应版本软件包的 DMG 或 appcast.xml 附件")
 
-    with tempfile.TemporaryDirectory() as directory:
+    scratch = Path.home() / ".wayloom/tmp"
+    scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=scratch) as directory:
         path = Path(directory) / "appcast.xml"
         with urlopen(feed, timeout=30) as response:
             path.write_bytes(response.read())
@@ -89,7 +91,7 @@ def sync(key):
 
 
 if __name__ == "__main__":
-    key = Path(os.environ.get("WAYLOOM_UPDATE_KEY_FILE", "~/.local/share/wayloom-release/sparkle/ed25519.key")).expanduser()
+    key = Path(os.environ.get("WAYLOOM_UPDATE_KEY_FILE", "~/.wayloom/release/sparkle/ed25519.key")).expanduser()
     # 同一签名机同时处理两个发布时，按顺序读取最新 Release 并更新固定清单。
     with key.open("rb") as signing_key:
         fcntl.flock(signing_key, fcntl.LOCK_EX)

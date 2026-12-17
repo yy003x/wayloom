@@ -59,12 +59,12 @@ finish_directory_recovery() {
 }
 
 migrated_storage() {
-    [[ -d $HOME/.wayloom/docker && -L $HOME/.config/wayloom && -L $HOME/.wayloom/config/corplink ]]
+    [[ -d $HOME/.wayloom/docker ]]
 }
 
 prepare_storage_links() {
     local login=$1 images=$2 selection
-    mkdir -p "$login/data" "$login/state" "$login/passwords" "$login/cache"
+    mkdir -p "$login/data" "$login/state" "$login/cache"
     restore_service_lock "$images/service.lock" "$login/state"
     # 旧版本通过原子替换更新镜像选择，可能把兼容链接替换成普通文件。
     selection="$login/state/image-selection"
@@ -90,6 +90,7 @@ recover_storage_directory() {
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     set -euo pipefail
     umask 077
+    source "$(dirname "$0")/environment.sh"
     migrated_storage || exit 0
     images="$HOME/.wayloom/docker"
     login="$HOME/.wayloom/corplink"

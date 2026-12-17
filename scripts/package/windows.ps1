@@ -1,11 +1,17 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$OutputDirectory, [switch]$SharedDesktop)
+param([string]$OutputDirectory = "$env:USERPROFILE/.wayloom/dist/windows-x64", [switch]$SharedDesktop = $true)
 $ErrorActionPreference = 'Stop'
+if ($SharedDesktop) { Write-Host '桌面界面：React' } else { Write-Host '桌面界面：WinForms' }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $out = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path $out) { throw "请选择新的打包目录：$out" }
 $null = New-Item -ItemType Directory -Path $out
-$scratch = Join-Path ([IO.Path]::GetTempPath()) ("wayloom-build-" + [guid]::NewGuid())
+$hash = [Security.Cryptography.SHA256]::Create()
+try { $checkout = [BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($root))).Replace('-','').Substring(0,12) } finally { $hash.Dispose() }
+$work = "$env:USERPROFILE/.wayloom/build/$checkout"
+$scratch = Join-Path $work ([guid]::NewGuid().ToString())
+$cacheEnv = @{ CARGO_HOME="$work/cargo"; GOPATH="$work/go"; GOCACHE="$work/go-build"; GOMODCACHE="$work/go-mod"; npm_config_cache="$work/npm"; TEMP=$scratch; TMP=$scratch }
+$previousEnv = @{}
 $null = New-Item -ItemType Directory -Path $scratch
 function Fetch-Checked($url, $path, $expected) {
     curl.exe -q -fLsS --retry 3 --proto '=https' --proto-redir '=https' --output $path $url
@@ -15,12 +21,16 @@ function Fetch-Checked($url, $path, $expected) {
 }
 Push-Location $root
 try {
-    $target = Join-Path $scratch 'target'
+    foreach ($name in $cacheEnv.Keys) {
+        $previousEnv[$name] = [Environment]::GetEnvironmentVariable($name)
+        [Environment]::SetEnvironmentVariable($name,$cacheEnv[$name])
+    }
+    $target = Join-Path $work 'target'
     cargo build --locked --release --target x86_64-pc-windows-msvc --target-dir $target -p wayloom
     if ($LASTEXITCODE) { throw 'Windows CLI 构建失败' }
     Copy-Item "$target/x86_64-pc-windows-msvc/release/wayloom.exe" "$out/wayloom-cli.exe"
     $compiler = "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    $sources = @(Get-ChildItem apps/windows/*.cs | ForEach-Object FullName)
+    $sources = @(Get-ChildItem -Path apps/windows -Recurse -File -Filter *.cs | ForEach-Object FullName)
     $cliVersion = & "$out/wayloom-cli.exe" --version
     if ($LASTEXITCODE -or $cliVersion -notmatch '^wayloom (\d+\.\d+\.\d+)$') { throw '无法获取客户端版本' }
     $versionSource = Join-Path $scratch 'AssemblyVersion.cs'
@@ -29,11 +39,14 @@ try {
     & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$out/Wayloom.Platform.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $sources
     if ($LASTEXITCODE) { throw 'Windows 托盘程序构建失败' }
     if ($SharedDesktop) {
-        npm.cmd --prefix apps/desktop/frontend ci --no-audit --no-fund
+        $desktop = Join-Path $scratch 'desktop'
+        node scripts/package/stage-desktop.mjs $desktop
+        if ($LASTEXITCODE) { throw '共享桌面源码准备失败' }
+        npm.cmd --prefix "$desktop/frontend" ci --no-audit --no-fund
         if ($LASTEXITCODE) { throw '共享桌面依赖安装失败' }
-        npm.cmd --prefix apps/desktop/frontend run build
+        npm.cmd --prefix "$desktop/frontend" run build
         if ($LASTEXITCODE) { throw '共享页面构建失败' }
-        go -C apps/desktop build -tags production -mod=readonly -trimpath -ldflags '-H windowsgui' -o "$out/Wayloom.exe" .
+        go -C $desktop build -tags production -mod=readonly -trimpath -ldflags '-H windowsgui' -o "$out/Wayloom.exe" .
         if ($LASTEXITCODE) { throw '共享桌面构建失败' }
     } else {
         Copy-Item "$out/Wayloom.Platform.exe" "$out/Wayloom.exe"
@@ -59,6 +72,7 @@ try {
     if ($LASTEXITCODE) { throw '源码归档失败' }
     git rev-parse HEAD | Set-Content -Encoding ascii "$source/revision.txt"
 } finally {
+    foreach ($name in $previousEnv.Keys) { [Environment]::SetEnvironmentVariable($name,$previousEnv[$name]) }
     Pop-Location
     Remove-Item -LiteralPath $scratch -Recurse -Force
 }

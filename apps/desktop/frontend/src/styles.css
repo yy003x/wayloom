@@ -406,7 +406,7 @@ h3 {
 .status-hero {
   border: 0;
   border-radius: 22px;
-  background: #123c57 url('./assets/proxy-backdrop.webp') center/cover no-repeat;
+  background: #123c57 url('../../assets/proxy-backdrop.webp') center/cover no-repeat;
   color: white;
   padding: 24px;
   box-shadow: var(--shadow);

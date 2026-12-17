@@ -21,7 +21,7 @@ fn host(runtime: &Path) -> Result<()> {
         .parent()
         .context("缺少程序目录")?
         .to_path_buf();
-    let work = runtime.parent().context("缺少运行目录")?;
+    let work = wayloom_backend::layout::open(&wayloom_backend::layout::home()?)?.join("cache/sing-box");
     let log = OpenOptions::new()
         .create(true)
         .append(true)
@@ -72,6 +72,10 @@ fn run() -> Result<()> {
     if let ["desktop", action] = args.as_slice() {
         return desktop::run(action);
     }
+    if args == ["init-storage"] {
+        Controller::open()?;
+        return Ok(());
+    }
     if args == ["proxy-sequence"] {
         use std::io::{BufRead, Write};
         let mut input = io::stdin().lock();
@@ -102,6 +106,10 @@ fn run() -> Result<()> {
     match args.as_slice() {
         ["status"] | ["status", "--json"] => return desktop::run("status"),
         ["sing-box", action @ ("start" | "stop" | "logs")] => return desktop::run(action),
+        ["profile-path"] => {
+            println!("{}", Controller::open()?.profile_location().display());
+            return Ok(());
+        }
         ["profile"] | ["sing-box", "profile"] => {
             println!(
                 "{}",

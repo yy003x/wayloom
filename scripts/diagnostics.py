@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = Path(sys.argv[2]) if len(sys.argv) > 2 else Path.home() / ".config/wayloom/bin/wayloom"
+CLI = Path(sys.argv[2]) if len(sys.argv) > 2 else Path.home() / ".wayloom/bin/wayloom"
 
 
 def controller(*args):

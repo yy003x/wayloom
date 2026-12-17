@@ -1,11 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
+source "$root/scripts/corplink/environment.sh"
 dest=$1
 context=$(/bin/bash "$root/scripts/corplink/build-context.sh")
 stage=$(mktemp -d "$TMPDIR/lima-runtime.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-client_config=${DOCKER_CONFIG:-$HOME/.docker}
+client_config=$DOCKER_CONFIG
 if [[ $client_config != /* ]]; then client_config="$PWD/$client_config"; fi
 export BUILDX_CONFIG="${BUILDX_CONFIG:-$client_config/buildx}"
 export DOCKER_CONFIG="$stage/docker"
@@ -70,7 +71,7 @@ install -m 644 "$stage/share/doc/lima/LICENSE" "$dest/licenses/lima-LICENSE"
 install -m 644 "$root/compose.yaml" "$dest/"
 install -m 644 "$root/config/corplink.example.json" "$dest/config/"
 install -m 644 "$root/scripts/colima.sh" "$dest/scripts/"
-install -m 644 "$root"/scripts/corplink/{common,image,service,stack,storage-guard}.sh "$dest/scripts/corplink/"
+install -m 644 "$root"/scripts/corplink/{common,environment,image,import-colima,service,stack,storage-guard}.sh "$dest/scripts/corplink/"
 install -m 644 "$root/scripts/corplink/compose.password.yaml" "$dest/scripts/corplink/"
 install -m 644 "$root/providers/corplink/LICENSE" "$dest/licenses/corplink-LICENSE"
 install -m 644 "$root/providers/corplink/NOTICE.md" "$dest/licenses/corplink-NOTICE.md"

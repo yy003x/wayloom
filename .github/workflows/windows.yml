@@ -8,6 +8,8 @@ on:
         description: 使用共享桌面构建验收包
         type: boolean
         default: true
+env:
+  SHARED_DESKTOP: ${{ (github.event_name != 'workflow_dispatch' || inputs.shared_desktop) && 'true' || 'false' }}
 permissions:
   contents: read
 jobs:
@@ -47,18 +49,16 @@ jobs:
         shell: msys2 {0}
         run: bash scripts/package/windows-qemu.sh "$RUNNER_TEMP/portable-host"
       - uses: actions/setup-go@v5
-        if: inputs.shared_desktop
+        if: env.SHARED_DESKTOP == 'true'
         with:
-          go-version-file: apps/desktop/go.mod
-          cache-dependency-path: apps/desktop/go.sum
+          go-version-file: apps/desktop/backend/go.mod
+          cache-dependency-path: apps/desktop/backend/go.sum
       - uses: actions/setup-node@v4
-        if: inputs.shared_desktop
+        if: env.SHARED_DESKTOP == 'true'
         with:
           node-version: '24'
       - name: Build Windows desktop and Rust CLI
         shell: pwsh
-        env:
-          SHARED_DESKTOP: ${{ inputs.shared_desktop }}
         run: ./scripts/package/windows.ps1 -SharedDesktop:($env:SHARED_DESKTOP -eq 'true') -OutputDirectory "$env:RUNNER_TEMP/Wayloom"
       - uses: actions/upload-artifact@v4
         with:
@@ -90,7 +90,7 @@ jobs:
       - name: Exercise desktop, TUN, guest boot and company data recovery
         shell: pwsh
         run: |
-          ./tests/windows.ps1 -Bundle "$env:RUNNER_TEMP/Wayloom" -SharedDesktop:('${{ inputs.shared_desktop }}' -eq 'true')
+          ./tests/windows.ps1 -Bundle "$env:RUNNER_TEMP/Wayloom" -SharedDesktop:($env:SHARED_DESKTOP -eq 'true')
           # 只在一次性的托管 runner 上禁用服务，验证免安装包可以独立运行。
           $services = Get-Service docker,com.docker.service,WslService,LxssManager -ErrorAction SilentlyContinue
           foreach ($service in $services) {

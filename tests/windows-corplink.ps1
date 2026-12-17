@@ -18,7 +18,8 @@ Get-Content "$env:TEMP/wayloom-qemu.out","$env:TEMP/wayloom-qemu.err"
 if ($qemu.ExitCode -ne 0) { throw ('QEMU 加载失败 0x{0:X8}' -f $qemu.ExitCode) }
 $company = 'Wayloom-Portable-CI'
 $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($company))).ToLowerInvariant()
-$dir = Join-Path "$env:LOCALAPPDATA/Wayloom/corplink" $hash
+$dir = Join-Path "$env:USERPROFILE/.wayloom/corplink/data" $hash
+$logs = Join-Path "$env:USERPROFILE/.wayloom/corplink/cache" $hash
 if (Test-Path $dir) { throw '需要独立的飞连测试数据目录' }
 $null = New-Item -ItemType Directory -Path $dir -Force
 $cfg = Get-Content "$bundle/corplink.example.json" -Raw | ConvertFrom-Json
@@ -33,11 +34,11 @@ foreach ($expected in 'initialized','resumed') {
         if (!$p.WaitForExit(150000)) { $p.Kill(); throw '等待真实飞连进程超时' }
         if ($p.ExitCode -ne 0) { throw (Get-Content "$dir/check.err" -Raw) }
         if ((Get-Content "$dir/check.out" -Raw) -notmatch 'auth-status=connecting') { throw '未收到飞连授权服务的预期应答' }
-        if (!(Select-String -Path "$dir/vm.log" -SimpleMatch "Wayloom guest: $expected")) { throw "企业数据盘状态错误：$expected" }
+        if (!(Select-String -Path "$logs/vm.log" -SimpleMatch "Wayloom guest: $expected")) { throw "企业数据盘状态错误：$expected" }
         if (Get-NetTCPConnection -State Listen -LocalPort 1080,18080 -ErrorAction SilentlyContinue) { throw '停止后本机端口没有释放' }
         Write-Host "$expected OK, real provider /auth-status=connecting, boot/check/stop $([math]::Round($clock.Elapsed.TotalSeconds,1)) seconds"
     } catch {
-        if (Test-Path "$dir/vm.log") { Get-Content "$dir/vm.log" -Tail 80 }
+        if (Test-Path "$logs/vm.log") { Get-Content "$logs/vm.log" -Tail 80 }
         throw
     }
 }
@@ -46,6 +47,6 @@ try {
     $checkSource = (Get-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-corplink-password.cs')).FullName
     & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /codepage:65001 "/out:$probe" $checkSource
     if ($LASTEXITCODE) { throw '凭据验证程序编译失败' }
-    & $probe $company $dir
+    & $probe $company $logs
     if ($LASTEXITCODE) { throw '账号密码启动、复用或切换失败' }
 } finally { if (Test-Path $probe) { Remove-Item -LiteralPath $probe } }

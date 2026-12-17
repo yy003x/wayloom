@@ -81,7 +81,8 @@ def sync(key):
                 print(f"匿名更新源已指向 {release['tag_name']}")
                 return
             previous = ET.fromstring(current).findtext(f"./channel/item/{{{SPARKLE}}}version")
-            if int(previous) >= int(item.findtext(f"{{{SPARKLE}}}version")):
+            candidate = item.findtext(f"{{{SPARKLE}}}version")
+            if tuple(map(int, previous.split("."))) >= tuple(map(int, candidate.split("."))):
                 raise ValueError("新清单的构建号必须高于已发布的构建号")
         except HTTPError as error:
             if error.code != 404:

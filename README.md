@@ -2,9 +2,11 @@
 
 Wayloom 是 macOS 和 Windows 上的桌面网络分流工具。它用 sing-box 把流量送往直连、个人代理或飞连内网。你可以只让一个应用使用本地代理，也可以通过系统代理或 TUN 接管整机流量，再从面板查看每条连接实际使用的出口。
 
-**Apple Silicon（M 系列）· macOS 15.0 或更高版本。** 安装包可直接从 GitLab 下载。[下载 v1.0.1 DMG](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom/1.0.1/wayloom-arm64.dmg) · [发布说明和文件校验值](RELEASES.md)
+**macOS 15.0 及以上（Apple Silicon）**。打开 DMG，将 Wayloom 拖入「应用程序」。[下载 v1.0.0 DMG](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom/1.0.0/wayloom-arm64.dmg)
 
-**Windows 11 x64** 免安装包提供本地代理、系统代理、TUN 和飞连内网。在最新发行页选择 `wayloom-windows-x64.zip`，完整解压后打开 `Wayloom.exe`。若该版只发布了 macOS，可从发布说明下载已有的 Windows 包。[最新发行页](https://github.com/yy003x/wayloom/releases/latest) · [Windows 安装包和校验值](RELEASES.md#windows-11-x64) · [Windows 使用说明](packaging/windows/README.md)
+**Windows 11 x64**。完整解压 ZIP，打开 `Wayloom.exe`。[下载 v1.0.0 ZIP](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom/1.0.0/wayloom-windows-x64.zip) · [Windows 使用说明](packaging/windows/README.md)
+
+两个发布页提供相同的安装包和 SHA-256 校验值。[GitLab 发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v1.0.0) · [GitHub 发布页](https://github.com/yy003x/wayloom/releases/tag/v1.0.0)
 
 ## 安装和第一次连接
 
@@ -177,7 +179,7 @@ Wayloom 直接从个人 JSON 读取节点密码、UUID 和订阅地址。供内�
 - **换网后没有恢复。** 等待 Wi-Fi 或有线连接取得地址及默认路由，再执行 `make sing-box tun-on` 手动重试。到「运行日志」查看网卡、路由和必测网址结果。
 - **显示「停止未完成」。** 在「本地代理」点击「重试清理」或再次执行停止命令。后台会核实自己接管的路由和系统代理。
 - **飞连在等待授权。** 从「飞连内网」打开授权页。登录成功后用公司网址验证 SOCKS5 和分流。
-- **macOS 应用更新。** 从构建 34 起，Wayloom 默认在启动时和运行期间每天检查 GitLab 更新，无需登录或填写令牌。Sparkle 在后台验证签名，等当前编辑和操作结束后安装并重启。在「设置 → 关于 Wayloom」中可手动检查或关闭自动更新。最初发布的 GitLab v1.0.0 需要手动升级一次。要复现从构建 33 到 34 的自动升级，请使用发布说明中的 v1.0.0 验证包。需要升级 TUN 后台时，在面板中点击「更新 TUN 服务…」按系统提示授权。[发布说明](RELEASES.md)
+- **macOS 应用更新。** Wayloom 默认每天从 GitLab 检查更新。Sparkle 验证清单与安装包签名，待当前编辑或操作结束后安装并重启。在「设置 → 关于 Wayloom」中可手动检查更新或关闭自动检查。需要升级 TUN 后台时，在面板中点击「更新 TUN 服务…」按系统提示授权。[发布说明](RELEASES.md)
 
 ## 从源码构建
 

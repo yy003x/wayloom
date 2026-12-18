@@ -6,12 +6,12 @@ Wayloom 是 macOS 和 Windows 上的桌面网络分流工具。它用 sing-box �
 
 **Windows 11 x64**。完整解压 `wayloom-windows-x64.zip`，打开 `Wayloom.exe`。[Windows 使用说明](packaging/windows/README.md)
 
-两个发布页提供相同的安装包和 SHA-256 校验值。[GitLab 发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v1.0.1) · [GitHub 发布页](https://github.com/yy003x/wayloom/releases/tag/v1.0.1)
+两个发布页提供相同的安装包和 SHA-256 校验值。[GitLab 发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v1.0.2) · [GitHub 发布页](https://github.com/yy003x/wayloom/releases/tag/v1.0.2)
 
 ## 安装和第一次连接
 
 1. 安装对应平台的桌面包。macOS 用户按「首次打开」说明校验并启动 Wayloom，Windows 用户完整解压后打开 `Wayloom.exe`。[macOS 首次打开](RELEASES.md#macos-首次打开)
-2. 打开「节点与订阅」，从服务商导入节点文件、添加 HTTPS 订阅，或用可视化编辑器填写服务器、端口和认证信息。应用已内置服务规则，公网代理节点和账号由使用者提供。
+2. 打开「节点订阅」，从服务商导入节点文件、添加 HTTPS 订阅，或用可视化编辑器填写服务器、端口和认证信息。应用已内置服务规则，公网代理节点和账号由使用者提供。
 3. 在导入预览中确认代理模式、生效规则数和默认出口，补齐需要的密码后应用。在「代理策略」选择自己的代理组，五个服务组默认共用它。需要采用订阅作者的分流策略时，可在预览前选择「沿用原规则」。
 4. 在「本地代理」启动服务。默认在 `127.0.0.1:2080` 同时提供 HTTP 和 SOCKS5。需要 macOS 应用跟随时开启「系统代理」，需要接管普通 TCP/UDP 应用时开启「TUN 虚拟网卡」。首次安装 TUN 后台需要本机管理员批准。
 5. 在「分流规则」输入域名并选择 TCP 或 UDP，查看按配置应命中的规则和出口。点击「查看该地址的活动连接」，访问目标网站后即可对照内核报告的规则与出口链。
@@ -36,7 +36,7 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:2080 \
 
 | 模式 | 出口 |
 | --- | --- |
-| 规则分流 | 按个人优先规则 `local_rules`、普通规则 `rules`、已启用的内置规则依序匹配，最后使用 `final` |
+| 规则分流 | 依次匹配个人规则、公司内网规则、普通导入规则、已启用的系统规则。第一条匹配决定出口，未命中使用 `final` |
 | 全局代理 | 使用当前选中的节点或出口组 |
 | 直连 | 使用本机网络直接连接 |
 
@@ -44,7 +44,14 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:2080 \
 
 ## 节点、规则和订阅
 
-个人配置位于 `~/.wayloom/config/profile.json`。在「节点与订阅 → 编辑配置」可以用可视化表单或 JSON 编辑同一份草稿。「验证并保存」会校验配置，失败时保留草稿和原配置。单个节点的密码或 VLESS UUID 可在「节点与订阅 → 当前配置 → 节点详情」补录。
+个人配置位于 `~/.wayloom/config/profile.json`。在「节点订阅 → 编辑配置」可以用可视化表单或 JSON 编辑同一份草稿。「验证并保存」会校验配置，失败时保留草稿和原配置。单个节点的密码或 VLESS UUID 可在「节点订阅 → 当前配置 → 节点详情」补录。
+
+| 配置字段 | 内容和更新方式 |
+| --- | --- |
+| `rules` | 个人添加的规则和普通导入规则共用这个数组。新版配置中，个人规则默认省略 `source`，普通导入规则标记为 `"source": "import"`。刷新订阅保留个人规则。 |
+| `system_rules` | 应用模板提供的系统规则。启用内置服务分流时，Wayloom 还会从安装包展开五组规则，因此个人配置里的这个数组可以为空。 |
+
+飞连清单保存在同目录的 `corplink-rules.json`。首次打开「飞连内网」时，Wayloom 将旧 `internal_rules` 或带 `corplink_rules_tag` 的 `local_rules` 等价迁入独立文件。其余个人和普通导入规则保持原有优先级。
 
 macOS 和 Windows 首次启动都使用内置服务分流。导入节点后，在「代理策略 → 默认个人出口」选择自己的代理组。五组分别显示跟随关系、配置出口和内核当前选择的节点。每组也可以单独指定一个节点，再切回跟随。只有节点时默认使用第一个公网节点。个人优先规则先匹配，其次是普通规则和内置规则，未命中时直连。
 
@@ -56,7 +63,7 @@ macOS 和 Windows 首次启动都使用内置服务分流。导入节点后，�
 | Leisure | TikTok、HBO、Netflix、YouTube 和游戏平台 |
 | Checks | Cloudflare 验证与测速、Speedtest、FAST、ipify |
 
-已有配置可在「代理策略」点击「启用内置服务分流」，保留当前规则及其优先级，将五组规则追加到末尾。如需替换普通规则，可在「节点与订阅 → 编辑配置」选择「内置服务分流」并应用。模板保留个人节点、组和优先规则，替换普通规则。配置字段 `service_groups` 仅保存单独指定的节点，空对象表示五组全部跟随默认个人出口。手写 JSON 规则时，用 `"outbound": "service:Models"` 引用内置 Models 组，用 `"outbound": "Models"` 引用同名的个人节点或组（如已配置）。[内置规则](config/sing-box/service-rules.json)
+已有配置可在「代理策略」点击「启用内置服务分流」，保留当前规则及其优先级，将五组规则追加到末尾。如需替换普通规则，可在「节点订阅 → 编辑配置」选择「内置服务分流」并应用。模板保留个人节点、组和优先规则，替换普通规则。配置字段 `service_groups` 仅保存单独指定的节点，空对象表示五组全部跟随默认个人出口。手写 JSON 规则时，用 `"outbound": "service:Models"` 引用内置 Models 组，用 `"outbound": "Models"` 引用同名的个人节点或组（如已配置）。[内置规则](config/sing-box/system_rules.json)
 
 已启用内置服务分流时，macOS CLI 的 `sing-box import-file` 和 `sing-box import-url` 会使用同一模板。需要沿用文件或订阅作者的规则时，在导入命令后加 `--original`。
 
@@ -87,6 +94,7 @@ macOS 和 Windows 首次启动都使用内置服务分流。导入节点后，�
   "rules": [
     { "domain": ["docs.example.net"], "outbound": "work" }
   ],
+  "system_rules": [],
   "final": "direct"
 }
 ```
@@ -95,7 +103,7 @@ macOS 和 Windows 首次启动都使用内置服务分流。导入节点后，�
 
 ## DNS 和 Fake-IP
 
-「节点与订阅 → 编辑配置 → 可视化编辑 → DNS 上游」控制代理上游。直连解析使用 macOS 当前物理网络的解析器，代理上游可以跟随网络，也可以固定。
+「节点订阅 → 编辑配置 → 可视化编辑 → DNS 上游」控制代理上游。直连解析使用 macOS 当前物理网络的解析器，代理上游可以跟随网络，也可以固定。
 
 基础和大陆直连模板默认按已知内网 IP、`localhost`、`.local` 和 `.home.arpa` 分流。需要通过 HTTP 或 SOCKS5 访问其他内网主机时，可在 JSON 编辑器的 `lan_probe_domains` 中填写完整主机名。名单默认为空。连接到达局域网规则时，Wayloom 仅对名单中的主机查询当前网络 DNS，先查 IPv4，未命中再查 IPv6，每次最多 250 毫秒。一个地址族的答案全部位于局域网网段时才直连。探测未命中则把原域名交给后续规则或默认出口。
 
@@ -141,7 +149,7 @@ macOS 上的密码保存在本机 Colima 虚拟机内的 root 专用文件中，
 企业启用自签网关证书时，客户端从飞连官方 HTTPS 企业发现接口取得该企业的网关叶证书。连接动态节点 IP 时，客户端核对完整证书、有效期、服务器用途和 TLS 握手签名。网关证书只用于节点探测、建连和断开上报，企业门户和飞书登录仍按各自域名校验证书。已使用该模式的安装会在下次启动时重新查询证书。手工指定门户且仅使用本地 CA 的部署可以在飞连配置中设置 `"directory_gateway_tls": false`。
 
 - 飞连的本机 SOCKS5 地址是 `127.0.0.1:1080`，授权与状态页位于 `http://127.0.0.1:18080/`。
-- 在共享桌面的「飞连内网 → 内网分流规则」填写 GitLab 规则标签和有仓库读取权限的令牌，点击「从 GitLab 导入内网规则」。默认标签为 `internal-rules-v1.0.1`。匹配飞连规则的 TCP 连接走飞连，UDP 被拒绝；规则文件也可指定直连域名后缀。再次导入会替换上次从 GitLab 导入的规则，手动规则继续优先匹配。
+- 在「飞连内网 → 内网分流规则」选择 GitLab 标签（默认 `internal-rules-v1.0.1`），填写本次使用的仓库读取令牌，点击「从 GitLab 导入」，也可导入本地同格式 JSON。查看增删差异后点击「保存并应用」。表单与 JSON 编辑同一份 `corplink-rules.json`，匹配公司地址的 TCP 走飞连、UDP 被拒绝，直连后缀单独匹配。选中条目后点击「复制为个人规则」可在 `profile.json` 中保留优先匹配的副本。
 - 在个人配置中添加 `{"tag":"corplink","server":"127.0.0.1","port":1080}`，把公司域名或网段的 `outbound` 设为 `corplink`。需要访问的公网域名可以继续使用其他节点。
 - 源码入口的飞连启停、状态查询和登录守护使用同一套脚本和专用实例，已安装 App 可提供工具和镜像。用 `make watchdog enable` 注册守护后，它按保存的启停意图恢复服务。`make corplink stop` 停止飞连容器。`make corplink stop-all` 在专用实例没有其他运行容器时一并关闭该实例。
 

@@ -1,5 +1,13 @@
 # Wayloom 发布说明
 
+## v1.0.2
+
+- 在「飞连内网」中按 GitLab 标签导入公司规则，也可导入本地 JSON。核对域名和 IP 网段的增删后点击「保存并应用」，清单独立保存在 `corplink-rules.json`。
+- 规则分流按个人规则、公司内网规则、普通导入规则、系统规则的顺序匹配。可将公司清单中的单个条目复制为个人规则。
+- macOS 关闭 TUN 时立即显示进度，在路由释放且本地代理就绪后显示成功。升级后如提示 TUN 后台需要更新，请在「设置 → TUN 后台服务」点击「安装」。
+
+macOS 15 及以上的 Apple Silicon 设备下载 `wayloom-arm64.zip`，Windows 11 x64 下载 `wayloom-windows-x64.zip`。安装包及 SHA-256 校验值见 [GitLab](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v1.0.2) 或 [GitHub](https://github.com/yy003x/wayloom/releases/tag/v1.0.2)。
+
 ## v1.0.1
 
 - 新增 Anthropic、Models、General、Leisure 和 Checks 五个服务组。导入节点后可跟随个人代理组，也可为单个服务指定节点。

@@ -306,8 +306,10 @@ impl Controller {
             p.routes.ordinary.clone_from(&current.routes.ordinary);
             p.fallback.clone_from(&current.fallback);
         } else if needs_fallback_template && has_service_routes {
-            p.selected = None;
-            use_service_groups(&mut p);
+            if !req.refresh {
+                p.selected = None;
+                use_service_groups(&mut p);
+            }
         } else if policy != Template::Original || needs_fallback_template {
             let template = if needs_fallback_template {
                 Template::Basic
@@ -333,6 +335,15 @@ impl Controller {
             }
         }
         if req.refresh {
+            // 纯节点响应没有声明 MATCH。已有本地策略继续使用保存的兜底；
+            // 首次从作者规则转到基础模板时，仍由新模板提供兜底。
+            if needs_fallback_template
+                && (has_service_routes
+                    || current.routes.ordinary.is_empty()
+                    || !current.routes.system.is_empty())
+            {
+                p.fallback.clone_from(&current.fallback);
+            }
             // 是否启用内置分流属于用户设置，独立于订阅的转换模板。
             p.service_groups = current.service_groups.as_ref().map(|_| BTreeMap::new());
             if !native && p.service_groups.is_some() {
@@ -558,7 +569,16 @@ impl Controller {
         {
             c.issues.push(format!("内核校验失败：{e}"));
         }
-        let fallback = c.profile.effective_fallback();
+        let resolved = match c.profile.with_services() {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                if c.issues.is_empty() {
+                    c.issues.push(error.to_string());
+                }
+                std::borrow::Cow::Borrowed(&c.profile)
+            }
+        };
+        let fallback = resolved.effective_fallback();
         let (live_member, live_note) = if fallback == "selected" {
             // 候选与运行配置可能来自不同订阅，分别用各自的快照取得成员名称。
             match self.import_live_selection() {
@@ -567,11 +587,6 @@ impl Controller {
             }
         } else {
             (None, None)
-        };
-        let resolved = if c.issues.is_empty() {
-            c.profile.with_services()?
-        } else {
-            std::borrow::Cow::Borrowed(&c.profile)
         };
         let effective = if c.profile.mode.is_rule() {
             resolved.routes.ordered().count()
@@ -582,8 +597,8 @@ impl Controller {
             json!({"format":c.format,"base":c.base,"nodes":c.profile.nodes.len(),"groups":resolved.groups.len(),
             "mode":c.profile.mode,"effective_rules":effective,"rules":resolved.routes.ordinary.len(),"local_rules":c.profile.routes.personal.len(),
             "internal_rules":resolved.routes.internal.len(),"system_rules":resolved.routes.system.len(),
-            "fallback":outlet_label(&c.profile,fallback),"pending_service_migration":c.profile.pending_service_migration(),
-            "selection_default":(fallback == "selected").then(||outlet_label(&c.profile,c.profile.default_selection())),
+            "fallback":outlet_label(&resolved,fallback),"pending_service_migration":c.profile.pending_service_migration(),
+            "selection_default":(fallback == "selected").then(||outlet_label(&resolved,resolved.default_selection())),
             "selection_live":live_member,"selection_note":live_note,
             "empty_refresh":c.empty_refresh,"names":c.profile.nodes.iter().take(12).map(|n|outlet_label(&c.profile,&n.tag)).collect::<Vec<_>>(),"issues":c.issues,"missing":c.missing}),
         )
@@ -731,6 +746,56 @@ mod tests {
                 .iter()
                 .any(|o| o["tag"] == "selected" && o["default"] == "west")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn nodes_only_refresh_preserves_the_local_final_and_previews_the_expanded_outlet() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let c = controller(dir.path(), &serde_json::from_str(DEFAULT_PROFILE)?)?;
+        let mut req = request(
+            "proxies: [{name: west, type: socks5, server: 192.0.2.1, port: 1080}, {name: Other, type: socks5, server: 192.0.2.2, port: 1080}]",
+        );
+        req.url = Some("https://sub.test/nodes".into());
+        let mut current = c.imported_profile(&req)?;
+        assert_eq!(current.fallback, "selected");
+        let rules = serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?;
+        current = crate::edit::PanelEdit::ImportSystemRules(rules)
+            .merge(&serde_json::to_string(&current)?)?;
+        req.url = None;
+        req.refresh = true;
+        req.source_id = current.subscription.as_ref().map(|s| s.id.clone());
+        req.data = req.data.replace("192.0.2.1,", "192.0.2.3,");
+        for (base_final, other) in [("selected", ""), ("selected", "west"), ("direct", "west")] {
+            current.fallback = base_final.into();
+            current.select_service("Other", other.into())?;
+            private_write(c.profile_location(), &serde_json::to_vec(&current)?)?;
+            let preview = c.preview_import(&req)?;
+            assert_eq!(preview["issues"], json!([]));
+            let next = c.imported_profile(&req)?;
+            assert_eq!(next.nodes[0].server, "192.0.2.3");
+            assert_eq!(next.fallback, base_final);
+            let resolved = next.with_services()?;
+            assert!(
+                resolved
+                    .routes
+                    .system
+                    .iter()
+                    .any(|r| r.label == "OpenAI" && r.outbound == base_final)
+            );
+            if other.is_empty() {
+                assert_eq!(resolved.effective_fallback(), "selected");
+                assert_eq!(preview["fallback"], "selected");
+                assert_eq!(preview["selection_default"], "west");
+            } else {
+                assert_eq!(resolved.effective_fallback(), "wayloom-Other-1");
+                assert_eq!(preview["fallback"], "Other");
+                assert!(
+                    preview["selection_default"].is_null() && preview["selection_live"].is_null()
+                );
+            }
+        }
         Ok(())
     }
 

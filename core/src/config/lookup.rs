@@ -126,9 +126,12 @@ impl Profile {
                 HashSet::new()
             };
             let named = host.parse::<IpAddr>().is_err();
+            let lookup_outlet = self.effective_fallback();
+            let automatic_lookup =
+                !profile.remote_outbound(lookup_outlet) && !profile.switches_dns(lookup_outlet);
             // render_config 会跳过自动 DNS 查找，把后续显式代理域名原样交给上游。
             let mut last_remote_name = None;
-            if named && !profile.remote_outbound(fallback) && !profile.switches_dns(fallback) {
+            if named && automatic_lookup {
                 for &(i, rule) in rules.iter().rev() {
                     if rule.outbound.is_empty()
                         || !(profile.remote_outbound(&rule.outbound)
@@ -167,8 +170,7 @@ impl Profile {
                         lookup_possible = true;
                     } else if (!rule.is_lan_template() || profile.tun)
                         && !automatic_attempted
-                        && !profile.remote_outbound(fallback)
-                        && !profile.switches_dns(fallback)
+                        && automatic_lookup
                     {
                         automatic_attempted = true;
                         lookup_possible |= last_remote_name.is_none_or(|last| last < i);
@@ -207,6 +209,14 @@ impl Profile {
                     {
                         hit = Hit::Possible;
                     }
+                }
+                if named
+                    && lookup_possible
+                    && hit == Hit::Yes
+                    && rule == &*super::lan::SERVICE_PRIVATE
+                {
+                    // 私有域名也可能已有公网地址，只有内核知道整组应答是否可直连。
+                    hit = Hit::Possible;
                 }
                 if hit == Hit::No {
                     continue;
@@ -289,6 +299,54 @@ mod tests {
         let last = rules.len() - 1;
         rules.swap(0, last);
         assert!(p.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rule_query_uses_the_original_lookup_policy_with_an_other_override() -> Result<()> {
+        let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
+        p.nodes =
+            serde_json::from_value(json!([{"tag":"proxy","server":"192.0.2.1","port":1080}]))?;
+        p.service_rules = Some(serde_json::from_value(json!([{"outbound":"Other"}]))?);
+        p.routes.personal =
+            serde_json::from_value(json!([{"ip_cidr":["203.0.113.0/24"],"action":"reject"}]))?;
+        for (base, possible) in [("direct", true), ("proxy", false)] {
+            p.fallback = base.into();
+            for pin in ["direct", "proxy"] {
+                p.select_service("Other", pin.into())?;
+                let result = p.lookup("unlisted.wayloom-check.net", "tcp")?;
+                assert_eq!(result["fallback"], "Other");
+                assert_eq!(result["uncertain"], possible);
+                assert_eq!(result["matches"][0]["priority"] == 1, possible);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn personal_service_references_keep_their_priority_when_a_pin_is_cleared() -> Result<()> {
+        let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
+        p.nodes =
+            serde_json::from_value(json!([{"tag":"Mainland","server":"192.0.2.1","port":1080}]))?;
+        p.service_rules = Some(serde_json::from_value(json!([
+            {"domain_suffix":["world.test"],"outbound":"Overseas"},{"outbound":"Other"}
+        ]))?);
+        p.routes.personal = serde_json::from_value(json!([
+            {"domain":["example.world.test"],"outbound":"service:Mainland"},
+            {"domain":["legacy.world.test"],"outbound":"wayloom-Mainland-1"},
+            {"domain":["node.world.test"],"outbound":"Mainland"}
+        ]))?;
+        for (pin, expected) in [("direct", "wayloom-Mainland-1"), ("", "direct")] {
+            p.select_service("Mainland", pin.into())?;
+            let expanded = p.with_services()?;
+            assert_eq!(expanded.routes.personal.len(), 3);
+            assert_eq!(expanded.routes.personal[0].outbound, expected);
+            assert_eq!(expanded.routes.personal[1].outbound, expected);
+            assert_eq!(expanded.routes.personal[2].outbound, "Mainland");
+            assert_eq!(p.lookup("example.world.test", "tcp")?["first"], 1);
+        }
+        p.service_rules = Some(Vec::new());
+        assert_eq!(p.with_services()?.routes.personal.len(), 1);
         Ok(())
     }
 

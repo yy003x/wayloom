@@ -170,8 +170,9 @@ export function configuredPath(p: Profile, tag: string): string {
     const service = p.service_entries.find((s) => s.tag === tag)
     path.push(service?.name || labels.get(tag) || (tag === 'reject' ? '拒绝' : tag))
     if (service) {
-      if (!service.node) return [...path, '待选择出口'].join(' → ')
-      tag = service.node
+      const target = service.node ?? service.default_outlet
+      if (!target) return [...path, '待选择出口'].join(' → ')
+      tag = target
       continue
     }
     const group = p.group_entries.find((g) => g.tag === tag)

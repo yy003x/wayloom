@@ -1,4 +1,4 @@
-use super::{Group, Profile, Rule};
+use super::{Group, Profile, lan};
 use anyhow::{Result, ensure};
 use std::{
     borrow::Cow,
@@ -198,10 +198,9 @@ impl Profile {
                 url_test: None,
             });
         }
-        let inactive: HashSet<_> = aliases
+        let targets: BTreeMap<_, _> = aliases
             .iter()
-            .filter(|(name, _)| !pins.contains_key(**name))
-            .map(|(_, tag)| tag.as_str())
+            .map(|(name, tag)| (tag.as_str(), self.service_target(name, &aliases)))
             .collect();
         for (index, rule) in p.routes.ordered_mut().enumerate() {
             if let Some(name) = rule.outbound.strip_prefix("service:") {
@@ -210,39 +209,31 @@ impl Profile {
                     .ok_or_else(|| anyhow::anyhow!("未知服务组 {name}"))?;
                 rule.outbound.clone_from(tag);
             }
-            if inactive.contains(rule.outbound.as_str()) {
-                ensure!(
-                    matches!(rule.action.as_deref(), None | Some("route")),
-                    "第 {} 条规则的动作与服务出口不匹配",
-                    index + 1
-                );
-                rule.validate_conditions(index + 1)?;
+            match targets.get(rule.outbound.as_str()) {
+                Some(Some(target)) => rule.outbound = (*target).to_owned(),
+                Some(None) => {
+                    ensure!(
+                        matches!(rule.action.as_deref(), None | Some("route")),
+                        "第 {} 条规则的动作与服务出口不匹配",
+                        index + 1
+                    );
+                    rule.validate_conditions(index + 1)?;
+                }
+                None => {}
             }
         }
-        // 未配置的服务跳过匹配，让后续规则和兜底出口继续处理流量。
+        // 只有既未指定出口又没有分类默认出口的服务才跳过匹配。
         for list in [
             &mut p.routes.personal,
             &mut p.routes.internal,
             &mut p.routes.ordinary,
             &mut p.routes.system,
         ] {
-            list.retain(|rule| !inactive.contains(rule.outbound.as_str()));
+            list.retain(|rule| targets.get(rule.outbound.as_str()) != Some(&None));
         }
         if self.service_default("Other").is_some() {
             // 地区与兜底只接管公网，个人规则、飞连及用户选用的模板仍然优先。
-            let mut private = Rule::lan_addresses();
-            private.no_resolve = Some(true);
-            private.rule_set.push("geosite-preset-private".into());
-            private.ip_cidr.extend(
-                [
-                    "100.64.0.0/10",
-                    "224.0.0.0/4",
-                    "255.255.255.255/32",
-                    "ff00::/8",
-                ]
-                .map(String::from),
-            );
-            p.routes.system.push(private);
+            p.routes.system.push(lan::SERVICE_PRIVATE.clone());
         }
         for mut rule in rules.into_iter().flatten() {
             let name = rule.outbound.as_str();

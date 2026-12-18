@@ -1,11 +1,11 @@
-use super::LAN_CIDRS;
+use super::{LAN_CIDRS, Rule};
 use ipnet::IpNet;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::LazyLock};
 
 // sing-box 的 ip_cidr 只要求命中一个地址。用补集排除同一应答中混有公网地址的情况。
-static OUTSIDE_LAN: LazyLock<Vec<String>> = LazyLock::new(|| {
-    let lan = LAN_CIDRS.map(|s| s.parse::<IpNet>().unwrap());
+fn outside_ranges<'a>(ranges: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let lan: Vec<_> = ranges.map(|s| s.parse::<IpNet>().unwrap()).collect();
     let mut pending: Vec<IpNet> = vec!["0.0.0.0/0".parse().unwrap(), "::/0".parse().unwrap()];
     let mut outside = Vec::new();
     while let Some(net) = pending.pop() {
@@ -19,12 +19,39 @@ static OUTSIDE_LAN: LazyLock<Vec<String>> = LazyLock::new(|| {
         }
     }
     outside
-});
+}
 
-pub(super) fn direct_rule() -> Value {
+static OUTSIDE_LAN: LazyLock<Vec<String>> = LazyLock::new(|| outside_ranges(LAN_CIDRS.into_iter()));
+
+pub(super) static SERVICE_PRIVATE: LazyLock<Rule> = LazyLock::new(|| {
+    let mut rule = Rule::lan_addresses();
+    rule.no_resolve = Some(true);
+    rule.rule_set.push("geosite-preset-private".into());
+    rule.ip_cidr.extend(
+        [
+            "100.64.0.0/10",
+            "224.0.0.0/4",
+            "255.255.255.255/32",
+            "ff00::/8",
+        ]
+        .map(String::from),
+    );
+    rule
+});
+static OUTSIDE_SERVICE_PRIVATE: LazyLock<Vec<String>> =
+    LazyLock::new(|| outside_ranges(SERVICE_PRIVATE.ip_cidr.iter().map(String::as_str)));
+
+pub(super) fn direct_rule(rule: &Rule) -> Value {
     // 更早的 Clash 地址规则也可能已解析过目标，混合答案不能整组交给局域网出口。
+    let mut condition = json!({"ip_cidr":rule.ip_cidr});
+    let outside = if rule.rule_set.is_empty() {
+        &*OUTSIDE_LAN
+    } else {
+        condition["rule_set"] = json!(rule.rule_set);
+        &*OUTSIDE_SERVICE_PRIVATE
+    };
     json!({"type":"logical","mode":"and","rules":[
-        {"ip_cidr":LAN_CIDRS},{"ip_cidr":*OUTSIDE_LAN,"invert":true}
+        condition,{"ip_cidr":outside,"invert":true}
     ],"action":"route","outbound":"direct"})
 }
 

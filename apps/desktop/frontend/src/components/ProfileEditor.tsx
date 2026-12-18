@@ -193,7 +193,7 @@ export default function ProfileEditor({ active, collection: editorCollection, on
     )
     ruleOutlets.push(corp ? String(corp.tag) : generated('corplink'))
     for (const service of profile?.service_entries ?? []) {
-      if (service.node) ruleOutlets.push('service:' + service.name)
+      if (service.node || service.default_outlet) ruleOutlets.push('service:' + service.name)
     }
   }
   return (

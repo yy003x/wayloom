@@ -699,6 +699,8 @@ impl Snapshot {
             Vec::new()
         };
         let fallback = p.effective_fallback();
+        // Other 只接管未命中流量。前置地址规则继续按个人配置的出口选择是否解析和使用哪个 DNS。
+        let lookup_outlet = self.profile.effective_fallback();
         let mut dns_servers = Vec::new();
         let node_resolver = if p.uses_network_dns() {
             "uplink"
@@ -742,7 +744,10 @@ impl Snapshot {
                 Some(t)=>json!({"type":"urltest","tag":g.tag,"outbounds":g.outbounds,"url":t.url,"interval":format!("{}s",t.interval),"idle_timeout":format!("{}s",t.interval.max(1800)),"tolerance":t.tolerance}),
             });
         }
-        if fallback == "selected" || active_rules.iter().any(|r| r.outbound == "selected") {
+        if fallback == "selected"
+            || lookup_outlet == "selected"
+            || active_rules.iter().any(|r| r.outbound == "selected")
+        {
             let choices: Vec<_> = std::iter::once("direct")
                 .chain(p.nodes.iter().map(|node| node.tag.as_str()))
                 .chain(p.groups.iter().map(|group| group.tag.as_str()))
@@ -754,6 +759,7 @@ impl Snapshot {
         ];
         let mut rules = Vec::new();
         let (final_dns, switchable_final) = resolver(fallback);
+        let (lookup_dns, switchable_lookup) = resolver(lookup_outlet);
         let mut dns = json!({"servers":dns_servers,"final":final_dns,"reverse_mapping":true});
         let mut dns_rules = Vec::new();
         let probe_names: BTreeSet<_> = p
@@ -897,7 +903,7 @@ impl Snapshot {
             if (!local_lookup || p.tun)
                 && r.has_address_condition()
                 && r.no_resolve != Some(true)
-                && (require_lookup || (!p.remote_outbound(fallback) && !switchable_final))
+                && (require_lookup || (!p.remote_outbound(lookup_outlet) && !switchable_lookup))
             {
                 for network in ["tcp", "udp"] {
                     let applies =
@@ -933,15 +939,15 @@ impl Snapshot {
                         json!({"type":"logical","mode":"and","rules":conditions})
                     };
                     lookup["action"] = json!("resolve");
-                    lookup["server"] = json!(final_dns);
-                    if switchable_final {
+                    lookup["server"] = json!(lookup_dns);
+                    if switchable_lookup {
                         lookup["disable_cache"] = json!(true);
                     }
                     rules.push(lookup);
                 }
             }
-            if local_lookup {
-                rules.push(lan::direct_rule());
+            if local_lookup || *r == &*lan::SERVICE_PRIVATE {
+                rules.push(lan::direct_rule(r));
                 continue;
             }
             let mut v = serde_json::to_value(r)?;

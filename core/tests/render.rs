@@ -225,6 +225,51 @@ fn address_lookup_respects_network_and_remote_domain_routes() {
 }
 
 #[test]
+fn other_changes_the_final_outlet_without_changing_earlier_address_lookups() {
+    let mut s = example();
+    let dir = tempfile::tempdir().unwrap();
+    let mut doc = serde_json::to_value(&s.profile).unwrap();
+    doc["nodes"] = json!([{"tag":"office","server":"192.0.2.1","port":1080}]);
+    doc["selected"] = json!("office");
+    doc["service_rules"] = json!([{"outbound":"Other"}]);
+    for (base, no_resolve, expected_dns) in [
+        ("direct", None, Some("uplink")),
+        ("office", None, None),
+        ("selected", Some(false), Some("wayloom:selector:selected")),
+        ("direct", Some(true), None),
+    ] {
+        doc["final"] = json!(base);
+        doc["rules"] = json!([{"ip_cidr":["192.0.2.0/24"],"action":"reject"}]);
+        if let Some(value) = no_resolve {
+            doc["rules"][0]["no_resolve"] = json!(value);
+        }
+        for other in ["direct", "office"] {
+            doc["service_groups"] = json!({"Other":other});
+            s.profile = serde_json::from_value(doc.clone()).unwrap();
+            let cfg = s.render_in(dir.path()).unwrap();
+            assert_eq!(cfg["route"]["final"], "Other");
+            assert_eq!(
+                cfg["dns"]["final"],
+                if other == "office" {
+                    "upstream"
+                } else {
+                    "uplink"
+                }
+            );
+            let rules = cfg["route"]["rules"].as_array().unwrap();
+            let reject = rules.iter().position(|r| r["action"] == "reject").unwrap();
+            let lookups: Vec<_> = rules[..reject]
+                .iter()
+                .filter(|r| r["action"] == "resolve")
+                .collect();
+            assert_eq!(lookups.len(), if expected_dns.is_some() { 2 } else { 0 });
+            assert!(lookups.iter().all(|r| r["server"].as_str() == expected_dns));
+            check_kernel(&cfg);
+        }
+    }
+}
+
+#[test]
 fn existing_doh_templates_only_probe_explicit_local_hostnames() {
     use wayloom_backend::imports::{Template, template_rules};
     let dir = tempfile::tempdir().unwrap();

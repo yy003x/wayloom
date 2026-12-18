@@ -240,9 +240,10 @@ fn address_rule_controls_a_domain_sent_to_the_mixed_port() -> Result<()> {
         (Template::Original, true, false),
         (Template::Basic, false, false),
         (Template::China, false, false),
+        (Template::Services, false, false),
         (Template::Basic, false, true),
     ] {
-        let proxy_port = if policy == Template::Original {
+        let proxy_port = if matches!(policy, Template::Original | Template::Services) {
             unavailable
         } else {
             remote_port
@@ -258,7 +259,14 @@ fn address_rule_controls_a_domain_sent_to_the_mixed_port() -> Result<()> {
             passwords: Default::default(),
             password_revisions: Default::default(),
         };
-        if policy != Template::Original {
+        if policy == Template::Services {
+            s.profile.service_groups = Some(serde_json::from_value(json!({"Other":"otherwise"}))?);
+            s.profile.service_rules = Some(serde_json::from_value(json!([{"outbound":"Other"}]))?);
+            s.profile.fallback = "direct".into();
+            // 这条 CIDR 触发解析但不命中，后续私网规则必须检查整组应答。
+            s.profile.routes.ordinary =
+                serde_json::from_value(json!([{"ip_cidr":["203.0.113.0/24"],"action":"reject"}]))?;
+        } else if policy != Template::Original {
             template_rules(&mut s.profile, policy)?;
             s.profile.lan_probe_domains = [
                 "lookup.test",
@@ -277,7 +285,10 @@ fn address_rule_controls_a_domain_sent_to_the_mixed_port() -> Result<()> {
                 *server = json!({"type":"udp","tag":"uplink","server":"127.0.0.1","server_port":silent_dns.local_addr()?.port()});
                 continue;
             }
-            let names = if policy == Template::Original {
+            let names = if policy == Template::Services {
+                json!({"all-private.wayloom-check.net":"127.0.0.1",
+                    "mixed.wayloom-check.net":["127.0.0.1","192.0.2.1"]})
+            } else if policy == Template::Original {
                 json!({"lookup.test":"127.0.0.1","upstream-only.test":"127.0.0.1"})
             } else if local {
                 json!({"lookup.test":["127.0.0.1","2001:db8::1"], "ipv6-only.test":["192.0.2.1","::1"], "unlisted.test":"127.0.0.1",
@@ -310,7 +321,13 @@ fn address_rule_controls_a_domain_sent_to_the_mixed_port() -> Result<()> {
             thread::sleep(Duration::from_millis(40));
         }
         let mut checks = vec![("http", "upstream-only.test", !no_resolve)];
-        if !dropped_dns {
+        if policy == Template::Services {
+            checks = vec![
+                ("socks5h", "all-private.wayloom-check.net", true),
+                ("socks5h", "mixed.wayloom-check.net", false),
+                ("http", "127.0.0.1", true),
+            ];
+        } else if !dropped_dns {
             checks.extend([
                 ("socks5h", "lookup.test", !no_resolve),
                 ("http", "lookup.test", !no_resolve),

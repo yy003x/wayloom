@@ -77,9 +77,8 @@ impl Profile {
         let mut earlier_possible = false;
         if profile.mode.is_rule() {
             let rules: Vec<_> = profile
-                .local_rules
-                .iter()
-                .chain(&profile.rules)
+                .routes
+                .ordered()
                 .enumerate()
                 .filter(|(_, r)| r.network.as_deref().is_none_or(|n| n == network))
                 .collect();
@@ -245,10 +244,11 @@ impl Controller {
         let network = request["network"].as_str().unwrap_or("tcp");
         ensure!(matches!(network, "tcp" | "udp"), "请选择 TCP 或 UDP");
         let text = self.profile_text()?;
-        let profile: Profile = serde_json::from_str(&text)?;
+        let mut profile: Profile = serde_json::from_str(&text)?;
+        Self::overlay_corp(&mut profile, &self.corp_path())?;
         profile.validate()?;
         let mut reply = profile.lookup(&host, network)?;
-        reply["revision"] = json!(crate::profile_revision(&text));
+        reply["revision"] = json!(self.rule_revision(&text, &profile)?);
         Ok(reply)
     }
 }
@@ -306,7 +306,7 @@ mod tests {
     fn bundled_and_inline_destination_conditions_match_as_a_union() -> Result<()> {
         let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
         p.service_groups = None;
-        p.rules = serde_json::from_value(json!([
+        p.routes.ordinary = serde_json::from_value(json!([
             {"ip_cidr":["192.0.2.0/24"],"rule_set":["geoip-builtin-cn"],"outbound":"direct"},
             {"domain":["local.test"],"rule_set":["geosite-preset-anthropic"],"outbound":"direct"}]))?;
         for (host, priority) in [
@@ -328,7 +328,7 @@ mod tests {
     fn uncertain_candidate_precedes_definite_rule_and_direct_mode_skips_rules() -> Result<()> {
         let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
         p.service_groups = None;
-        p.rules = serde_json::from_value(json!([
+        p.routes.ordinary = serde_json::from_value(json!([
             {"rule_set":["geosite-external"],"outbound":"direct"},
             {"ip_cidr":["192.0.2.0/24"],"no_resolve":false,"outbound":"direct"},
             {"network":"tcp","action":"reject"}]))?;

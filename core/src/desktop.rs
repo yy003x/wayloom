@@ -50,6 +50,29 @@ impl Controller {
     pub fn desktop_action(&self, action: &str, request: Value) -> Result<Value> {
         match action {
             "profile" => self.desktop_profile(),
+            "corp-rules-read" => {
+                #[cfg(not(windows))]
+                {
+                    let _lock = self.lock()?;
+                    self.initialize_corp_document()
+                }
+                #[cfg(windows)]
+                {
+                    Ok(serde_json::from_str(
+                        &self.platform_call("corp-rules-read", &[])?,
+                    )?)
+                }
+            }
+            "corp-rules-validate" => Ok(json!(crate::corplink::CorpRules::parse(
+                request.as_str().context("缺少内网规则 JSON")?
+            )?)),
+            "corp-rules-save" => {
+                #[cfg(not(windows))]
+                let msg = self.panel_update(&json!({"save_corp_rules":request}).to_string())?;
+                #[cfg(windows)]
+                let msg = self.platform_call("corp-rules-save", &serde_json::to_vec(&request)?)?;
+                Ok(json!(msg))
+            }
             "status" => self.status(),
             "prepare-refresh" => Ok(serde_json::to_value(
                 self.prepare_refresh(request.as_str().context("缺少订阅来源")?)?,
@@ -58,6 +81,18 @@ impl Controller {
                 &self.shareable_profile()?
             )?)),
             "raw-profile" => Ok(json!(self.profile_text()?)),
+            "editor-profile" => {
+                let base = self.profile_text()?;
+                // 旧配置的原文用于并发校验；无法解析的草稿仍可在 JSON 编辑器中修正。
+                let draft = match serde_json::from_str::<crate::Profile>(&base) {
+                    Ok(profile) if self.corp_path().try_exists()? => {
+                        String::from_utf8(Self::separate_profile_bytes(&profile)?)?
+                    }
+                    Ok(profile) => serde_json::to_string_pretty(&profile)?,
+                    Err(_) => base.clone(),
+                };
+                Ok(json!({"base":base,"text":draft}))
+            }
             "edit" => Ok(json!(self.panel_update(&request.to_string())?)),
             "set-tun" | "set-system-proxy" => {
                 let enabled = request.as_bool().context("缺少入口开关状态")?;

@@ -71,10 +71,11 @@ pub fn template_rules(p: &mut Profile, policy: Template) -> Result<()> {
 
 pub fn template_draft(p: &mut Profile, policy: Template) -> Result<()> {
     ensure!(policy != Template::Original, "请选择分流模板");
+    p.routes.ordinary.clear();
+    p.routes.system.clear();
     if policy == Template::Services {
         p.mode = RoutingMode::Rule;
         p.service_groups.get_or_insert_with(BTreeMap::new);
-        p.rules.clear();
         p.fallback = "direct".into();
         return Ok(());
     }
@@ -86,7 +87,7 @@ pub fn template_draft(p: &mut Profile, policy: Template) -> Result<()> {
             .map(|g| g.tag.clone())
             .or_else(|| p.nodes.first().map(|n| n.tag.clone()));
     }
-    p.rules = vec![
+    p.routes.system = vec![
         Rule {
             label: "局域网".into(),
             domain: vec!["localhost".into()],
@@ -97,7 +98,7 @@ pub fn template_draft(p: &mut Profile, policy: Template) -> Result<()> {
         Rule::lan_addresses(),
     ];
     if policy == Template::China {
-        p.rules.push(Rule {
+        p.routes.system.push(Rule {
             label: "中国大陆直连".into(),
             rule_set: vec!["geosite-builtin-cn".into(), "geoip-builtin-cn".into()],
             outbound: "direct".into(),
@@ -184,7 +185,7 @@ impl Controller {
         ensure!(
             preview["issues"].as_array().is_some_and(Vec::is_empty)
                 && preview["empty_refresh"] == false,
-            "订阅更新需要确认，请在「节点与订阅」重新预览"
+            "订阅更新需要确认，请在「节点订阅」重新预览"
         );
         request.base = Some(preview["base"].as_str().context("缺少配置版本")?.to_owned());
         Ok(request)
@@ -257,10 +258,14 @@ impl Controller {
         p.subscription = None;
         if req.url.is_some() || req.refresh {
             // 订阅作者的优先规则属于基础规则，随该来源一起替换。
-            p.local_rules.append(&mut p.rules);
-            p.rules = std::mem::take(&mut p.local_rules);
+            p.routes.ordinary = p.routes.ordered().cloned().collect();
+            p.routes.personal.clear();
+            p.routes.internal.clear();
+            p.routes.system.clear();
         }
-        if policy != Template::Original || (was_nodes_only && p.mode.is_rule()) {
+        let needs_fallback_template =
+            policy == Template::Original && was_nodes_only && p.mode.is_rule();
+        if policy != Template::Original || needs_fallback_template {
             let template = if policy == Template::Original && current.service_groups.is_some() {
                 Template::Services
             } else if policy == Template::Original {
@@ -287,6 +292,20 @@ impl Controller {
             if !native && p.service_groups.is_some() {
                 p.selected = None;
             }
+            // 首次生成的局域网直连规则和旧版迁入的模板都应保留；已有本地系统规则优先。
+            let keep_generated_template = current.routes.system.is_empty()
+                && !p.routes.system.is_empty()
+                && (needs_fallback_template
+                    || current.routes.legacy_layout
+                    || current.routes.ordinary == p.routes.system);
+            if !keep_generated_template {
+                p.routes.system.clone_from(&current.routes.system);
+            }
+        } else if req.url.is_some()
+            && policy == Template::Original
+            && (!was_nodes_only || !current.routes.system.is_empty())
+        {
+            p.routes.system.clone_from(&current.routes.system);
         }
         p.tun = current.tun;
         p.system_proxy = current.system_proxy;
@@ -296,9 +315,15 @@ impl Controller {
         p.lan_probe_domains.clone_from(&current.lan_probe_domains);
         p.real_ip_domains.clone_from(&current.real_ip_domains);
         p.tun_checks = current.tun_checks.clone();
-        for rule in current.local_rules.iter().rev() {
-            if !p.local_rules.contains(rule) {
-                p.local_rules.insert(0, rule.clone());
+        // 订阅不管理公司规则；导入本地备份时才可在空配置中恢复这组规则。
+        if !current.routes.internal.is_empty() {
+            p.routes.internal.clone_from(&current.routes.internal);
+        } else if self.corp_path().try_exists()? {
+            p.routes.internal.clear();
+        }
+        for rule in current.routes.personal.iter().rev() {
+            if !p.routes.personal.contains(rule) {
+                p.routes.personal.insert(0, rule.clone());
             }
         }
         let upstream_nodes = p.nodes.iter().map(|n| n.tag.clone()).collect();
@@ -306,8 +331,10 @@ impl Controller {
         if !req.refresh {
             // 保留个人规则引用的出口。仅导入节点时，服务分组还需保留用户自己的默认组。
             let mut refs: Vec<_> = current
-                .local_rules
+                .routes
+                .personal
                 .iter()
+                .chain(&current.routes.internal)
                 .map(|r| r.outbound.as_str())
                 .collect();
             if p.service_groups.is_some()
@@ -474,6 +501,10 @@ impl Controller {
 
     pub fn preview_import(&self, req: &ImportRequest) -> Result<Value> {
         let mut c = self.import_candidate(req)?;
+        // 预览只在内存中展开公司清单，统计和内核校验使用同一份候选配置。
+        if let Err(e) = Self::overlay_corp(&mut c.profile, &self.corp_path()) {
+            c.issues.push(format!("读取内网规则失败：{e:#}"));
+        }
         if c.issues.is_empty()
             && let Err(e) = self.check_import_profile(&c.profile)
         {
@@ -495,13 +526,14 @@ impl Controller {
             std::borrow::Cow::Borrowed(&c.profile)
         };
         let effective = if c.profile.mode.is_rule() {
-            resolved.rules.len() + resolved.local_rules.len()
+            resolved.routes.ordered().count()
         } else {
             0
         };
         Ok(
             json!({"format":c.format,"base":c.base,"nodes":c.profile.nodes.len(),"groups":resolved.groups.len(),
-            "mode":c.profile.mode,"effective_rules":effective,"rules":resolved.rules.len(),"local_rules":c.profile.local_rules.len(),
+            "mode":c.profile.mode,"effective_rules":effective,"rules":resolved.routes.ordinary.len(),"local_rules":c.profile.routes.personal.len(),
+            "internal_rules":resolved.routes.internal.len(),"system_rules":resolved.routes.system.len(),
             "fallback":outlet_label(&c.profile,fallback),
             "selection_default":(fallback == "selected").then(||outlet_label(&c.profile,c.profile.default_selection())),
             "selection_live":live_member,"selection_note":live_note,
@@ -510,7 +542,8 @@ impl Controller {
     }
     #[cfg(not(windows))]
     fn check_import_profile(&self, profile: &Profile) -> Result<()> {
-        self.check_snapshot(&self.snapshot(profile.clone())?)
+        profile.validate()?;
+        self.check_snapshot(&self.unresolved_snapshot(profile.clone())?)
     }
     #[cfg(not(windows))]
     fn import_live_selection(&self) -> Result<String> {
@@ -638,6 +671,56 @@ mod tests {
     }
 
     #[test]
+    fn nodes_only_refresh_creates_lan_fallback_and_retains_an_existing_system_template()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let c = controller(dir.path(), &empty_profile()?)?;
+        let nodes = "proxies: [{name: west, type: socks5, server: 192.0.2.1, port: 1080}]";
+        let mut req = request(&format!(
+            "{nodes}\nrules: ['DOMAIN,site.test,west','MATCH,DIRECT']"
+        ));
+        req.url = Some("https://sub.test/list".into());
+        let mut first = c.imported_profile(&req)?;
+        assert!(first.routes.system.is_empty() && !first.routes.ordinary.is_empty());
+        req.source_id = first.subscription.as_ref().map(|s| s.id.clone());
+        req.url = None;
+        req.refresh = true;
+        req.data = nodes.into();
+        private_write(c.profile_location(), &serde_json::to_vec(&first)?)?;
+        let next = c.imported_profile(&req)?;
+        assert_eq!(next.fallback, "selected");
+        assert!(next.routes.ordinary.is_empty());
+        assert!(next.routes.system.iter().any(|r| r.outbound == "direct" && r.domain_suffix.iter().any(|s| s == "home.arpa")));
+        assert!(next.routes.system.contains(&Rule::lan_addresses()));
+        first.routes.system =
+            serde_json::from_value(json!([{"domain":["custom.test"], "outbound":"direct"}]))?;
+        private_write(c.profile_location(), &serde_json::to_vec(&first)?)?;
+        assert!(c.imported_profile(&req)?.routes.system == first.routes.system);
+        Ok(())
+    }
+
+    #[test]
+    fn preview_counts_the_sidecar_rules_that_will_reach_the_kernel() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let c = controller(dir.path(), &empty_profile()?)?;
+        let req = request(
+            "proxies: [{name: west, type: socks5, server: 192.0.2.1, port: 1080}]\nrules: ['DOMAIN,site.test,west','MATCH,DIRECT']",
+        );
+        let before = c.preview_import(&req)?;
+        assert_eq!(before["issues"], json!([]));
+        private_write(&c.corp_path(), br#"{"domain_suffix":["corp.test"],"ip_cidr":[],"direct_domain_suffix":["public.test"]}"#)?;
+        let after = c.preview_import(&req)?;
+        assert_eq!(after["issues"], json!([]));
+        assert_eq!(after["internal_rules"], 3);
+        assert_eq!(
+            after["effective_rules"],
+            before["effective_rules"].as_u64().unwrap() + 3
+        );
+        assert!(c.imported_profile(&req)?.routes.internal.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn original_subscription_refresh_keeps_local_services_and_legacy_rule_identity() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let c = controller(dir.path(), &empty_profile()?)?;
@@ -647,7 +730,7 @@ mod tests {
         req.url = Some("https://sub.test/nodes".into());
         let mut current = c.imported_profile(&req)?;
         current.service_groups = Some(BTreeMap::from([("Models".into(), "west".into())]));
-        current.local_rules =
+        current.routes.personal =
             serde_json::from_value(json!([{"domain":["mine.test"],"outbound":"Models"}]))?;
         private_write(c.profile_location(), &serde_json::to_vec(&current)?)?;
         req.refresh = true;
@@ -662,10 +745,10 @@ mod tests {
             .replace("original.test,west", "original.test,Models");
         let next = c.imported_profile(&req)?;
         assert_eq!(next.service_groups, current.service_groups);
-        assert_eq!(next.local_rules[0].outbound, "service:Models");
+        assert_eq!(next.routes.personal[0].outbound, "service:Models");
         let rendered = next.with_services()?;
-        assert_eq!(rendered.local_rules[0].outbound, "wayloom-Models-1");
-        assert_eq!(rendered.rules[0].outbound, "Models");
+        assert_eq!(rendered.routes.personal[0].outbound, "wayloom-Models-1");
+        assert_eq!(rendered.routes.ordinary[0].outbound, "Models");
         Ok(())
     }
 
@@ -787,8 +870,11 @@ rules:
         );
         let candidate = c.import_candidate(&req)?;
         assert!(candidate.issues.is_empty(), "{:?}", candidate.issues);
-        assert_eq!(candidate.profile.rules[0].no_resolve, Some(true));
-        assert_eq!(candidate.profile.rules[1].domain_keyword, ["office"]);
+        assert_eq!(candidate.profile.routes.ordinary[0].no_resolve, Some(true));
+        assert_eq!(
+            candidate.profile.routes.ordinary[1].domain_keyword,
+            ["office"]
+        );
         let preview = c.preview_import(&req)?;
         assert_eq!(preview["nodes"], 5);
         assert_eq!(preview["issues"], json!([]));
@@ -861,10 +947,11 @@ rules:
         req.template = Template::China;
         let mut first = c.import_candidate(&req)?.profile;
         assert!(first.nodes.iter().any(|n| n.tag == "corplink"));
-        assert!(first.local_rules == p.local_rules);
+        assert!(first.routes.personal == p.routes.personal);
         assert_eq!(first.mixed_port, 4777);
         assert_eq!(first.real_ip_domains, p.real_ip_domains);
         first.groups[0].selected = "direct".into();
+        first.routes.system[0].label = "当前系统模板".into();
         private_write(c.profile_location(), &serde_json::to_vec(&first)?)?;
         assert_eq!(c.subscription_url(None)?, "https://sub.example/path");
         req.refresh = true;
@@ -881,14 +968,16 @@ rules:
             Some("https://sub.example/path")
         );
         assert!(refreshed.issues.is_empty());
-        assert!(refreshed.profile.local_rules == p.local_rules);
+        assert!(refreshed.profile.routes.personal == p.routes.personal);
         assert_eq!(refreshed.profile.real_ip_domains, p.real_ip_domains);
         assert_eq!(refreshed.profile.groups[0].selected, "direct");
         assert_eq!(refreshed.profile.fallback, "selected");
+        assert!(refreshed.profile.routes.system == first.routes.system);
         assert!(
             refreshed
                 .profile
-                .rules
+                .routes
+                .system
                 .iter()
                 .any(|r| r.rule_set.iter().any(|t| t == "geoip-builtin-cn"))
         );
@@ -1024,29 +1113,41 @@ rules:
         let dir = tempfile::tempdir()?;
         let mut local = empty_profile()?;
         local.lan_probe_domains = vec!["printer.mine.test".into()];
-        local.local_rules =
+        local.routes.internal =
+            serde_json::from_value(json!([{"domain":["intranet.test"],"outbound":"direct"}]))?;
+        local.routes.system =
+            serde_json::from_value(json!([{"domain":["system.test"],"outbound":"direct"}]))?;
+        local.routes.personal =
             serde_json::from_value(json!([{"domain":["mine.test"],"outbound":"direct"}]))?;
         let c = controller(dir.path(), &local)?;
         let mut remote = empty_profile()?;
         remote.lan_probe_domains = vec!["provider.test".into()];
+        remote.routes.internal =
+            serde_json::from_value(json!([{"domain":["from-provider.test"],"outbound":"direct"}]))?;
         remote.nodes = serde_json::from_value(json!([{"tag":"a","server":"a.test","port":1080}]))?;
-        remote.local_rules =
+        remote.routes.personal =
             serde_json::from_value(json!([{"domain":["provider.test"],"outbound":"a"}]))?;
         let mut req = request(&serde_json::to_string(&remote)?);
         req.url = Some("https://a.test/feed".into());
         let first = c.import_candidate(&req)?.profile;
         assert_eq!(first.lan_probe_domains, local.lan_probe_domains);
-        assert!(first.local_rules == local.local_rules);
-        assert!(first.rules == remote.local_rules);
+        assert!(first.routes.personal == local.routes.personal);
+        assert!(first.routes.ordinary == remote.routes.ordered().cloned().collect::<Vec<_>>());
+        assert!(first.routes.internal == local.routes.internal);
+        assert!(first.routes.system == local.routes.system);
         private_write(c.profile_location(), &serde_json::to_vec(&first)?)?;
         req.source_id = first.subscription.as_ref().map(|s| s.id.clone());
-        remote.local_rules.clear();
+        remote.routes.personal.clear();
+        remote.routes.internal.clear();
         req.data = serde_json::to_string(&remote)?;
         req.url = None;
         req.refresh = true;
         let refreshed = c.import_candidate(&req)?;
         assert_eq!(refreshed.profile.lan_probe_domains, local.lan_probe_domains);
-        assert!(refreshed.profile.rules.is_empty() && refreshed.issues.is_empty());
+        assert!(refreshed.profile.routes.ordinary.is_empty() && refreshed.issues.is_empty());
+        assert!(refreshed.profile.routes.personal == local.routes.personal);
+        assert!(refreshed.profile.routes.internal == local.routes.internal);
+        assert!(refreshed.profile.routes.system == local.routes.system);
         let mut other = request("proxies: [{type: http, name: b, server: b.test, port: 80}]");
         other.url = Some("https://b.test/feed".into());
         let changed = c.import_candidate(&other)?;

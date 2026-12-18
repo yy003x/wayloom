@@ -8,7 +8,7 @@ use std::{
 
 pub(crate) const SERVICES: [&str; 5] = ["Anthropic", "Models", "General", "Leisure", "Checks"];
 static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../config/sing-box/service-rules.json"))
+    serde_json::from_str(include_str!("../../../config/sing-box/system_rules.json"))
         .expect("内置服务规则必须是有效的 Rule 数组")
 });
 
@@ -49,7 +49,7 @@ impl Profile {
             .into_iter()
             .map(|(name, tag)| (tag, format!("service:{name}")))
             .collect();
-        for rule in self.local_rules.iter_mut().chain(&mut self.rules) {
+        for rule in self.routes.ordered_mut() {
             if let Some(stable) = names.get(&rule.outbound) {
                 rule.outbound.clone_from(stable);
             }
@@ -92,11 +92,7 @@ impl Profile {
             .map(|n| n.tag.clone())
             .unwrap_or_else(|| free_tag(&mut used, "corplink"));
         if corp.is_none()
-            && (p
-                .local_rules
-                .iter()
-                .chain(&p.rules)
-                .any(|r| r.outbound == corp_tag)
+            && (p.routes.ordered().any(|r| r.outbound == corp_tag)
                 || p.fallback == corp_tag
                 || p.groups.iter().any(|g| g.outbounds.contains(&corp_tag))
                 || RULES.iter().any(|r| r.outbound == "corplink"))
@@ -123,7 +119,7 @@ impl Profile {
                 url_test: None,
             });
         }
-        for rule in p.local_rules.iter_mut().chain(&mut p.rules) {
+        for rule in p.routes.ordered_mut() {
             if let Some(name) = rule.outbound.strip_prefix("service:") {
                 let tag = aliases
                     .get(name)
@@ -131,7 +127,7 @@ impl Profile {
                 rule.outbound.clone_from(tag);
             }
         }
-        p.rules.extend(RULES.iter().cloned().map(|mut r| {
+        p.routes.system.extend(RULES.iter().cloned().map(|mut r| {
             if r.outbound == "corplink" {
                 r.outbound.clone_from(&corp_tag);
             } else if let Some(tag) = aliases.get(r.outbound.as_str()) {

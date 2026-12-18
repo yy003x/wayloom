@@ -118,7 +118,7 @@ mod tests {
                       {"tag":"auto","outbounds":["a","b"],"selected":"a"}]
         }))?;
         assert_eq!(p.exit_ip_targets(), ["region"]);
-        p.rules.clear();
+        p.routes.ordinary.clear();
         p.selected = Some("direct".into());
         p.fallback = "p".into();
         assert_eq!(p.exit_ip_targets(), ["p"]);

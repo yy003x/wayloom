@@ -15,12 +15,9 @@ impl Profile {
             RoutingMode::Rule => {}
         }
         let mut routed = Vec::new();
-        for tag in std::iter::once(self.fallback.as_str()).chain(
-            self.local_rules
-                .iter()
-                .chain(&self.rules)
-                .map(|r| r.outbound.as_str()),
-        ) {
+        for tag in std::iter::once(self.fallback.as_str())
+            .chain(self.routes.ordered().map(|r| r.outbound.as_str()))
+        {
             if !tag.is_empty() && tag != "direct" && !routed.contains(&tag) {
                 routed.push(tag);
             }

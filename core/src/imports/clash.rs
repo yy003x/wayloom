@@ -275,7 +275,7 @@ fn routing(line: &str, names: &Names, p: &mut Profile) -> Result<bool> {
         if r.has_address_condition() {
             r.no_resolve = Some(no_resolve || r.no_resolve == Some(true));
         }
-        p.rules.push(r);
+        p.routes.ordinary.push(r);
     }
     Ok(false)
 }

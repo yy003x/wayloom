@@ -21,6 +21,11 @@ pub(crate) enum PanelEdit {
         domains: String,
         cidrs: String,
     },
+    SaveCorpRules(crate::corplink::CorpEdit),
+    CopyCorpRule {
+        field: String,
+        value: String,
+    },
     ImportCorpRules {
         tag: String,
         rules: crate::corplink::CorpRules,
@@ -32,8 +37,46 @@ pub(crate) enum PanelEdit {
 }
 
 impl PanelEdit {
+    pub(crate) fn merge_personal(self, ctl: &crate::Controller) -> Result<Profile> {
+        let replace = matches!(&self, Self::Replace { .. });
+        let current = ctl.profile_text()?;
+        let mut p = self.merge(&current)?;
+        if !replace {
+            return Ok(p);
+        }
+        let path = ctl.corp_path();
+        if path.try_exists()? {
+            // JSON 编辑器只展示个人字段；原生客户端也可能原样回传待迁移的旧清单。
+            let old = serde_json::from_str::<config::RuleLists>(&current)
+                .map(|v| v.internal)
+                .unwrap_or_default();
+            ensure!(
+                p.routes.internal.is_empty()
+                    || p.routes
+                        .internal
+                        .iter()
+                        .map(config::Rule::with_implicit_route)
+                        .eq(old.iter().map(config::Rule::with_implicit_route)),
+                "请在「飞连内网」编辑 corplink-rules.json"
+            );
+            p.routes.internal = old;
+            let mut effective = p.clone();
+            crate::Controller::overlay_corp(&mut effective, &path)?;
+            effective.validate()?;
+        } else {
+            p.validate()?;
+        }
+        Ok(p)
+    }
+
     pub(crate) fn merge(self, current: &str) -> Result<Profile> {
         match self {
+            Self::SaveCorpRules(_) => anyhow::bail!("独立内网规则需要由配置保存事务处理"),
+            Self::CopyCorpRule { field, value } => {
+                let mut p: Profile = serde_json::from_str(current)?;
+                p.copy_corp_rule(&field, value)?;
+                Ok(p)
+            }
             Self::Changes {
                 tun,
                 system_proxy,
@@ -98,7 +141,6 @@ impl PanelEdit {
                 );
                 let mut candidate: Profile = serde_json::from_str(&text)?;
                 candidate.stabilize_service_rules();
-                candidate.validate()?;
                 Ok(candidate)
             }
         }
@@ -138,15 +180,16 @@ mod tests {
         p.nodes = serde_json::from_value(json!([{"tag":"n","server":"localhost","port":1081}]))?;
         p.groups = serde_json::from_value(json!([
             {"tag":"a","outbounds":["n"],"selected":"n"}, {"tag":"b","outbounds":["n"],"selected":"n"}]))?;
-        p.rules = serde_json::from_value(json!([{"network":"tcp","outbound":"selected"}]))?;
+        p.routes.ordinary =
+            serde_json::from_value(json!([{"network":"tcp","outbound":"selected"}]))?;
         let enable = |p: &Profile| -> Result<Profile> {
             serde_json::from_value::<PanelEdit>(json!({"changes":{"enable_service_groups":true}}))?
                 .merge(&serde_json::to_string(p)?)
         };
         let mut next = enable(&p)?;
         assert_eq!(next.default_selection(), p.default_selection());
-        assert!(next.rules == p.rules);
-        assert!(next.with_services()?.rules.len() > next.rules.len());
+        assert!(next.routes.ordinary == p.routes.ordinary);
+        assert!(!next.with_services()?.routes.system.is_empty());
         next.select_service("Anthropic", "n".into())?;
         assert_eq!(enable(&next)?.service_groups, next.service_groups);
         Ok(())

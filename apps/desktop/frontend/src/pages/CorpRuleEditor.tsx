@@ -1,0 +1,178 @@
+import { useEffect, useRef, useState } from 'react'
+import { action, call, describe } from '../api'
+import { SectionTitle, useDesk, useDraft } from '../components/Workspace'
+
+const labels = {
+  domain: '精确域名',
+  domain_suffix: '域名后缀',
+  ip_cidr: 'IP 网段',
+  direct_domain_suffix: '直连后缀'
+}
+type Field = keyof typeof labels
+type Rules = Record<Field, string[]>
+interface RuleDocument {
+  text: string
+  base: string
+  path: string
+  exists: boolean
+  issue?: string
+  pending_migration?: boolean
+}
+const fields = Object.keys(labels) as Field[]
+const maxBytes = 256 * 1024
+function pretty(rules: Rules) {
+  const text = JSON.stringify(rules, null, 2)
+  return new TextEncoder().encode(text).length <= maxBytes ? text : JSON.stringify(rules)
+}
+const read = () => action<RuleDocument>('corp-rules-read')
+
+function formRules(text: string): Rules | undefined {
+  try {
+    const value = JSON.parse(text.replace(/^\uFEFF/, ''))
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return
+    if (Object.keys(value).some(k => !Object.hasOwn(labels, k))) return
+    for (const key of fields) {
+      const items = value[key]
+      if (items === undefined && (key === 'domain' || key === 'direct_domain_suffix')) continue
+      if (!Array.isArray(items) || !items.every(item => typeof item === 'string')) return
+    }
+    return { domain: [], direct_domain_suffix: [], ...value }
+  } catch {
+    return undefined
+  }
+}
+
+function changes(before: Rules, after: Rules) {
+  return fields.flatMap(key => {
+    const oldValues = new Set(before[key].filter(Boolean))
+    const newValues = new Set(after[key].filter(Boolean))
+    const removed = [...oldValues].filter(v => !newValues.has(v))
+    const added = [...newValues].filter(v => !oldValues.has(v))
+    return [
+      ...removed.map(v => '− ' + labels[key] + ' · ' + v),
+      ...added.map(v => '+ ' + labels[key] + ' · ' + v)
+    ]
+  })
+}
+
+export function CorpRuleEditor({ active, viaCorp }: { active: boolean; viaCorp: boolean }) {
+  const { busy, perform } = useDesk()
+  const [doc, setDoc] = useState<RuleDocument>()
+  const [text, setText] = useState('')
+  const [jsonMode, setJsonMode] = useState(false)
+  const [incoming, setIncoming] = useState<Rules>()
+  const [error, setError] = useState('')
+  const [copy, setCopy] = useState('')
+  const [tag, setTag] = useState('internal-rules-v1.0.1')
+  const [token, setToken] = useState('')
+  const file = useRef<HTMLInputElement>(null)
+  const dirty = !!doc && text !== doc.text
+  const editing = useRef(false)
+  editing.current = dirty || !!incoming
+  useDraft('corp-rules', editing.current)
+  function load(value: RuleDocument) {
+    setDoc(value)
+    setText(value.text)
+    setIncoming(undefined)
+    setCopy('')
+    setError(value.issue || '')
+    if (!formRules(value.text)) setJsonMode(true)
+  }
+  useEffect(() => {
+    if (!active || editing.current) return
+    let live = true
+    void read().then(value => { if (live && !editing.current) load(value) })
+      .catch(e => { if (live) setError(describe(e)) })
+    return () => { live = false }
+  }, [active])
+  const draft = formRules(text)
+  const parsed = incoming || draft
+  const saved = doc && formRules(doc.text)
+  const baseline = draft ?? saved
+  const delta = incoming && baseline ? changes(baseline, incoming) : undefined
+  function edit(next: string) {
+    setText(next)
+    setError('')
+    setIncoming(undefined)
+  }
+  async function preview(source: Promise<string>) {
+    const rules = await action<Rules>('corp-rules-validate', await source)
+    // 导入始终先展示相对当前草稿的差异；取消时仍能继续原来的编辑。
+    setIncoming(rules)
+    setError('')
+  }
+  const save = () => perform(async () => {
+    if (!doc) return
+    let candidate = incoming ? pretty(incoming) : text
+    if (!jsonMode && parsed) {
+      const clean = { ...parsed }
+      for (const k of fields) clean[k] = clean[k].map(s => s.trim()).filter(Boolean)
+      candidate = pretty(clean)
+    }
+    try {
+      const msg = await action<string>('corp-rules-save', { base: doc.base, text: candidate })
+      load(await read())
+      return msg
+    } catch (e) { setError(describe(e)); throw e }
+  }, true)
+  return <section>
+    <SectionTitle title="内网分流规则" subtitle={doc?.path || 'corplink-rules.json'} icon="signpost-split" tone="violet" />
+    {error && <p role="alert">{error}</p>}
+    {doc?.pending_migration && <p role="alert">独立文件和旧配置中都有内网清单。保存后将采用本页清单，并移除旧副本。</p>}
+    {!doc ? <button disabled={busy} onClick={() => perform(async () => load(await read()))}>重新读取规则</button> : <>
+      <label className="field">GitLab 规则标签<input value={tag} disabled={busy} onChange={e => setTag(e.target.value)} /></label>
+      <label className="field">GitLab 仓库读取令牌（仅本次使用）<input type="password" autoComplete="off" value={token}
+        disabled={busy} onChange={e => setToken(e.target.value)} /></label>
+      <div className="actions">
+        <button disabled={busy || !tag.trim() || !token.trim()} onClick={() => perform(() => {
+          const download = call<string>('FetchCorpRules', tag.trim(), token.trim(), viaCorp)
+          setToken('')
+          return preview(download)
+        })}>从 GitLab 导入</button>
+        <button disabled={busy} onClick={() => file.current?.click()}>导入本地 JSON</button>
+        <input type="file" accept=".json,application/json" hidden ref={file} onChange={e => {
+          const chosen = e.target.files?.[0]; e.target.value = ''
+          if (chosen) void perform(async () => {
+            if (chosen.size > maxBytes) throw new Error('内网规则文件超过 256 KiB')
+            await preview(chosen.text())
+          })
+        }} />
+      </div>
+      {incoming && <div role="region" aria-label="导入差异">
+        <h3>导入预览</h3>
+        {!draft && saved && <p>当前 JSON 草稿无效，以下差异相对于已保存的清单。使用此清单将替换草稿。</p>}
+        {delta === undefined ? <p>草稿和已保存的清单均无法解析，无法比较差异。保存后将采用导入的清单。</p>
+          : delta.length ? <pre>{delta.join('\n')}</pre> : <p>规则条目没有增删。</p>}
+        <div className="actions">
+          <button disabled={busy} onClick={() => { edit(pretty(incoming)) }}>继续编辑此清单</button>
+          <button disabled={busy} onClick={() => setIncoming(undefined)}>取消导入</button>
+        </div>
+      </div>}
+      <label className="field">编辑方式<select value={jsonMode ? 'json' : 'form'} disabled={busy || !!incoming}
+        onChange={e => { setJsonMode(e.target.value === 'json') }}>
+        <option value="form" disabled={!parsed}>表单</option><option value="json">JSON</option>
+      </select></label>
+      {jsonMode ? <label className="field">规则 JSON<textarea rows={14} value={incoming ? pretty(incoming) : text} spellCheck={false}
+        disabled={busy || !!incoming} onChange={e => edit(e.target.value)} /></label> :
+        parsed && fields.map(k => <label key={k} className="field">{labels[k]}（每行一项）
+          <textarea rows={3} spellCheck={false} value={parsed[k].join('\n')} disabled={busy || !!incoming}
+            onChange={e => edit(pretty({ ...parsed, [k]: e.target.value.split('\n') }))} />
+        </label>)}
+      <div className="actions">
+        <button className="primary" disabled={busy || (!dirty && !incoming && doc.exists && !doc.pending_migration)} onClick={save}>保存并应用</button>
+        <button disabled={busy} onClick={() => perform(async () => load(await read()))}>{dirty || incoming ? '放弃草稿并重新读取' : '重新读取'}</button>
+      </div>
+      {saved && fields.some(k => saved[k].length) && <div className="actions">
+        <label className="field">复制已保存的条目<select value={copy} disabled={busy} onChange={e => setCopy(e.target.value)}>
+          <option value="">选择一项</option>
+          {fields.map(k => <optgroup key={k} label={labels[k]}>{[...new Set(saved[k])].map(v =>
+            <option key={v} value={JSON.stringify([k,v])}>{v}</option>)}</optgroup>)}
+        </select></label>
+        <button disabled={busy || !copy} onClick={() => perform(async () => {
+          const [field,value] = JSON.parse(copy) as [Field,string]
+          return action<string>('edit', { copy_corp_rule: { field, value } })
+        }, true)}>复制为个人规则</button>
+      </div>}
+    </>}
+  </section>
+}

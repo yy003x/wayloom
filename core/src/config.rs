@@ -1,6 +1,8 @@
 mod lan;
 mod lookup;
+mod rule_lists;
 mod services;
+pub use rule_lists::RuleLists;
 pub(crate) use services::SERVICES;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -48,9 +50,8 @@ pub struct Profile {
     pub groups: Vec<Group>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_groups: Option<BTreeMap<String, String>>,
-    pub rules: Vec<Rule>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub local_rules: Vec<Rule>,
+    #[serde(flatten)]
+    pub routes: RuleLists,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription: Option<crate::imports::Subscription>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -231,6 +232,13 @@ pub struct Rule {
 }
 
 impl Rule {
+    pub(crate) fn with_implicit_route(&self) -> Self {
+        Self {
+            action: self.action.clone().filter(|action| action != "route"),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn lan_addresses() -> Self {
         Self {
             label: "局域网".into(),
@@ -311,7 +319,7 @@ impl Snapshot {
     }
 }
 
-fn domain(name: &str) -> bool {
+pub(crate) fn domain(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 253
         && name.trim_end_matches('.').split('.').all(|label| {
@@ -547,7 +555,7 @@ impl Profile {
                 && tags.contains(self.fallback.as_str()),
             "默认或选中出口不存在"
         );
-        for (index, r) in self.local_rules.iter().chain(&self.rules).enumerate() {
+        for (index, r) in self.routes.ordered().enumerate() {
             let priority = index + 1;
             ensure!(
                 match r.action.as_deref() {
@@ -665,14 +673,10 @@ impl Snapshot {
         let resolved = self.profile.with_services()?;
         let p = resolved.as_ref();
         p.validate_resolved()?;
-        let combined;
-        let active_rules: &[Rule] = if !p.mode.is_rule() {
-            &[]
-        } else if p.local_rules.is_empty() {
-            &p.rules
+        let active_rules: Vec<_> = if p.mode.is_rule() {
+            p.routes.ordered().collect()
         } else {
-            combined = [p.local_rules.as_slice(), p.rules.as_slice()].concat();
-            &combined
+            Vec::new()
         };
         let fallback = p.effective_fallback();
         let mut dns_servers = Vec::new();
@@ -737,7 +741,7 @@ impl Snapshot {
             .iter()
             .map(|name| name.trim_end_matches('.').to_ascii_lowercase())
             .collect();
-        if !probe_names.is_empty() && active_rules.iter().any(Rule::is_lan_template) {
+        if !probe_names.is_empty() && active_rules.iter().any(|r| r.is_lan_template()) {
             dns_rules.extend(lan::dns_rules(&probe_names));
         }
         let mut uses_real_ip_domains = false;

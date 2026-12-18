@@ -46,8 +46,8 @@ func (b backendClient) run(ctx context.Context, action string, input []byte) ([]
 	return out, nil
 }
 
-func (b backendClient) speed(ctx context.Context, request json.RawMessage, progress func(json.RawMessage)) (json.RawMessage, error) {
-	cmd := exec.CommandContext(ctx, b.cli, "desktop", "speed-stream")
+func (b backendClient) stream(ctx context.Context, operation string, request json.RawMessage, progress func(json.RawMessage)) (json.RawMessage, error) {
+	cmd := exec.CommandContext(ctx, b.cli, "desktop", operation+"-stream")
 	hideConsole(cmd)
 	cmd.Stdin = bytes.NewReader(request)
 	var diagnostics bytes.Buffer
@@ -92,10 +92,10 @@ func (b backendClient) speed(ctx context.Context, request json.RawMessage, progr
 		if json.Unmarshal(diagnostics.Bytes(), &failure) == nil && failure.Code != "" {
 			return nil, &failure
 		}
-		return nil, fmt.Errorf("测速进程退出: %w", err)
+		return nil, fmt.Errorf("%s 进程退出: %w", operation, err)
 	}
 	if result == nil {
-		return nil, errors.New("测速进程没有返回结果")
+		return nil, fmt.Errorf("%s 进程没有返回结果", operation)
 	}
 	return result, nil
 }

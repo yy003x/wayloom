@@ -58,13 +58,22 @@ impl Controller {
     pub fn panel_state(&self) -> Result<serde_json::Value> {
         let _lock = self.lock()?;
         let text = self.profile_text()?;
-        let (accounts, issue) = match serde_json::from_str(&text) {
-            Ok(profile) => (Self::accounts_for(&profile)?, None),
-            Err(e) => (BTreeMap::new(), Some(e.to_string())),
+        let (accounts, rules, issue) = match serde_json::from_str::<Profile>(&text) {
+            Ok(mut profile) => match Self::overlay_corp(&mut profile, &self.corp_path())
+                .and_then(|_| profile.with_services())
+            {
+                Ok(effective) => (
+                    Self::accounts_for(&profile)?,
+                    serde_json::to_value(effective.routes.ordered().collect::<Vec<_>>())?,
+                    None,
+                ),
+                Err(e) => (BTreeMap::new(), serde_json::json!([]), Some(e.to_string())),
+            },
+            Err(e) => (BTreeMap::new(), serde_json::json!([]), Some(e.to_string())),
         };
         Ok(
             serde_json::json!({"text":text,"path":self.profile_location(),"accounts":accounts,
-            "revision":crate::profile_revision(&text),"issue":issue}),
+            "revision":crate::profile_revision(&text),"ordered_rules":rules,"issue":issue}),
         )
     }
 

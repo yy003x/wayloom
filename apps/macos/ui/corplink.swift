@@ -14,6 +14,7 @@ private struct CorpLinkStatus: Decodable {
   let company: String
   let method: CorpLinkLogin?
   let notice: String
+  var started: Bool { container == "running" || container == "restarting" }
 }
 
 @MainActor final class CorpLinkModel: ObservableObject {
@@ -119,7 +120,7 @@ struct CorpLinkView: View {
     case "pending": return .pending
     case "failed": return .failed
     case "connecting": return .connecting
-    default: return status.container == "running" ? .connecting : .stopped
+    default: return status.started ? .connecting : .stopped
     }
   }
 
@@ -363,12 +364,12 @@ struct CorpLinkView: View {
           if status.configured { Task { await model.change(start: true) } }
           else { connect(editing: false) }
         } label: {
-          Label("启动飞连", systemImage: "play.fill")
+          Label(status.started ? "飞连已启动" : "启动飞连", systemImage: "play.fill")
         }
         .buttonStyle(ProminentActionStyle())
         .accessibilityIdentifier("corplink-start")
         .disabled(
-          changingCompany || status.method == nil || status.container == "running" || (!status.configured && !loginComplete))
+          changingCompany || status.method == nil || status.started || (!status.configured && !loginComplete))
 
         Button {
           Task { await model.change(start: false) }

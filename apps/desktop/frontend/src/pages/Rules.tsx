@@ -37,7 +37,7 @@ export default function RulesPage({ active }: { active: boolean }) {
   const [lookup, setLookup] = useState<{ key: string; result?: Lookup; error?: string }>()
   const inFlight = useRef<Promise<Lookup> | null>(null)
   const host = domainQuery.trim().toLowerCase().replace(/\.$/, '')
-  const revision = p?.revision
+  const revision = p?.rule_revision
   const key = JSON.stringify([host, network, revision])
   useEffect(() => {
     if (!host || !active || !revision) return
@@ -74,11 +74,13 @@ export default function RulesPage({ active }: { active: boolean }) {
     priority: i + 1,
     number: '#' + (i + 1),
     source:
-      i < p.local_rules.length
-        ? '个人优先'
-        : i < p.local_rules.length + p.ordinary_rule_count
-          ? '普通规则'
-          : '内置规则',
+      i < p.personal_rule_count
+        ? '个人规则'
+        : i < p.local_rules.length
+          ? '飞连内网 · corplink-rules.json'
+          : i < p.local_rules.length + p.ordinary_rule_count
+            ? '导入规则'
+            : '系统规则',
     title: String(r.label || '分流规则'),
     criteria: Object.entries(fields)
       .filter(([k]) => r[k] != null)
@@ -167,6 +169,7 @@ export default function RulesPage({ active }: { active: boolean }) {
         {host && (
           <small>按已保存规则推断。依赖 DNS、远程规则集或系统入口的转发，以实际连接为准。</small>
         )}
+        {first?.source.startsWith('飞连内网') && <button onClick={() => navigate('corp')}>去飞连内网编辑</button>}
       </section>
       <section>
         <SectionTitle
@@ -178,7 +181,8 @@ export default function RulesPage({ active }: { active: boolean }) {
           }
           icon="card-list"
         >
-          <button onClick={() => openConfig('editor', 'local_rules')}>编辑个人规则</button>
+          <button onClick={() => openConfig('editor', 'rules')}>编辑个人规则</button>
+          <button onClick={() => navigate('corp')}>编辑内网规则</button>
         </SectionTitle>
         <div className="row">
           <Select

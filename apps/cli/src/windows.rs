@@ -105,6 +105,10 @@ fn run() -> Result<()> {
         });
     }
     match args.as_slice() {
+        ["corp-rules-init"] => {
+            println!("{}", Controller::open()?.initialize_corp_document()?);
+            return Ok(());
+        }
         ["status"] | ["status", "--json"] => return desktop::run("status"),
         ["sing-box", action @ ("start" | "stop" | "logs")] => return desktop::run(action),
         ["profile-path"] => {
@@ -134,15 +138,36 @@ fn run() -> Result<()> {
         .read_to_string(&mut input)?;
     ensure!(input.len() <= 42 << 20, "输入过大");
     match args.as_slice() {
-        ["render", profile, target, ipv6, loopback] => Controller {
+        ["corp-rules-prepare", profile, dir] => Controller {
             profile_path: PathBuf::from(profile),
         }
-        .render_to(
-            Path::new(target),
-            input.trim().to_owned(),
-            ipv6.parse()?,
+        .prepare_corp_files(&input, Path::new(dir)),
+        [
+            op @ ("render" | "render-context"),
+            profile,
+            target,
+            ipv6,
             loopback,
-        ),
+            extra @ ..,
+        ] if extra.len() <= 1 => {
+            let active = Controller {
+                profile_path: PathBuf::from(profile),
+            }
+            .render_to(
+                Path::new(target),
+                input.trim().to_owned(),
+                ipv6.parse()?,
+                loopback,
+                &extra
+                    .first()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| Path::new(profile).with_file_name("corplink-rules.json")),
+            )?;
+            if *op == "render-context" {
+                println!("{}", serde_json::to_string(&active)?);
+            }
+            Ok(())
+        }
         ["edit", profile, target] | ["credential", profile, target] => Controller {
             profile_path: PathBuf::from(profile),
         }

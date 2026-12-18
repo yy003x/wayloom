@@ -92,7 +92,17 @@ impl Controller {
         )?)
     }
     pub fn panel_update(&self, input: &str) -> Result<String> {
-        self.platform_call("edit", input.as_bytes())
+        use crate::edit::PanelEdit;
+        match serde_json::from_str::<PanelEdit>(input)? {
+            PanelEdit::ImportCorpRules { rules, .. } => {
+                let change = serde_json::json!({"base":self.corp_document()?["base"], "text":serde_json::to_string(&rules)?});
+                self.platform_call("corp-rules-save", &serde_json::to_vec(&change)?)
+            }
+            PanelEdit::SaveCorpRules(change) => {
+                self.platform_call("corp-rules-save", &serde_json::to_vec(&change)?)
+            }
+            _ => self.platform_call("edit", input.as_bytes()),
+        }
     }
     pub fn update_password(&self, tag: &str, account: &str, value: Option<&str>) -> Result<()> {
         self.platform_call(
@@ -154,7 +164,7 @@ impl Controller {
             )?;
             p
         } else {
-            serde_json::from_str::<crate::edit::PanelEdit>(input)?.merge(&current)?
+            serde_json::from_str::<crate::edit::PanelEdit>(input)?.merge_personal(self)?
         };
         private_write(target, &serde_json::to_vec_pretty(&p)?)
     }
@@ -163,16 +173,30 @@ impl Controller {
         private_write(target, &serde_json::to_vec_pretty(&candidate)?)
     }
 
+    pub fn prepare_corp_files(&self, input: &str, dir: &Path) -> Result<()> {
+        let (profile, text, update_profile) =
+            self.prepare_corp_edit(serde_json::from_str(input)?)?;
+        let personal = if update_profile {
+            Self::separate_profile_bytes(&profile)?
+        } else {
+            fs::read(self.profile_location())?
+        };
+        private_write(&dir.join("profile.json"), &personal)?;
+        private_write(&dir.join("corplink-rules.json"), text.as_bytes())
+    }
+
     pub fn render_to(
         &self,
         target: &Path,
         secret: String,
         ipv6: bool,
         loopback: &str,
-    ) -> Result<()> {
+        rules_path: &Path,
+    ) -> Result<Profile> {
         let mut profile = self.profile()?;
+        Self::overlay_corp(&mut profile, rules_path)?;
         // 用户代理设置由桌面进程单独保存和释放。内核只负责转发。
-        profile.system_proxy = false;
+        let system_proxy = std::mem::take(&mut profile.system_proxy);
         let snapshot = Snapshot {
             profile,
             secret,
@@ -184,6 +208,9 @@ impl Controller {
         if snapshot.profile.tun {
             cfg["inbounds"][1]["interface_name"] = "Wayloom".into();
         }
-        private_write(target, &serde_json::to_vec(&cfg)?)
+        private_write(target, &serde_json::to_vec(&cfg)?)?;
+        let mut active = snapshot.profile;
+        active.system_proxy = system_proxy;
+        Ok(active)
     }
 }

@@ -13,15 +13,14 @@
     {"tag": "corplink", "server": "127.0.0.1", "port": 1080},
     {"tag": "public-proxy", "server": "proxy.example.com", "port": 1080}
   ],
-  "local_rules": [
+  "system_rules": [],
+  "rules": [
     {"network": "udp", "domain": ["git.example.com"], "action": "reject"},
     {"network": "tcp", "domain": ["git.example.com"], "outbound": "corplink"},
     {"network": "udp", "ip_cidr": ["192.0.2.0/24"], "action": "reject"},
-    {"network": "tcp", "ip_cidr": ["192.0.2.0/24"], "outbound": "corplink"}
-  ],
-  "rules": [
-    {"network": "udp", "rule_set": ["geosite-github"], "action": "reject"},
-    {"rule_set": ["geosite-github"], "outbound": "selected"}
+    {"network": "tcp", "ip_cidr": ["192.0.2.0/24"], "outbound": "corplink"},
+    {"source": "import", "network": "udp", "rule_set": ["geosite-github"], "action": "reject"},
+    {"source": "import", "rule_set": ["geosite-github"], "outbound": "selected"}
   ],
   "selected": "public-proxy",
   "final": "direct"

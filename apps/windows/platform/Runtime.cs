@@ -21,6 +21,7 @@ namespace Wayloom {
         internal static readonly string Cache = Path.Combine(Root,"cache","sing-box");
         internal static readonly string Temp = Path.Combine(Root,"tmp");
         internal static readonly string Profile = Path.Combine(Data,"profile.json");
+        internal static readonly string CorpRules = Path.Combine(Data,"corplink-rules.json");
         internal static JavaScriptSerializer Json { get { return new JavaScriptSerializer { MaxJsonLength=42*1024*1024 }; } }
         internal static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
         internal static readonly string Helper = Path.Combine(Base,"wayloom-cli.exe");
@@ -94,23 +95,60 @@ namespace Wayloom {
                 (n.NetworkInterfaceType==NetworkInterfaceType.Ethernet || n.NetworkInterfaceType==NetworkInterfaceType.Wireless80211) &&
                 n.GetIPProperties().UnicastAddresses.Any(a=>a.Address.AddressFamily==AddressFamily.InterNetworkV6 && !a.Address.IsIPv6LinkLocal));
         }
-        static void Render(string profile,string runtime,string secret) {
-            Run(Helper,new[]{"render",profile,runtime,HasIPv6()?"true":"false",Loopback()},secret);
+        static string Render(string profile,string runtime,string secret,string rules=null,bool snapshot=false) {
+            var args=new List<string>{snapshot?"render-context":"render",profile,runtime,HasIPv6()?"true":"false",Loopback()};
+            if(rules!=null) args.Add(rules);
+            string context=Run(Helper,args.ToArray(),secret);
             Run(Kernel,new[]{"check","-c",runtime});
+            return context;
         }
         static FileStream ProfileLock() {
             return new FileStream(Path.Combine(Service,"profile.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+        }
+        internal static string ReadCorpRules() {
+            using(ProfileLock()) return Run(Helper,new[]{"corp-rules-init"});
         }
         internal static void CheckProfile(string text) {
             string dir=Directory.CreateDirectory(Path.Combine(Temp,Guid.NewGuid().ToString("N"))).FullName;
             try {
                 string candidate=Path.Combine(dir,"profile.json");
                 Write(candidate,text);
+                // 导入预览传入的是已展开的快照，校验过程中不再读取活动目录的清单。
                 Render(candidate,Path.Combine(dir,"check.json"),Guid.NewGuid().ToString("N"));
             } finally { Directory.Delete(dir,true); }
         }
+        internal string SaveCorpRules(string input) {
+            using(ProfileLock()) {
+                string dir=Directory.CreateDirectory(Path.Combine(Temp,Guid.NewGuid().ToString("N"))).FullName;
+                try {
+                    Run(Helper,new[]{"corp-rules-prepare",Profile,dir},input);
+                    string candidate=Path.Combine(dir,"profile.json"), rules=Path.Combine(dir,"corplink-rules.json");
+                    Render(candidate,Path.Combine(dir,"check.json"),Guid.NewGuid().ToString("N"),rules);
+                    string previous=File.ReadAllText(Profile);
+                    string updated=File.ReadAllText(candidate);
+                    string oldRules=File.Exists(CorpRules)?File.ReadAllText(CorpRules):null;
+                    bool running=Running;
+                    Write(CorpRules,File.ReadAllText(rules));
+                    try {
+                        if(updated!=previous) Write(Profile,updated);
+                        if(running) StartLocked(true);
+                    } catch {
+                        if(oldRules==null) File.Delete(CorpRules); else Write(CorpRules,oldRules);
+                        if(updated!=previous) Write(Profile,previous);
+                        throw;
+                    }
+                    return running?"内网规则已应用":"内网规则已保存，启动后生效";
+                } finally { Directory.Delete(dir,true); }
+            }
+        }
         internal void Save(string text) {
-            using(ProfileLock()) SaveLocked(text);
+            using(ProfileLock()) {
+                if(File.Exists(CorpRules)) {
+                    string request=Json.Serialize(new { replace=new { @base=File.ReadAllText(Profile),text=text } });
+                    text=Candidate("edit",request);
+                }
+                SaveLocked(text);
+            }
         }
         internal void ApplyDesktopImport(string request) {
             // 版本核对、内核校验和替换在同一锁内，防止其他会话覆盖已预览的配置。
@@ -120,7 +158,7 @@ namespace Wayloom {
             if (Running) throw new StopRequiredException();
             string candidate=Path.Combine(Temp,"candidate.json"), check=Path.Combine(Temp,"check.json");
             try {
-                Write(candidate,text); Render(candidate,check,Guid.NewGuid().ToString("N"));
+                Write(candidate,text); Render(candidate,check,Guid.NewGuid().ToString("N"),CorpRules);
                 File.Replace(candidate,Profile,null);
             } finally { File.Delete(candidate); File.Delete(check); }
         }
@@ -146,16 +184,14 @@ namespace Wayloom {
         }
         void StartLocked(bool restart) {
             if (Running && !restart) return;
-            var p=Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Profile));
-            bool tun=Convert.ToBoolean(p["tun"]);
-            if (tun && !new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
-                throw new InvalidOperationException("TUN 需要管理员权限。请退出 Wayloom，再右键 Wayloom.exe 选择“以管理员身份运行”。");
             string runtime=Path.Combine(Service,"runtime.json");
             string candidate=Path.Combine(Service,"runtime-"+Guid.NewGuid().ToString("N")+".json");
             string nextToken=Guid.NewGuid().ToString("N");
             try {
                 // 新配置通过真实内核校验后才释放旧服务。恢复时使用原内核快照和原令牌。
-                Render(Profile,candidate,nextToken);
+                var p=Json.Deserialize<Dictionary<string,object>>(Render(Profile,candidate,nextToken,snapshot:true));
+                if (Convert.ToBoolean(p["tun"]) && !new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+                    throw new InvalidOperationException("TUN 需要管理员权限。请退出 Wayloom，再右键 Wayloom.exe 选择“以管理员身份运行”。");
                 var previous=Running ? active : null;
                 string oldConfig=previous==null ? null : File.ReadAllText(runtime);
                 string oldToken=token;

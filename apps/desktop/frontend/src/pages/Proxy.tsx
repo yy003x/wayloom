@@ -8,7 +8,8 @@ import { StatusDot } from '../components/Navigation'
 function activeKernel(status?: Status) {
   return status?.state === 'running' || status?.state === 'local_only'
 }
-function tunLabel(s?: Status) {
+function tunLabel(s?: Status, progress?: string) {
+  if (progress) return progress
   if (s?.tun == null) return '状态未知'
   if (!s.tun) return '已释放'
   return s.tun_ipv6 == null ? '接管中' : s.tun_ipv6 ? 'IPv4 + IPv6' : '仅 IPv4'
@@ -39,7 +40,7 @@ export function ProxyActions() {
 }
 
 function StatusHero() {
-  const { profile: p, status: s, busy, perform } = useDesk()
+  const { profile: p, status: s, busy, perform, tunCloseProgress } = useDesk()
   const port = s?.state === 'stopped' ? p?.mixed_port : s?.mixed_port
   const address = port ? '127.0.0.1:' + port : ''
   const [copied, setCopied] = useState('')
@@ -130,7 +131,7 @@ function StatusHero() {
           <Icon name="globe2" />
           <div>
             <small>TUN</small>
-            <strong>{tunLabel(s)}</strong>
+            <strong>{tunLabel(s, tunCloseProgress)}</strong>
           </div>
         </div>
         <div className="hero-pill">
@@ -173,20 +174,27 @@ function Metric({
 }
 
 export function ProxyPage({ active }: { active: boolean }) {
-  const { profile: p, status: s, helper, busy, perform, navigate, openConfig } = useDesk()
+  const {
+    profile: p, status: s, helper, busy, perform, navigate, openConfig, closeTun, tunCloseProgress
+  } = useDesk()
   const platform = p?.platform === 'windows' ? 'Windows' : p?.platform === 'macos' ? 'macOS' : ''
   const stopped = s?.state === 'stopped'
   const mode = stopped ? p?.mode : s?.mode
   const currentMode = mode ? modes[mode] : '—'
   const running = activeKernel(s)
   const dns = s?.dns_upstream
-  const network = (op: string, value: boolean) =>
-    void perform(() => action<string>(op, value), true)
+  const network = (op: string, value: boolean) => {
+    if (op === 'set-tun' && !value && running && p?.platform === 'macos') {
+      void closeTun()
+    } else {
+      void perform(() => action<string>(op, value), true)
+    }
+  }
   const entries = [
     {
       key: 'set-tun',
       label: 'TUN 虚拟网卡',
-      subtitle: '接管 TCP / UDP，按当前代理模式选择出口',
+      subtitle: tunCloseProgress || '接管 TCP / UDP，按当前代理模式选择出口',
       icon: 'globe2',
       tone: 'mint',
       value: stopped ? p?.tun : s?.tun
@@ -234,7 +242,7 @@ export function ProxyPage({ active }: { active: boolean }) {
           icon="signpost-split"
           tone="violet"
         />
-        <Metric title="TUN" value={tunLabel(s)} detail="虚拟网卡" icon="globe2" tone="mint" />
+        <Metric title="TUN" value={tunLabel(s, tunCloseProgress)} detail="虚拟网卡" icon="globe2" tone="mint" />
         <Metric
           title="系统代理"
           value={systemLabel(s)}
@@ -277,7 +285,7 @@ export function ProxyPage({ active }: { active: boolean }) {
                 <Switch
                   id={row.key}
                   label={row.label}
-                  checked={row.value}
+                  checked={row.key === 'set-tun' && tunCloseProgress ? true : row.value}
                   disabled={blocked}
                   onChange={(v) => network(row.key, v)}
                 />

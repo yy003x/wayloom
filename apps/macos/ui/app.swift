@@ -391,6 +391,7 @@ struct ConnectionRow: Identifiable, Equatable {
       struct PanelState: Decodable {
         let path, text, revision: String
         let accounts: [String: String]
+        let ordered_rules: [RuleDraft]
         let issue: String?
       }
       let output = try await call(["panel-state"])
@@ -405,7 +406,7 @@ struct ConnectionRow: Identifiable, Equatable {
         return
       }
       let edits = keepingModeEdits ? changedSettings : [:]
-      try applyProfile(state.text, accounts: state.accounts)
+      try applyProfile(state.text, accounts: state.accounts, rules: state.ordered_rules)
       speedTests.useProfile(state.revision, subscriptionID: subscription?.id, groups: groups)
       if let value = edits["mode"] as? String, let pending = RoutingMode(rawValue: value) { mode = pending }
       if let value = edits["selected"] as? String, tags.contains(value) { selected = value }
@@ -420,7 +421,7 @@ struct ConnectionRow: Identifiable, Equatable {
     }
   }
 
-  private func applyProfile(_ text: String, accounts: [String: String]) throws {
+  private func applyProfile(_ text: String, accounts: [String: String], rules: [RuleDraft]) throws {
     profile = text
     rawLoaded = true
     let obj: [String: Any]
@@ -471,22 +472,15 @@ struct ConnectionRow: Identifiable, Equatable {
     mode = RoutingMode(rawValue: saved.mode) ?? .rule
     selected = saved.selected
 
-    let rules = (obj["local_rules"] as? [[String: Any]] ?? []) + (obj["rules"] as? [[String: Any]] ?? [])
     rulesUseSelection =
-      fallback == "selected" || rules.contains { $0["outbound"] as? String == "selected" }
+      fallback == "selected" || rules.contains { $0.outbound == "selected" }
     var sections: [RuleSection] = []
     for (index, rule) in rules.enumerated() {
-      let label = rule["label"] as? String ?? ""
+      let label = rule.label
       let entry = RuleEntry(
         id: index,
-        domains: rule["domain"] as? [String] ?? [],
-        suffixes: rule["domain_suffix"] as? [String] ?? [],
-        keywords: rule["domain_keyword"] as? [String] ?? [],
-        cidrs: rule["ip_cidr"] as? [String] ?? [],
-        ruleSets: rule["rule_set"] as? [String] ?? [],
-        network: rule["network"] as? String,
-        action: rule["action"] as? String ?? "route",
-        outbound: rule["outbound"] as? String ?? "")
+        domains: rule.domains, suffixes: rule.suffixes, keywords: rule.keywords, cidrs: rule.cidrs,
+        ruleSets: rule.ruleSets, network: rule.network, action: rule.action, outbound: rule.outbound)
       if sections.last?.label != label {
         sections.append(RuleSection(id: sections.count, label: label, rows: []))
       }

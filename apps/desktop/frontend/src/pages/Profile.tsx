@@ -73,7 +73,7 @@ function Services({ profile: p, ready }: { profile: Profile; ready: boolean }) {
           </button>
         )}
       </SectionTitle>
-      {!enabled && <p>启用后，五组规则排在现有个人规则和普通规则之后。</p>}
+      {!enabled && <p>启用后，五组系统规则排在个人、公司内网和导入规则之后。</p>}
       {p.mode !== 'rule' && (
         <p role="status">当前保存的是{modes[p.mode]}模式，以下分组在规则分流模式使用。</p>
       )}

@@ -77,10 +77,16 @@ try {
         $sample = $speed.results[0]
         if ($LASTEXITCODE -or $sample.delay_ms -lt 1 -or $sample.reused -isnot [bool]) { throw "节点延迟探测失败：$($sample.error)" }
 
-        & $cli desktop start
-        if ($LASTEXITCODE) { throw '共享会话启动 mixed 失败' }
+        $corpPath = Join-Path (Split-Path $profilePath) 'corplink-rules.json'
+        $originalRules = if (Test-Path $corpPath) { [IO.File]::ReadAllText($corpPath) }
         try {
-            $previous = ('null' | & $cli desktop outlets | ConvertFrom-Json).revision
+            [IO.File]::WriteAllText($corpPath, '{"domain_suffix":["corp.test"],"ip_cidr":[]}')
+            & $cli desktop start
+            if ($LASTEXITCODE) { throw '共享会话启动 mixed 失败' }
+            [IO.File]::WriteAllText($corpPath, '{"domain_suffix":[],"ip_cidr":[]}')
+            $active = 'null' | & $cli desktop outlets | ConvertFrom-Json
+            if ($LASTEXITCODE -or $active.selections.target -notcontains 'corplink') { throw '活动出口未保留启动时使用的飞连规则' }
+            $previous = $active.revision
             $cred = @{tag='desktop-import'; account=$desktopProfile.nodes[0].account; password=$null}
             $cred | ConvertTo-Json -Compress | & $cli desktop credential
             if ($LASTEXITCODE) { throw '删除测试节点凭据失败' }
@@ -93,9 +99,14 @@ try {
             if ($LASTEXITCODE) { throw '恢复测试节点凭据失败' }
             & $cli desktop restart
             if ($LASTEXITCODE) { throw '有效配置未能重启' }
-            $current = ('null' | & $cli desktop outlets | ConvertFrom-Json).revision
-            if ($LASTEXITCODE -or !$current -or $current -eq $previous) { throw '成功重启后未建立新会话' }
-        } finally { & $cli desktop stop }
+            $current = 'null' | & $cli desktop outlets | ConvertFrom-Json
+            if ($LASTEXITCODE -or !$current.revision -or $current.revision -eq $previous) { throw '成功重启后未建立新会话' }
+            if ($current.selections.target -contains 'corplink') { throw '重启后诊断仍报告上一会话的飞连出口' }
+        } finally {
+            & $cli desktop stop
+            if ($null -ne $originalRules) { [IO.File]::WriteAllText($corpPath,$originalRules) }
+            elseif (Test-Path $corpPath) { Remove-Item -LiteralPath $corpPath }
+        }
     } else {
         $elapsed = [Diagnostics.Stopwatch]::StartNew()
         $legacy = & $cli status 2>&1 | Out-String

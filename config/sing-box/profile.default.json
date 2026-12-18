@@ -9,5 +9,6 @@
   "nodes": [],
   "service_groups": {},
   "rules": [],
+  "system_rules": [],
   "final": "direct"
 }

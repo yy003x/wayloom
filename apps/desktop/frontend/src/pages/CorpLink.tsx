@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Select } from '@mz-gui/ui-kit'
-import { action, call, describe } from '../api'
+import { action, describe } from '../api'
+import { CorpRuleEditor } from './CorpRuleEditor'
 import { Icon } from '../components/Icon'
 import { SectionTitle, useDesk, useDraft } from '../components/Workspace'
 
 interface Corp {
   state: string
+  can_start: boolean
   configured: boolean
   method: string
   company: string
@@ -32,11 +34,6 @@ export default function CorpPage({ active }: { active: boolean }) {
     [username, setUsername] = useState(''),
     [password, setPassword] = useState(''),
     [url, setUrl] = useState('')
-  const [domains, setDomains] = useState(''),
-    [cidrs, setCidrs] = useState('')
-  const [rulesTag, setRulesTag] = useState('internal-rules-v1.0.1'),
-    [rulesToken, setRulesToken] = useState('')
-  useDraft('corp-routes', !!(domains || cidrs))
   const pending = useRef<Promise<Corp> | null>(null)
   const read = useCallback(() => {
     if (!pending.current)
@@ -95,12 +92,15 @@ export default function CorpPage({ active }: { active: boolean }) {
   const instructions: Record<string, string> = {
     ready: '本机 127.0.0.1:1080 已可用于公司内网分流',
     pending: '在浏览器完成本人授权后会自动进入就绪状态',
-    failed: '请检查登录信息并重新连接',
+    failed: '请点「更换企业或登录方式」核对凭据或改用飞书授权',
     connecting: '正在等待隧道握手',
     stopped: '启动后提供 SOCKS5 1080 出口',
     unconfigured: '输入企业识别码，选择登录方式'
   }
   const phase = corp?.state || ''
+  const startLabel = corp && !corp.can_start
+    ? (phase === 'ready' ? '飞连已启动' : labels[phase])
+    : '启动飞连'
   const stepLabels: Record<string, string> = {
     Running: '运行中',
     Stopped: '已停止',
@@ -230,11 +230,12 @@ export default function CorpPage({ active }: { active: boolean }) {
             disabled={
               busy ||
               !corp ||
+              (!editing && !corp.can_start) ||
               (setup && (!company.trim() || (method === 'password' && (!username || !password))))
             }
             onClick={start}
           >
-            {editing ? '保存并连接' : '启动飞连'}
+            {editing ? '保存并连接' : startLabel}
           </button>
           {corp?.state === 'pending' && corp.method === 'tps' && (
             <button disabled={busy} onClick={() => perform(() => action<string>('corp-authorize'))}>
@@ -271,57 +272,7 @@ export default function CorpPage({ active }: { active: boolean }) {
           )}
         </div>
       </section>
-      <section>
-        <SectionTitle title="内网分流规则" icon="signpost-split" tone="violet" />
-        <label className="field">
-          GitLab 规则标签
-          <input value={rulesTag} onChange={(e) => setRulesTag(e.target.value)} />
-        </label>
-        <label className="field">
-          GitLab 仓库读取令牌（仅本次使用）
-          <input
-            type="password"
-            autoComplete="off"
-            spellCheck={false}
-            value={rulesToken}
-            onChange={(e) => setRulesToken(e.target.value)}
-          />
-        </label>
-        <button
-          disabled={busy || !rulesTag.trim() || !rulesToken.trim()}
-          onClick={() =>
-            perform(async () => {
-              const token = rulesToken
-              setRulesToken('')
-              return call<string>('ImportCorpRules', rulesTag.trim(), token, corp?.state === 'ready')
-            }, true)
-          }
-        >
-          从 GitLab 导入内网规则
-        </button>
-        <label className="field">
-          公司域名后缀
-          <input value={domains} onChange={(e) => setDomains(e.target.value)} />
-        </label>
-        <label className="field">
-          公司 CIDR 网段
-          <input value={cidrs} onChange={(e) => setCidrs(e.target.value)} />
-        </label>
-        <p className="hint">多项可用逗号分隔。匹配的 TCP 流量转给飞连，UDP 流量会被拒绝。</p>
-        <button
-          disabled={busy || !(domains.trim() || cidrs.trim())}
-          onClick={() =>
-            perform(async () => {
-              const msg = await action<string>('edit', { corp_routes: { domains, cidrs } })
-              setDomains('')
-              setCidrs('')
-              return msg
-            }, true)
-          }
-        >
-          添加飞连节点和个人规则
-        </button>
-      </section>
+      <CorpRuleEditor active={active} viaCorp={corp?.state === 'ready'} />
       <section>
         <SectionTitle title="内网探测" icon="activity" tone="mint" />
         <label className="field">

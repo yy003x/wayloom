@@ -37,7 +37,8 @@ impl Controller {
     pub fn desktop_profile(&self) -> anyhow::Result<serde_json::Value> {
         use serde_json::json;
         let text = self.profile_text()?;
-        let p: Profile = serde_json::from_str(&text)?;
+        let mut p: Profile = serde_json::from_str(&text)?;
+        Self::overlay_corp(&mut p, &self.corp_path())?;
         let effective = p.with_services()?;
         let service_entries: Vec<_> = effective.groups[p.groups.len()..]
             .iter()
@@ -60,12 +61,20 @@ impl Controller {
             "tun":p.tun, "system_proxy":p.system_proxy, "nodes":nodes?, "revision":profile_revision(&text),
             "selected":p.default_selection(), "group_entries":p.groups, "service_entries":service_entries,
             "fallback":p.fallback,"dns":p.dns,"tun_checks":p.tun_checks,"api_port":p.api_port,
-            "rule_entries":effective.rules, "ordinary_rule_count":p.rules.len(),
-            "service_names":config::SERVICES, "local_rules":effective.local_rules, "subscription":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|json!({"id":s.id,"updated":s.updated})),
+            "rule_entries":effective.routes.ordinary.iter().chain(&effective.routes.system).collect::<Vec<_>>(), "ordinary_rule_count":effective.routes.ordinary.len(),
+            "service_names":config::SERVICES, "local_rules":effective.routes.personal.iter().chain(&effective.routes.internal).collect::<Vec<_>>(),
+            "rule_revision":self.rule_revision(&text,&p)?, "personal_rule_count":effective.routes.personal.len(), "subscription":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|json!({"id":s.id,"updated":s.updated})),
             "platform":std::env::consts::OS,
-            "groups":effective.groups.len(), "rules":effective.rules.len()+p.local_rules.len(),
+            "groups":effective.groups.len(), "rules":effective.routes.ordered().count(),
             "subscription_id":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|&s.id)
         }))
+    }
+    fn rule_revision(&self, text: &str, p: &Profile) -> anyhow::Result<String> {
+        Ok(profile_revision(&format!(
+            "{}:{}",
+            profile_revision(text),
+            serde_json::to_string(&p.routes.internal)?
+        )))
     }
 }
 

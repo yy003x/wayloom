@@ -14,7 +14,7 @@ fetch "$ip/country/cn/aggregated.json" blocks.json
 fetch "$ip/LICENSE" ipverse-LICENSE.txt
 fetch "$domain/LICENSE" v2fly-LICENSE.txt
 mkdir "$stage/services"
-for name in $(jq -r '.[].rule_set[]? | select(startswith("geosite-preset-")) | sub("geosite-preset-"; "geosite-")' "$root/config/sing-box/service-rules.json" | sort -u); do
+for name in $(jq -r '.[].rule_set[]? | select(startswith("geosite-preset-")) | sub("geosite-preset-"; "geosite-")' "$root/config/sing-box/system_rules.json" | sort -u); do
     fetch "$site/$name.srs" "services/$name.srs"
 done
 (

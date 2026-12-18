@@ -73,6 +73,25 @@ fn run() -> Result<()> {
             "{}",
             c.run_change(serde_json::from_reader(stdin().lock())?)?
         ),
+        ["service-change", "--progress"] => {
+            use std::io::{Write, stdout};
+            let change = serde_json::from_reader(stdin().lock())?;
+            let result = c
+                .with_tun_release_observer(|| {
+                    // 窗口退出只会丢失进度通知，后台仍须完成端口交接或回滚。
+                    let _ = writeln!(
+                        stdout().lock(),
+                        "{}",
+                        serde_json::json!({"phase":"restoring-proxy"})
+                    );
+                })
+                .run_change(change)?;
+            writeln!(
+                stdout().lock(),
+                "{}",
+                serde_json::json!({"done":true,"result":result})
+            )?;
+        }
         ["status", "--json"] => println!("{}", c.status()?),
         ["status"] => {
             let s = c.status()?;

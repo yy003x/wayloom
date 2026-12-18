@@ -3,6 +3,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 source "$root/scripts/dev-env.sh"
+node --test "$root/tests/tun-close.mjs"
 # shellcheck source=scripts/sing-box-job.sh
 source "$root/scripts/sing-box-job.sh"
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"

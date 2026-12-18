@@ -35,7 +35,7 @@ fn shipped_service_rules_follow_a_personal_group_and_allow_node_overrides() {
             .any(|n| n["tag"] == "corplink")
     );
     let mut needs_corp = s.profile.clone();
-    needs_corp.local_rules =
+    needs_corp.routes.personal =
         serde_json::from_value(json!([{"domain":["office.test"],"outbound":"corplink"}])).unwrap();
     assert!(needs_corp.validate().is_err());
     needs_corp.mixed_port = 2080;
@@ -674,6 +674,6 @@ fn privileged_renderer_rejects_arbitrary_fields_and_bad_targets() {
     s.profile.nodes[0].port = s.profile.mixed_port;
     assert!(s.render().is_err());
     s.profile.nodes[0].port = 1080;
-    s.profile.rules[0].outbound = "missing".into();
+    s.profile.routes.ordinary[0].outbound = "missing".into();
     assert!(s.render().is_err());
 }

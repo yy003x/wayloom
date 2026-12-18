@@ -13,13 +13,15 @@ import (
 
 type DesktopService struct {
 	backendClient
-	mu         sync.Mutex
-	owner      io.Closer
-	tray       *application.SystemTray
-	statusItem *application.MenuItem
-	trayState  string
-	dirty      bool
-	busy       bool
+	mu          sync.Mutex
+	owner       io.Closer
+	tray        *application.SystemTray
+	statusItem  *application.MenuItem
+	trayState   string
+	dirty       bool
+	busy        bool
+	closingTun  bool
+	tunRevision uint64
 }
 
 func (s *DesktopService) CopyText(value string) error {
@@ -59,12 +61,21 @@ func (s *DesktopService) monitorStatus(ctx context.Context) {
 			if _, err := updateState("state", false); err != nil {
 				application.Get().Logger.Error("读取更新状态失败", "error", err)
 			}
+			baseline, closing := s.tunTransition()
+			if closing {
+				continue
+			}
 			poll, cancel := context.WithTimeout(ctx, 8*time.Second)
-			data, err := s.readStatus(poll)
+			data, state, err := s.readStatus(poll)
 			cancel()
 			if ctx.Err() != nil {
 				return
 			}
+			// 切换会持有服务锁，期间的轮询超时或旧状态都不能作为最终结果。
+			if revision, _ := s.tunTransition(); revision != baseline {
+				continue
+			}
+			s.updateTray(state)
 			if err != nil {
 				application.Get().Event.Emit("wayloom:status-error", err.Error())
 			} else {
@@ -74,7 +85,13 @@ func (s *DesktopService) monitorStatus(ctx context.Context) {
 	}
 }
 
-func (s *DesktopService) readStatus(ctx context.Context) (json.RawMessage, error) {
+func (s *DesktopService) tunTransition() (uint64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tunRevision, s.closingTun
+}
+
+func (s *DesktopService) readStatus(ctx context.Context) (json.RawMessage, string, error) {
 	data, err := s.run(ctx, "status", nil)
 	var status struct{ State string }
 	if err == nil {
@@ -83,10 +100,7 @@ func (s *DesktopService) readStatus(ctx context.Context) (json.RawMessage, error
 	if err != nil {
 		status.State = "unhealthy"
 	}
-	if !errors.Is(ctx.Err(), context.Canceled) {
-		s.updateTray(status.State)
-	}
-	return data, err
+	return data, status.State, err
 }
 
 func (s *DesktopService) ServiceShutdown() error {
@@ -100,10 +114,29 @@ func (s *DesktopService) Action(ctx context.Context, operation string, request j
 	// Rust 仅分发显式注册的桌面用例，名称不会参与命令行解析。
 	switch operation {
 	case "status":
-		return s.readStatus(ctx)
-	case "speed":
-		return s.speed(ctx, request, func(data json.RawMessage) { application.Get().Event.Emit("wayloom:speed", data) })
-	case "speed-stream", "prepare-refresh", "fetch-subscription", "apply-import", "preview-import":
+		data, state, err := s.readStatus(ctx)
+		if ctx.Err() == nil {
+			s.updateTray(state)
+		}
+		return data, err
+	case "speed", "close-tun":
+		if operation == "close-tun" {
+			s.mu.Lock()
+			if s.closingTun {
+				s.mu.Unlock()
+				return nil, errors.New("正在关闭 TUN")
+			}
+			s.closingTun = true
+			s.tunRevision++
+			s.mu.Unlock()
+			defer func() {
+				s.mu.Lock()
+				s.closingTun = false
+				s.mu.Unlock()
+			}()
+		}
+		return s.stream(ctx, operation, request, func(data json.RawMessage) { application.Get().Event.Emit("wayloom:"+operation, data) })
+	case "speed-stream", "close-tun-stream", "prepare-refresh", "fetch-subscription", "apply-import", "preview-import":
 		return nil, errors.New("此操作使用专用桌面接口")
 	}
 	return s.run(ctx, operation, request)

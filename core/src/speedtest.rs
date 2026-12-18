@@ -134,8 +134,7 @@ impl Controller {
         p.mode = RoutingMode::Rule;
         p.groups.clear();
         p.service_groups = None;
-        p.rules.clear();
-        p.local_rules.clear();
+        p.routes = Default::default();
         p.selected = None;
         p.fallback = tag.to_owned();
         #[cfg(not(windows))]

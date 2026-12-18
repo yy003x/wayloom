@@ -27,6 +27,7 @@ export interface Group {
   url_test?: { url: string }
 }
 export interface Profile {
+  rule_revision: string
   version: string
   revision: string
   platform: string
@@ -42,6 +43,7 @@ export interface Profile {
   rules: number
   group_entries: Group[]
   ordinary_rule_count: number
+  personal_rule_count: number
   service_names: string[]
   service_entries: { name: string; tag: string; node: string | null; outbounds: string[] }[]
   rule_entries: Record<string, unknown>[]
@@ -71,6 +73,19 @@ export const states: Record<string, string> = {
   local_only: '仅本地端口',
   cleanup_required: '停止未完成',
   unhealthy: '代理异常'
+}
+export function tunCloseResult(current: Status, released: boolean, failure?: string) {
+  if (failure !== undefined) {
+    let detail = current.cleanup_detail || current.tun_error
+    if (current.tun && current.ready && current.state === 'running') {
+      detail = released ? '已恢复原 TUN' : '当前 TUN 仍在运行'
+    }
+    throw new Error(['关闭 TUN 失败', detail, failure].filter(Boolean).join('。'))
+  }
+  if (current.tun !== false || !current.ready || !['local_only', 'running'].includes(current.state)) {
+    throw new Error(current.cleanup_detail || current.tun_error || '尚未确认 TUN 已释放且本地代理已就绪')
+  }
+  return 'TUN 已关闭，本地代理已就绪'
 }
 export interface Preview {
   format: string

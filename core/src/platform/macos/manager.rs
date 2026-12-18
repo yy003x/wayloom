@@ -35,7 +35,7 @@ const JOB_SCRIPT: &str = concat!(
     include_str!("../../../../scripts/sing-box-tun.sh")
 );
 const LIMIT: u64 = 8 << 20;
-const PROTOCOL_VERSION: &str = "23";
+const PROTOCOL_VERSION: &str = "24";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TunCapability {
@@ -49,7 +49,7 @@ impl TunCapability {
         match version {
             PROTOCOL_VERSION => Self::Current,
             // 旧后台仍可清理接管，但不能接收携带新分流字段的快照。
-            "20" | "21" | "22" => Self::CleanupOnly,
+            "20" | "21" | "22" | "23" => Self::CleanupOnly,
             _ => Self::Unsupported,
         }
     }

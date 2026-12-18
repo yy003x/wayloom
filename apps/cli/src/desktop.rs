@@ -20,6 +20,10 @@ pub(super) fn report(error: &anyhow::Error) {
 }
 
 pub(super) fn run(action: &str) -> Result<()> {
+    #[cfg(not(windows))]
+    if action == "close-tun-stream" {
+        return wayloom_backend::Change::stream_tun_close();
+    }
     if action == "about" {
         println!(
             "{}",

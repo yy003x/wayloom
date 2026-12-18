@@ -15,7 +15,16 @@ struct ProfileDraft: Identifiable, Codable {
   var nodes: [NodeDraft] = []
   var groups: [GroupDraft] = []
   var rules: [RuleDraft] = []
-  var localRules: [RuleDraft] = []
+  var internalRules: [RuleDraft] = []
+  var systemRules: [RuleDraft] = []
+  var localRules: [RuleDraft] {
+    get { rules.filter { $0.source != "import" } }
+    set { rules = newValue + importedRules }
+  }
+  var importedRules: [RuleDraft] {
+    get { rules.filter { $0.source == "import" } }
+    set { rules = localRules + newValue }
+  }
   var serviceGroups: [String: String]?
   var subscription: SubscriptionInfo?
   var selected: String? = nil
@@ -31,13 +40,15 @@ struct ProfileDraft: Identifiable, Codable {
     case realIPDomains = "real_ip_domains"
     case tunChecks = "tun_checks"
     case nodes, groups, rules, selected
-    case localRules = "local_rules"
+    case internalRules = "internal_rules"
+    case systemRules = "system_rules"
     case serviceGroups = "service_groups"
     case subscription
     case finalOutbound = "final"
   }
 
   init() {}
+  private enum LegacyKeys: String, CodingKey { case localRules = "local_rules" }
 
   init(text: String) throws {
     guard let data = text.data(using: .utf8) else {
@@ -64,7 +75,15 @@ struct ProfileDraft: Identifiable, Codable {
     nodes = try container.decodeIfPresent([NodeDraft].self, forKey: .nodes) ?? []
     groups = try container.decodeIfPresent([GroupDraft].self, forKey: .groups) ?? []
     rules = try container.decodeIfPresent([RuleDraft].self, forKey: .rules) ?? []
-    localRules = try container.decodeIfPresent([RuleDraft].self, forKey: .localRules) ?? []
+    internalRules = try container.decodeIfPresent([RuleDraft].self, forKey: .internalRules) ?? []
+    systemRules = try container.decodeIfPresent([RuleDraft].self, forKey: .systemRules) ?? []
+    let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+    if legacy.contains(.localRules) || (!container.contains(.internalRules) && !container.contains(.systemRules)) {
+      for i in rules.indices where rules[i].source == nil { rules[i].source = "import" }
+    }
+    let previous = try legacy.decodeIfPresent([RuleDraft].self, forKey: .localRules) ?? []
+    rules.insert(contentsOf: previous.filter { $0.corpRulesTag == nil }, at: 0)
+    internalRules.insert(contentsOf: previous.filter { $0.corpRulesTag != nil }, at: 0)
     serviceGroups = try container.decodeIfPresent([String: String].self, forKey: .serviceGroups)
     subscription = try container.decodeIfPresent(SubscriptionInfo.self, forKey: .subscription)
     selected = try container.decodeIfPresent(String.self, forKey: .selected)
@@ -194,6 +213,7 @@ struct GroupDraft: Identifiable, Codable {
 }
 
 struct RuleDraft: Identifiable, Codable {
+  var source: String?
   var id = UUID()
   var label = ""
   var domains: [String] = []
@@ -219,7 +239,7 @@ struct RuleDraft: Identifiable, Codable {
     case keywords = "domain_keyword"
     case cidrs = "ip_cidr"
     case ruleSets = "rule_set"
-    case network, action, outbound
+    case network, action, outbound, source
     case noResolve = "no_resolve"
     case corpRulesTag = "corplink_rules_tag"
   }
@@ -236,6 +256,7 @@ struct RuleDraft: Identifiable, Codable {
     ruleSets = try container.decodeIfPresent([String].self, forKey: .ruleSets) ?? []
     network = try container.decodeIfPresent(String.self, forKey: .network)
     corpRulesTag = try container.decodeIfPresent(String.self, forKey: .corpRulesTag)
+    source = try container.decodeIfPresent(String.self, forKey: .source)
     noResolve = try container.decodeIfPresent(Bool.self, forKey: .noResolve)
     action = try container.decodeIfPresent(String.self, forKey: .action) ?? "route"
     outbound = try container.decodeIfPresent(String.self, forKey: .outbound) ?? ""
@@ -276,7 +297,7 @@ struct ConfigEditorSheet: View {
     self.m = m
     _draft = State(initialValue: draft)
     _policy = State(initialValue: "original")
-    _personalRules = State(initialValue: draft.subscription != nil || !draft.localRules.isEmpty)
+    _personalRules = State(initialValue: true)
   }
 
   var body: some View {
@@ -375,7 +396,8 @@ struct ConfigEditorSheet: View {
       }
     }
     .task {
-      if draft.subscription == nil && draft.nodes.isEmpty && draft.rules.isEmpty && draft.base != "" {
+      if draft.subscription == nil && draft.nodes.isEmpty && draft.rules.isEmpty
+        && draft.internalRules.isEmpty && draft.systemRules.isEmpty && draft.serviceGroups == nil && draft.base != "" {
         await applyTemplate("basic", selectRuleMode: false)
       }
     }
@@ -559,8 +581,8 @@ struct ConfigEditorSheet: View {
   }
 
   private var rulesTab: some View {
-    let rules = personalRules ? $draft.localRules : $draft.rules
-    let editable = personalRules || draft.subscription == nil
+    let rules = personalRules ? $draft.localRules : $draft.importedRules
+    let editable = personalRules
     return VStack(alignment: .leading, spacing: 14) {
       Picker("规则来源", selection: $personalRules) {
         Text("个人规则（优先匹配）").tag(true)
@@ -586,6 +608,16 @@ struct ConfigEditorSheet: View {
           .card()
       } else {
         ForEach(Array(rules.wrappedValue.indices), id: \.self) { index in
+          if !editable {
+            Button("复制为个人规则") {
+              var copy = rules.wrappedValue[index]
+              copy.id = UUID()
+              copy.source = nil
+              copy.corpRulesTag = nil
+              draft.localRules.insert(copy, at: 0)
+              personalRules = true
+            }
+          }
           RuleEditor(
             rule: rules[index],
             targets: draft.allOutboundTags,
@@ -641,6 +673,7 @@ struct ConfigEditorSheet: View {
       if selectRuleMode { draft.mode = RoutingMode.rule.rawValue }
       draft.serviceGroups = template.serviceGroups
       draft.rules = template.rules
+      draft.systemRules = template.systemRules
       draft.selected = template.selected
       draft.finalOutbound = template.finalOutbound
       policy = value

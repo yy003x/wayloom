@@ -20,6 +20,7 @@ namespace Wayloom {
         readonly TextBox account=new TextBox {Width=180}, password=new TextBox {Width=170,UseSystemPasswordChar=true};
         readonly TextBox subscription=new TextBox { Width=275, UseSystemPasswordChar=true };
         readonly Label corpState=new Label {AutoSize=true,Padding=new Padding(4),Text="尚未查询"};
+        readonly Button corpStart;
         readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer {Interval=2000};
         bool busy,quitting,waiting,opened;
         string saved;
@@ -74,12 +75,13 @@ namespace Wayloom {
             var fields=Row(); fields.Controls.AddRange(new Control[]{LabelFor("用户名、手机号或邮箱"),account,LabelFor("密码"),password});
             var hint=Row(); hint.Controls.Add(LabelFor("凭据保存在当前 Windows 用户的加密存储。使用已保存的账号时，两项都留空。"));
             var controls=Row();
-            controls.Controls.Add(ButtonFor("启动飞连",()=>{
+            corpStart=ButtonFor("启动飞连",()=>{
                 string name=company.Text, user=account.Text, secret=password.Text;
                 bool usePassword=login.SelectedIndex==1;
                 password.Clear(); corpState.Text="正在启动内置飞连…";
                 Job(()=>CorpLink.Start(name,usePassword,user,secret),()=>{account.Clear();waiting=true;opened=false;corpState.Text="正在连接…";});
-            }));
+            });
+            controls.Controls.Add(corpStart);
             var authorize=ButtonFor("打开授权页",()=>Job(()=>{CorpLink.Authorize();return "已打开本人授权页面。";}));
             controls.Controls.Add(authorize);
             login.SelectedIndexChanged+=(s,e)=>{
@@ -172,7 +174,11 @@ namespace Wayloom {
             if(busy)return; busy=true; tabs.Enabled=false;
             try { string msg=await Task.Run(work); if(done!=null)done(); if(msg!=null)status.Text=msg; }
             catch(Exception x) { waiting=false; Error(x); }
-            finally { tabs.Enabled=true;busy=false; }
+            finally {
+                corpStart.Enabled=!CorpLink.VmRunning;
+                corpStart.Text=corpStart.Enabled?"启动飞连":"飞连已启动";
+                tabs.Enabled=true;busy=false;
+            }
         }
         void Error(Exception x){ status.Text=x.Message;MessageBox.Show(this,x.Message,"Wayloom",MessageBoxButtons.OK,MessageBoxIcon.Warning); }
         void Reveal(){ Show();WindowState=FormWindowState.Normal;Activate(); }

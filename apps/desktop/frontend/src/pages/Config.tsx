@@ -17,20 +17,21 @@ interface Editable {
   nodes: Row[]
   groups?: Row[]
   rules: Row[]
-  local_rules?: Row[]
+  internal_rules?: Row[]
+  system_rules?: Row[]
   dns?: Row
   [key: string]: unknown
 }
-const names = { nodes: '节点', groups: '出口组', rules: '分流规则', local_rules: '个人规则' }
+const names = { nodes: '节点', groups: '出口组', rules: '个人规则' }
 const blank: Record<Collection, Row> = {
   nodes: { tag: '', protocol: 'socks5', server: '', port: 1080 },
   groups: { tag: '', outbounds: ['direct'], selected: 'direct' },
-  rules: { domain_suffix: [], outbound: 'direct' },
-  local_rules: { domain_suffix: [], outbound: 'direct' }
+  rules: { domain_suffix: [], outbound: 'direct' }
 }
 function Editor({ active }: { active: boolean }) {
   const { busy, perform, openConfig, editorCollection, profile } = useDesk()
   const [base, setBase] = useState<string | null>(null),
+    [initialText, setInitialText] = useState(''),
     [text, setText] = useState(''),
     [mode, setMode] = useState<'form' | 'json'>('form')
   const [discarding, setDiscarding] = useState(false)
@@ -45,16 +46,17 @@ function Editor({ active }: { active: boolean }) {
   const [kind, setKind] = useState<Collection>(editorCollection),
     [index, setIndex] = useState(0),
     [policy, setPolicy] = useState('services')
-  useDraft('config', base !== null && base !== text)
+  useDraft('config', base !== null && initialText !== text)
   useEffect(() => {
     if (!active || base !== null) return
     let current = true
     setIssue('')
-    action<string>('raw-profile')
-      .then((raw) => {
+    action<{ base: string; text: string }>('editor-profile')
+      .then((draft) => {
         if (current) {
-          setBase(raw)
-          setText(raw)
+          setBase(draft.base)
+          setInitialText(draft.text)
+          setText(draft.text)
           setIndex(0)
           setKind(editorCollection)
         }
@@ -89,7 +91,9 @@ function Editor({ active }: { active: boolean }) {
     )
       obj = parsed
   } catch {}
-  const list = obj?.[kind] || [],
+  const collection = obj?.[kind] || []
+  const imported = kind === 'rules' ? collection.filter((r) => r.source === 'import') : []
+  const list = kind === 'rules' ? collection.filter((r) => r.source !== 'import') : collection,
     idx = Math.max(0, Math.min(index, list.length - 1)),
     item = list[idx]
   function write(value: Editable) {
@@ -97,8 +101,12 @@ function Editor({ active }: { active: boolean }) {
     setIssue('')
     setText(JSON.stringify(value, null, 2))
   }
+  function writeList(rows: Row[]) {
+    if (!obj) return
+    write({ ...obj, [kind]: [...rows, ...imported] })
+  }
   function replace(row: Row) {
-    if (obj) write({ ...obj, [kind]: list.map((r, i) => (i === idx ? row : r)) })
+    writeList(list.map((r, i) => (i === idx ? row : r)))
   }
   function moveRule(offset: number) {
     if (!obj) return
@@ -106,7 +114,7 @@ function Editor({ active }: { active: boolean }) {
     const next = idx + offset
     rows[idx] = rows[next]
     rows[next] = item
-    write({ ...obj, [kind]: rows })
+    writeList(rows)
     setIndex(next)
   }
   function field(
@@ -249,6 +257,24 @@ function Editor({ active }: { active: boolean }) {
                 }}
               />
               <div className="actions">
+                {imported.length > 0 && (
+                  <Select
+                    label="复制导入规则为个人规则"
+                    value=""
+                    options={[
+                      { value: '', label: '选择一条导入规则' },
+                      ...imported.map((r, i) => ({ value: String(i), label: String(r.label || '导入规则 ' + (i + 1)) }))
+                    ]}
+                    onChange={(value) => {
+                      if (!value) return
+                      const copy = { ...imported[Number(value)] }
+                      delete copy.source
+                      delete copy.corplink_rules_tag
+                      writeList([copy, ...list])
+                      setIndex(0)
+                    }}
+                  />
+                )}
                 {list.length > 0 && (
                   <Select
                     label={names[kind]}
@@ -262,13 +288,13 @@ function Editor({ active }: { active: boolean }) {
                 )}
                 <button
                   onClick={() => {
-                    write({ ...obj, [kind]: [...list, blank[kind]] })
+                    writeList([...list, blank[kind]])
                     setIndex(list.length)
                   }}
                 >
                   添加{names[kind]}
                 </button>
-                {item && (kind === 'rules' || kind === 'local_rules') && (
+                {item && kind === 'rules' && (
                   <>
                     <button disabled={idx === 0} onClick={() => moveRule(-1)}>
                       上移规则
@@ -281,7 +307,7 @@ function Editor({ active }: { active: boolean }) {
                 {item && (
                   <button
                     onClick={() => {
-                      write({ ...obj, [kind]: list.filter((_, i) => i !== idx) })
+                      writeList(list.filter((_, i) => i !== idx))
                       setIndex(Math.max(0, idx - 1))
                     }}
                   >
@@ -475,7 +501,7 @@ function Editor({ active }: { active: boolean }) {
           <div className="actions">
             <button
               className="primary"
-              disabled={busy || text === base}
+              disabled={busy || text === initialText}
               onClick={() =>
                 perform(async () => {
                   try {
@@ -496,7 +522,7 @@ function Editor({ active }: { active: boolean }) {
             <button
               disabled={busy}
               onClick={() => {
-                if (text === base) closeEditor()
+                if (text === initialText) closeEditor()
                 else setDiscarding(true)
               }}
             >
@@ -535,7 +561,7 @@ export default function ConfigPage({ active }: { active: boolean }) {
   return (
     <>
       <Tabs<ConfigView>
-        ariaLabel="节点与订阅"
+        ariaLabel="节点订阅"
         value={view}
         options={[
           { value: 'overview', label: '当前配置' },

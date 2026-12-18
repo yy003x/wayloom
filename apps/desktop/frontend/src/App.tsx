@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ThemeProvider } from '@mz-gui/ui-kit'
-import { action, call, describe, type Preferences, type Profile, type Status } from './api'
+import { action, call, describe, tunCloseResult, type Preferences, type Profile, type Status } from './api'
 import { Context, type Collection, type ConfigView } from './components/Workspace'
 import { ModePage, SettingsPage } from './pages/Profile'
 import { ProxyPage, ProxyActions } from './pages/Proxy'
@@ -69,6 +69,7 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(false)
   const visible = useWindowVisible()
   const [helper, setHelper] = useState<string>()
+  const [tunCloseProgress, setTunCloseProgress] = useState('')
   const main = useRef<HTMLElement>(null)
   const [prefs, setPrefs] = useState<Preferences>({ theme: 'system', daily: false })
   const [busy, setBusy] = useState(false),
@@ -86,26 +87,13 @@ export default function App() {
   }, [])
   const active = useRef(false),
     drafts = useRef(new Set<string>()),
-    daily = useRef(false),
-    statusReading = useRef(false)
+    daily = useRef(false)
   const setDraft = useCallback((id: string, value: boolean) => {
     if (value) {
       drafts.current.add(id)
       setNotice('')
     } else drafts.current.delete(id)
     setDirty(drafts.current.size > 0)
-  }, [])
-  const loadStatus = useCallback(async () => {
-    if (statusReading.current) return
-    statusReading.current = true
-    try {
-      setStatus(await action<Status>('status'))
-    } catch (e) {
-      setStatus(undefined)
-      throw e
-    } finally {
-      statusReading.current = false
-    }
   }, [])
   const reload = useCallback(async () => {
     const values = await Promise.allSettled([
@@ -115,17 +103,28 @@ export default function App() {
           setProfile(undefined)
           throw e
         }),
-      loadStatus(),
+      action<Status>('status')
+        .then((next) => {
+          setStatus(next)
+          return next
+        })
+        .catch((e) => {
+          setStatus(undefined)
+          throw e
+        }),
       action<Preferences>('preferences').then((v) => {
         setPrefs(v)
         daily.current = v.daily
       })
     ])
     const errors = values.filter((v) => v.status === 'rejected')
-    if (errors.length) throw new Error(errors.map((v) => describe(v.reason)).join(' · '))
-  }, [loadStatus])
+    const status = values[1]
+    if (status.status === 'rejected' || errors.length)
+      throw new Error(errors.map((v) => describe(v.reason)).join(' · '))
+    return status.value
+  }, [])
   const perform = useCallback(
-    async (op: () => Promise<string | void>, refresh = false) => {
+    async (op: () => Promise<unknown>, refresh = false) => {
       if (active.current) return
       active.current = true
       setBusy(true)
@@ -133,7 +132,7 @@ export default function App() {
       setNotice('')
       try {
         const message = await op()
-        if (message) setNotice(message)
+        if (typeof message === 'string' && message) setNotice(message)
         if (refresh) await reload()
       } catch (e) {
         setError(describe(e))
@@ -144,6 +143,32 @@ export default function App() {
     },
     [reload]
   )
+  const closeTun = () =>
+    perform(async () => {
+      let released = false
+      const off = window.wails.Events.On<{ phase: string }>('wayloom:close-tun', ({ data }) => {
+        if (data.phase === 'restoring-proxy') {
+          released = true
+          setTunCloseProgress('正在恢复本地代理…')
+        }
+      })
+      setTunCloseProgress('正在关闭 TUN…')
+      try {
+        let failure: string | undefined
+        try {
+          await action<string>('close-tun')
+        } catch (e) {
+          failure = describe(e)
+        }
+        const current = await reload().catch((e) => {
+          throw new Error([failure, '读取切换结果失败：' + describe(e)].filter(Boolean).join('。'))
+        })
+        return tunCloseResult(current, released, failure)
+      } finally {
+        off()
+        setTunCloseProgress('')
+      }
+    })
   const savePrefs = async (changes: Partial<Preferences>) => {
     const v = await action<Preferences>('preferences', changes)
     setPrefs(v)
@@ -196,7 +221,9 @@ export default function App() {
       reading = true
       try {
         const next = await call<Profile>('GetProfile')
-        if (live) setProfile((old) => (old?.revision === next.revision ? old : next))
+        if (live) setProfile((old) =>
+          old?.revision === next.revision && old.rule_revision === next.rule_revision ? old : next
+        )
       } catch (e) {
         if (live) setError(describe(e))
       } finally {
@@ -249,6 +276,8 @@ export default function App() {
           status,
           prefs,
           busy,
+          closeTun,
+          tunCloseProgress,
           perform,
           reload,
           setDraft,
@@ -298,7 +327,7 @@ export default function App() {
               >
                 <Icon name={error ? 'exclamation-triangle' : 'info-circle'} />
                 <span>
-                  {[error || notice || (busy && '操作进行中'), dirty && '有未保存的编辑']
+                  {[error || notice || tunCloseProgress || (busy && '操作进行中'), dirty && '有未保存的编辑']
                     .filter(Boolean)
                     .join(' · ')}
                 </span>

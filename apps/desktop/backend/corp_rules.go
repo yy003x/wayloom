@@ -15,8 +15,8 @@ import (
 
 var corpRulesTag = regexp.MustCompile(`^internal-rules-v[0-9]+\.[0-9]+\.[0-9]+$`)
 
-// 使用固定项目和文件路径，令牌不会随重定向传给其他站点。
-func (s *DesktopService) ImportCorpRules(ctx context.Context, tag, token string, viaCorp bool) (string, error) {
+// 下载只产生预览，保存由用户确认后交给配置事务。
+func (s *DesktopService) FetchCorpRules(ctx context.Context, tag, token string, viaCorp bool) (string, error) {
 	if len(tag) > 80 || !corpRulesTag.MatchString(tag) {
 		return "", errors.New("规则标签格式应为 internal-rules-v1.0.0")
 	}
@@ -25,9 +25,7 @@ func (s *DesktopService) ImportCorpRules(ctx context.Context, tag, token string,
 	if err != nil {
 		return "", err
 	}
-	if token = strings.TrimSpace(token); token != "" {
-		req.Header.Set("PRIVATE-TOKEN", token)
-	}
+	req.Header.Set("PRIVATE-TOKEN", strings.TrimSpace(token))
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	defer transport.CloseIdleConnections()
 	if viaCorp {
@@ -53,17 +51,5 @@ func (s *DesktopService) ImportCorpRules(ctx context.Context, tag, token string,
 	if len(data) > limit || !json.Valid(data) {
 		return "", errors.New("内网规则文件过大或不是有效 JSON")
 	}
-	edit, err := json.Marshal(map[string]any{"import_corp_rules": map[string]any{"tag": tag, "rules": json.RawMessage(data)}})
-	if err != nil {
-		return "", err
-	}
-	out, err := s.run(ctx, "edit", edit)
-	if err != nil {
-		return "", err
-	}
-	var message string
-	if err := json.Unmarshal(out, &message); err != nil {
-		return "", err
-	}
-	return "已导入 " + tag + "。" + message, nil
+	return string(data), nil
 }

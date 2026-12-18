@@ -67,6 +67,7 @@ private struct ImportPreview: Decodable {
   let selection_default, selection_live, selection_note: String?
   let mode: RoutingMode
   let nodes, groups, rules, local_rules, effective_rules: Int
+  let internal_rules, system_rules: Int
   let empty_refresh: Bool
   let issues, names: [String]
   let missing: [Endpoint]
@@ -190,7 +191,7 @@ struct ImportSheet: View {
         Picker("应用后的代理模式", selection: Binding(get: { preview.mode }, set: { previewMode($0) })) {
           ForEach(RoutingMode.allCases) { Text($0.title).tag($0) }
         }.pickerStyle(.segmented)
-        Text("\(preview.rules) 条基础规则，\(preview.local_rules) 条个人规则，当前模式生效 \(preview.effective_rules) 条。")
+        Text("个人 \(preview.local_rules) 条、公司 \(preview.internal_rules) 条、导入 \(preview.rules) 条、系统 \(preview.system_rules) 条。当前模式生效 \(preview.effective_rules) 条。")
         if let member = preview.selection_default {
           Text("兜底出口跟随运行时选择。配置默认成员为「\(member)」。")
           if let live = preview.selection_live {

@@ -5,7 +5,7 @@ import type { Page } from './Navigation'
 import type { Preferences, Profile, Status } from '../api'
 
 export type ConfigView = 'overview' | 'editor' | 'import'
-export type Collection = 'nodes' | 'groups' | 'rules' | 'local_rules'
+export type Collection = 'nodes' | 'groups' | 'rules'
 export interface Workspace {
   domainQuery: string
   setDomainQuery: (value: string) => void
@@ -18,10 +18,12 @@ export interface Workspace {
   status?: Status
   prefs: Preferences
   busy: boolean
+  closeTun: () => Promise<void>
+  tunCloseProgress: string
   helper?: string
   navigate: (page: Page) => void
-  perform: (op: () => Promise<string | void>, refresh?: boolean) => Promise<void>
-  reload: () => Promise<void>
+  perform: (op: () => Promise<unknown>, refresh?: boolean) => Promise<void>
+  reload: () => Promise<Status>
   setDraft: (id: string, dirty: boolean) => void
   savePrefs: (changes: Partial<Preferences>) => Promise<void>
 }

@@ -149,6 +149,7 @@ pub(crate) fn open(home: &Path) -> Result<crate::Controller> {
         state_dir: config.join("service"),
         profile_path: config.join("profile.json"),
         profile_issue: None,
+        on_tun_released: None,
     };
     for path in [&config, &cache, &ctl.dir, &ctl.state_dir] {
         private_dir(path)?;

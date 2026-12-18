@@ -45,6 +45,7 @@ export interface Profile {
   ordinary_rule_count: number
   personal_rule_count: number
   service_names: string[]
+  overseas_groups: string[]
   imported_service_rule_count: number | null
   pending_service_migration: boolean
   service_entries: { name: string; tag: string; node: string | null; default_outlet: string | null; rules: Record<string, unknown>[] }[]

@@ -82,8 +82,42 @@ impl Profile {
         }
     }
 
-    fn is_service_outlet(&self, tag: &str) -> bool {
-        tag == "direct" || self.nodes.iter().any(|n| n.tag == tag && !n.is_corplink())
+    pub(crate) fn overseas_groups(&self) -> Vec<&str> {
+        let mut public: HashSet<_> = self
+            .nodes
+            .iter()
+            .filter(|n| !n.is_corplink())
+            .map(|n| n.tag.as_str())
+            .collect();
+        public.insert("direct");
+        // 按层加入所有成员均为个人出口的组，为外层服务选择器留一层。
+        for _ in 1..super::MAX_GROUP_DEPTH {
+            let ready: Vec<_> = self
+                .groups
+                .iter()
+                .filter(|g| {
+                    !public.contains(g.tag.as_str())
+                        && !g.outbounds.is_empty()
+                        && g.outbounds.iter().all(|t| public.contains(t.as_str()))
+                })
+                .map(|g| g.tag.as_str())
+                .collect();
+            if ready.is_empty() {
+                break;
+            }
+            public.extend(ready);
+        }
+        self.groups
+            .iter()
+            .map(|g| g.tag.as_str())
+            .filter(|tag| public.contains(tag))
+            .collect()
+    }
+
+    pub(crate) fn is_service_outlet(&self, service: &str, tag: &str) -> bool {
+        tag == "direct"
+            || self.nodes.iter().any(|n| n.tag == tag && !n.is_corplink())
+            || (service == "Overseas" && self.overseas_groups().contains(&tag))
     }
 
     pub(crate) fn service_default(&self, name: &str) -> Option<&str> {
@@ -94,7 +128,17 @@ impl Profile {
             .filter(|r| r.outbound == "Other")?;
         Some(match name {
             "Mainland" => "direct",
-            "Overseas" => "selected",
+            "Overseas" => self
+                .overseas_groups()
+                .first()
+                .copied()
+                .or_else(|| {
+                    self.nodes
+                        .iter()
+                        .find(|n| !n.is_corplink())
+                        .map(|n| n.tag.as_str())
+                })
+                .unwrap_or("direct"),
             _ => &self.fallback,
         })
     }
@@ -155,8 +199,8 @@ impl Profile {
         ensure!(
             pins.iter()
                 .all(|(name, outlet)| SERVICES.contains(&name.as_str())
-                    && self.is_service_outlet(outlet)),
-            "服务出口必须是直连或已配置的非飞连节点"
+                    && self.is_service_outlet(name, outlet)),
+            "服务出口必须是直连或非飞连节点，Overseas 也可使用个人出口组"
         );
         let mut p = self.clone();
         p.service_groups = None;
@@ -256,8 +300,8 @@ impl Profile {
             "未知服务组"
         );
         ensure!(
-            node.is_empty() || self.is_service_outlet(&node),
-            "请选择直连或已配置的非飞连节点"
+            node.is_empty() || self.is_service_outlet(service, &node),
+            "请选择可用的服务出口"
         );
         let pins = self.service_groups.as_mut().unwrap();
         if node.is_empty() {

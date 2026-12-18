@@ -64,12 +64,12 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:2080 \
 | Leisure | TikTok、HBO / Max、Netflix、Disney+、Battle.net、PlayStation、Nintendo |
 | Checks | Cloudflare 验证与测速、Speedtest、FAST、ipify |
 | Mainland | 已识别的中国大陆域名和已分配的大陆 IPv4 / IPv6 地址，默认直连 |
-| Overseas | 已收录的海外服务域名和已分配的海外 IPv4 / IPv6 地址，默认使用所选个人出口 |
+| Overseas | 已收录的海外服务域名和已分配的海外 IPv4 / IPv6 地址。在本服务行选择个人出口组、节点或直连。默认按配置顺序选首个纯个人出口组，其次选首个非飞连节点，均无则直连 |
 | Other | 以上分类未覆盖的公网地址，默认沿用配置的分流兜底出口 |
 
 在「分流规则 → 系统服务」点击「从 GitLab 导入服务规则」，将 `system_rules.json` 保存到个人配置的 `service_rules`。八组清单在规则分流模式下生效，个人、飞连、订阅和已有模板规则优先。公网先匹配产品，再匹配地区域名、地区 IP，最后使用 Other。地区 IP 按注册地识别，地区规则不会为识别未知域名额外发起 DNS 查询。[下载 2.0.1 系统服务规则](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom-rules/2.0.1/system_rules.json)
 
-`service_groups` 保存用户选定的节点或直连，例如 `{"Models":"direct","General":"hk-01"}`。八组清单中，未选出口的产品使用配置的分流兜底出口，改变 Other 只影响未识别的地址。启动规则分流后，每组均可通过实际出口测 HTTP 延迟和查询公网 IP。个人拒绝或转发例外在「分流规则 → 个人规则」配置，飞连规则在「飞连内网」维护。
+`service_groups` 保存各服务的出口，例如 `{"Models":"direct","General":"hk-01","Overseas":"个人组"}`。八组清单中，未选出口的产品使用配置的分流兜底出口，改变 Other 只影响未识别的地址。启动规则分流后，每组均可通过实际出口测 HTTP 延迟和查询公网 IP。个人拒绝或转发例外在「分流规则 → 个人规则」配置，飞连规则在「飞连内网」维护。
 
 首次安装并以「沿用原规则」导入纯节点订阅时，规则模式使用局域网直连，其余流量走选中的个人出口。桌面和 macOS CLI 只在已导入服务分类且启用服务分组时默认使用服务分流模板。CLI 的 `sing-box import-file` 和 `sing-box import-url` 可用 `--original` 沿用作者规则。
 

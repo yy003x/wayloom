@@ -203,7 +203,7 @@ mod tests {
         reloaded.validate()?;
         assert!(reloaded.service_rules.as_deref() == Some(rules.as_slice()));
         let defaults = reloaded.with_services()?.routes.system.clone();
-        assert!(defaults.iter().any(|r| r.outbound == "selected"
+        assert!(defaults.iter().any(|r| r.outbound == "direct"
             && r.rule_set.iter().any(|s| s == "geoip-builtin-overseas")));
         let mut configured = reloaded;
         configured.select_service("Models", "direct".into())?;

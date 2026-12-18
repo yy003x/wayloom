@@ -20,6 +20,7 @@ pub(crate) const TUN_V4: &str = "172.30.254.1";
 pub(crate) const TUN_V6: &str = "fd12:3456:789a::1";
 pub(crate) const SELECTOR_DNS: &str = "wayloom:selector:";
 const REAL_IP_DOMAINS: &str = "wayloom:real-ip-domains";
+const MAX_GROUP_DEPTH: usize = 32;
 const LAN_CIDRS: [&str; 8] = [
     "127.0.0.0/8",
     "10.0.0.0/8",
@@ -562,11 +563,11 @@ impl Profile {
                 return Ok(0);
             };
             if let Some(&depth) = depths.get(tag) {
-                ensure!(path.len() + depth <= 32, "出口组 {tag} 嵌套过深");
+                ensure!(path.len() + depth <= MAX_GROUP_DEPTH, "出口组 {tag} 嵌套过深");
                 return Ok(depth);
             }
             ensure!(
-                path.len() < 32 && path.insert(tag),
+                path.len() < MAX_GROUP_DEPTH && path.insert(tag),
                 "出口组 {tag} 存在循环或嵌套过深"
             );
             let mut depth = 1;

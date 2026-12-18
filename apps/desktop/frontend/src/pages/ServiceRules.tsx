@@ -161,7 +161,13 @@ export default function ServiceRules({ profile: p, ready }: { profile: Profile; 
             <Select
               label={service.name + ' 的出口'}
               value={service.node ?? ''}
-              options={[{ value: '', label: defaultLabel ? '默认 · ' + defaultLabel : '待选择出口' }, ...options]}
+              options={[
+                { value: '', label: defaultLabel ? '默认 · ' + defaultLabel : '待选择出口' },
+                ...options,
+                ...(service.name === 'Overseas'
+                  ? p.overseas_groups.map((tag) => ({ value: tag, label: '出口组 · ' + (labels.get(tag) || tag) }))
+                  : [])
+              ]}
               disabled={busy}
               onChange={(value) => perform(
                 () => action('edit', { changes: { service_selections: { [service.name]: value } } }), true

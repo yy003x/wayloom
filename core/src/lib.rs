@@ -66,6 +66,7 @@ impl Controller {
             "version":env!("CARGO_PKG_VERSION"), "mode":p.mode, "mixed_port":p.mixed_port,
             "tun":p.tun, "system_proxy":p.system_proxy, "nodes":nodes?, "revision":profile_revision(&text),
             "selected":p.default_selection(), "group_entries":p.groups, "service_entries":service_entries,
+            "overseas_groups":p.overseas_groups(),
             "imported_service_rule_count":p.service_rules.as_ref().filter(|rules| !rules.is_empty()).map(Vec::len),
             "pending_service_migration":p.pending_service_migration(),
             "fallback":effective.fallback,"dns":p.dns,"tun_checks":p.tun_checks,"api_port":p.api_port,

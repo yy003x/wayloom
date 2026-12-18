@@ -290,14 +290,13 @@ impl Controller {
             current.service_rules.iter().flatten().any(|r| {
                 current.service_default(&r.outbound).is_some()
                     || pins.get(&r.outbound).is_some_and(|tag| {
-                        tag == "direct"
-                            || p.nodes.iter().any(|n| n.tag == *tag)
+                        p.is_service_outlet(&r.outbound, tag)
                             || (req.refresh
                                 && current
                                     .subscription
                                     .as_ref()
-                                    .is_some_and(|s| !s.nodes.contains(tag))
-                                && current.nodes.iter().any(|n| n.tag == *tag))
+                                    .is_some_and(|s| !s.nodes.contains(tag) && !s.groups.contains(tag))
+                                && current.is_service_outlet(&r.outbound, tag))
                     })
             })
         });
@@ -385,6 +384,8 @@ impl Controller {
         }
         let upstream_nodes = p.nodes.iter().map(|n| n.tag.clone()).collect();
         let upstream_groups = p.groups.iter().map(|g| g.tag.clone()).collect();
+        let inherit_service_choices = p.service_groups.is_some()
+            && (req.refresh || policy == Template::Services || was_nodes_only);
         if !req.refresh {
             // 保留个人规则引用的出口。仅导入节点时，服务分组还需保留用户自己的默认组。
             let mut refs: Vec<_> = current
@@ -394,7 +395,14 @@ impl Controller {
                 .chain(&current.routes.internal)
                 .map(|r| r.outbound.as_str())
                 .collect();
-            if p.service_groups.is_some()
+            if inherit_service_choices
+                && let Some(overseas) = current.service_groups.as_ref().and_then(|pins| pins.get("Overseas"))
+                && current.groups.iter().any(|g| &g.tag == overseas)
+            {
+                refs.push(overseas);
+            }
+            if inherit_service_choices
+                && !explicit_selection
                 && p.groups.is_empty()
                 && current
                     .groups
@@ -474,19 +482,18 @@ impl Controller {
         } else if !req.refresh && policy != Template::Original {
             p.mode = RoutingMode::Rule;
         }
-        if let Some(pins) = &mut p.service_groups
-            && (req.refresh || policy == Template::Services || was_nodes_only)
-        {
-            // 订阅移除节点后，对应服务恢复为待选择；显式直连继续生效。
-            if let Some(previous) = &current.service_groups {
-                for (name, node) in previous {
-                    if node == "direct"
-                        || p.nodes.iter().any(|n| n.tag == *node && !n.is_corplink())
-                    {
-                        pins.insert(name.clone(), node.clone());
-                    }
+        if inherit_service_choices {
+            // 刷新后重新核对组成员，避免海外流量跟随被换成飞连的成员。
+            let mut pins = p.service_groups.take().unwrap();
+            if req.refresh {
+                pins.retain(|name, tag| p.is_service_outlet(name, tag));
+            }
+            for (name, tag) in current.service_groups.iter().flatten() {
+                if p.is_service_outlet(name, tag) {
+                    pins.insert(name.clone(), tag.clone());
                 }
             }
+            p.service_groups = Some(pins);
             let selected = current.default_selection();
             if !explicit_selection
                 && (p.groups.iter().any(|g| g.tag == selected)
@@ -1032,6 +1039,29 @@ mod tests {
     }
 
     #[test]
+    fn restoring_native_service_choices_only_keeps_groups_referenced_by_local_rules() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut doc: Value = serde_json::from_str(DEFAULT_PROFILE)?;
+        doc["nodes"] = json!([{"tag":"west","server":"192.0.2.1","port":1080}]);
+        doc["groups"] = json!([{"tag":"Home","outbounds":["west"],"selected":"west"}]);
+        doc["service_groups"] = json!({"Overseas":"Home"});
+        let mut current: Profile = serde_json::from_value(doc.clone())?;
+        let c = controller(dir.path(), &current)?;
+        doc["groups"] = json!([{"tag":"Home","outbounds":["direct"],"selected":"direct"}]);
+        doc["service_groups"] = json!({"Overseas":"direct"});
+        let req = request(&doc.to_string());
+        let restored = c.import_candidate(&req)?;
+        assert!(restored.issues.is_empty(), "{:?}", restored.issues);
+        assert_eq!(restored.profile.service_groups.unwrap()["Overseas"], "direct");
+        assert_eq!(restored.profile.groups[0].outbounds, ["direct"]);
+
+        current.routes.personal = serde_json::from_value(json!([{"domain":["office.test"],"outbound":"Home"}]))?;
+        private_write(c.profile_location(), &serde_json::to_vec(&current)?)?;
+        assert!(c.import_candidate(&req)?.issues.iter().any(|msg| msg.contains("组 Home 与导入成员冲突")));
+        Ok(())
+    }
+
+    #[test]
     fn service_import_keeps_the_personal_group_and_resets_removed_subscription_pins() -> Result<()>
     {
         let dir = tempfile::tempdir()?;
@@ -1051,6 +1081,7 @@ mod tests {
             imported.groups.len()
         );
         imported.select_service("Models", "east".into())?;
+        imported.select_service("Overseas", "Home".into())?;
         assert!(imported.select_service("Checks", "Home".into()).is_err());
         imported.select_service("Checks", "west".into())?;
         imported.select_service("Checks", "direct".into())?;
@@ -1065,7 +1096,7 @@ mod tests {
         assert!(candidate.issues.is_empty(), "{:?}", candidate.issues);
         assert_eq!(
             candidate.profile.service_groups.as_ref().unwrap(),
-            &BTreeMap::from([("Checks".into(), "direct".into())])
+            &BTreeMap::from([("Checks".into(), "direct".into()), ("Overseas".into(), "Home".into())])
         );
         assert_eq!(candidate.profile.default_selection(), "Home");
         c.check_import_profile(&candidate.profile)

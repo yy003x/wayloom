@@ -28,7 +28,19 @@ def exercise(work):
     sparkle = Path(run("bash", "scripts/package/sparkle.sh"))
     feed = work / "feed"
     feed.mkdir()
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler, directory=feed))
+    allow_download = threading.Event()
+    package_requests = []
+
+    class FeedHandler(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/wayloom-arm64.zip":
+                package_requests.append(self.path)
+                if not allow_download.wait(120):
+                    self.send_error(503)
+                    return
+            super().do_GET()
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(FeedHandler, directory=feed))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/"
     app = work / "UpdateTest.app"
@@ -42,9 +54,9 @@ def exercise(work):
     private = work / "test.key"
     public = run(binary, "--generate-test-key", private)
     info = plistlib.loads(Path("packaging/macos/info.plist").read_bytes())
-    previous_version, previous_build = "1.0.1", "35"
-    version, build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
-    assert tuple(map(int, build.split("."))) > tuple(map(int, previous_build.split("."))), "Sparkle 要求候选构建号高于已发布的构建号"
+    # 从当前发行构建升级到隔离测试包的下一构建，测试包只由本机临时密钥签署。
+    previous_version, previous_build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
+    version, build = previous_version, str(int(previous_build) + 1)
     info.update(CFBundleIdentifier="io.localproxy.update-test." + uuid.uuid4().hex, CFBundleExecutable="UpdateTest",
                 CFBundleName="Wayloom Update Test", CFBundleShortVersionString=previous_version,
                 CFBundleVersion=previous_build, SUPublicEDKey=public, SUFeedURL=url + "appcast.xml")
@@ -65,6 +77,12 @@ def exercise(work):
     hold.touch()
     try:
         run("open", "-gn", app)
+        status = work / "status"
+        check = work / "check"
+        wait_for(lambda: package_requests and status.exists() and "正在下载" in status.read_text(), work)
+        check.write_text("downloading")
+        wait_for(lambda: not check.exists(), work)
+        allow_download.set()
         wait_for(lambda: (work / "status").exists() and "完成当前编辑" in (work / "status").read_text(), work)
         previous_pid, new_pid = work / f"pid-{previous_build}", work / f"pid-{build}"
         assert previous_pid.is_file() and not new_pid.exists()
@@ -74,20 +92,20 @@ def exercise(work):
         installed = plistlib.loads((c / "Info.plist").read_bytes())
         assert (installed["CFBundleShortVersionString"], installed["CFBundleVersion"]) == (version, build)
         run("codesign", "--verify", "--strict", "--deep", app)
-        status = work / "status"
+        assert len(package_requests) == 1, "重复点击检查不应再次下载安装包"
 
         def up_to_date():
             return status.exists() and status.read_text() == "当前已是最新版本"
 
         wait_for(up_to_date, work)
         status.unlink()
-        check = work / "check"
         start = time.monotonic()
         check.touch()
         wait_for(lambda: not check.exists() and up_to_date(), work)
         print(f"手动检查立即返回进行中状态，测试端在 {time.monotonic() - start:.2f} 秒后收到最新版本通知。")
         print(f"Sparkle 测试应用已从 {previous_version}（{previous_build}）自动安装并重启至 {version}（{build}）。")
     finally:
+        allow_download.set()
         server.shutdown()
         for receipt in work.glob("pid-*"):
             pid = int(receipt.read_text())

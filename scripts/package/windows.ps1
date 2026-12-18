@@ -36,7 +36,13 @@ try {
     $cliVersion = & "$out/wayloom-cli.exe" --version
     if ($LASTEXITCODE -or $cliVersion -notmatch '^wayloom (\d+\.\d+\.\d+)$') { throw '无法获取客户端版本' }
     $versionSource = Join-Path $scratch 'AssemblyVersion.cs'
-    "[assembly: System.Reflection.AssemblyVersion(`"$($Matches[1]).0`")]" | Set-Content -Encoding ascii $versionSource
+    $version = $Matches[1]
+    $releaseInfo = [xml](Get-Content -Raw packaging/macos/info.plist)
+    $build = $releaseInfo.SelectSingleNode('/plist/dict/key[text()="CFBundleVersion"]/following-sibling::*[1]').InnerText
+    if ($build -notmatch '^\d+$' -or $version -ne $releaseInfo.SelectSingleNode('/plist/dict/key[text()="CFBundleShortVersionString"]/following-sibling::*[1]').InnerText) {
+        throw '双平台版本或构建号不一致'
+    }
+    "[assembly: System.Reflection.AssemblyVersion(`"$version.$build`")]" | Set-Content -Encoding ascii $versionSource
     $sources += $versionSource
     & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$out/Wayloom.Platform.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $sources
     if ($LASTEXITCODE) { throw 'Windows 托盘程序构建失败' }
@@ -73,6 +79,8 @@ try {
     git archive --format=tar.gz --prefix=wayloom/ -o "$source/wayloom.tar.gz" HEAD
     if ($LASTEXITCODE) { throw '源码归档失败' }
     git rev-parse HEAD | Set-Content -Encoding ascii "$source/revision.txt"
+    @{version=$version; build=[int]$build; commit=(Get-Content -Raw "$source/revision.txt").Trim()} |
+        ConvertTo-Json | Set-Content -Encoding ascii "$source/build.json"
 } finally {
     foreach ($name in $previousEnv.Keys) { [Environment]::SetEnvironmentVariable($name,$previousEnv[$name]) }
     Pop-Location

@@ -22,4 +22,4 @@
 
 ## 构建
 
-`scripts/package/windows.ps1` 默认构建 React 桌面，需要 Go、Node.js 和 npm。运行时使用 WebView2 和随包的 .NET Framework 平台程序。加 `-SharedDesktop:$false` 可构建 WinForms 原生面板。两种界面与 macOS 共用 Rust 配置和导入代码。Linux x64 飞连程序由 `providers/corplink` 构建，通过 `scripts/package/windows-guest.sh` 制作启动镜像。QEMU 及其 DLL 来自 MSYS2，组件版本和许可随包保存在 `corplink-vm/licenses`。完整打包和验证见 `.github/workflows/windows.yml`，Wayloom 对应源码位于 ZIP 的 `source` 目录。
+`scripts/package/windows.ps1` 默认构建 React 桌面，需要 Go、Node.js 和 npm。运行时使用 WebView2 和随包的 .NET Framework 平台程序。加 `-SharedDesktop:$false` 可构建 WinForms 原生面板。两种界面与 macOS 共用 Rust 配置和导入代码。Linux x64 飞连程序由 `providers/corplink` 构建，通过 `scripts/package/windows-guest.sh` 制作启动镜像。QEMU 及其 DLL 来自 MSYS2，组件版本和许可随包保存在 `corplink-vm/licenses`。完整打包和验证见 `.github/workflows/windows-release.yml`，Wayloom 对应源码和构建记录位于 ZIP 的 `source` 目录。

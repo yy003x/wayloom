@@ -6,7 +6,7 @@ Wayloom 是 macOS 和 Windows 上的桌面网络分流工具。它用 sing-box �
 
 **Windows 11 x64**。完整解压 `wayloom-windows-x64.zip`，打开 `Wayloom.exe`。[Windows 使用说明](packaging/windows/README.md)
 
-两个发布页提供相同的安装包和 SHA-256 校验值。[GitLab 发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v1.0.2) · [GitHub 发布页](https://github.com/yy003x/wayloom/releases/tag/v1.0.2)
+GitLab 提供当前正式版本及两个平台的 SHA-256 校验值。GitHub 保留首版 v1.0.0（构建 1）。[GitLab 发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases) · [GitHub 首版](https://github.com/yy003x/wayloom/releases/tag/v1.0.0)
 
 ## 安装和第一次连接
 
@@ -149,7 +149,7 @@ macOS 上的密码保存在本机 Colima 虚拟机内的 root 专用文件中，
 企业启用自签网关证书时，客户端从飞连官方 HTTPS 企业发现接口取得该企业的网关叶证书。连接动态节点 IP 时，客户端核对完整证书、有效期、服务器用途和 TLS 握手签名。网关证书只用于节点探测、建连和断开上报，企业门户和飞书登录仍按各自域名校验证书。已使用该模式的安装会在下次启动时重新查询证书。手工指定门户且仅使用本地 CA 的部署可以在飞连配置中设置 `"directory_gateway_tls": false`。
 
 - 飞连的本机 SOCKS5 地址是 `127.0.0.1:1080`，授权与状态页位于 `http://127.0.0.1:18080/`。
-- 在「飞连内网 → 内网分流规则」选择 GitLab 标签（默认 `internal-rules-v1.0.1`），填写本次使用的仓库读取令牌，点击「从 GitLab 导入」，也可导入本地同格式 JSON。查看增删差异后点击「保存并应用」。表单与 JSON 编辑同一份 `corplink-rules.json`，匹配公司地址的 TCP 走飞连、UDP 被拒绝，直连后缀单独匹配。选中条目后点击「复制为个人规则」可在 `profile.json` 中保留优先匹配的副本。
+- 在「飞连内网 → 内网分流规则」点击「从 GitLab 导入」，即可匿名下载规则清单，也可导入本地同格式 JSON。查看增删差异后点击「保存并应用」。表单与 JSON 编辑同一份 `corplink-rules.json`，匹配公司地址的 TCP 走飞连、UDP 被拒绝，直连后缀单独匹配。选中条目后点击「复制为个人规则」可在 `profile.json` 中保留优先匹配的副本。[下载规则 JSON](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom-rules/stable/corplink-rules.json)
 - 在个人配置中添加 `{"tag":"corplink","server":"127.0.0.1","port":1080}`，把公司域名或网段的 `outbound` 设为 `corplink`。需要访问的公网域名可以继续使用其他节点。
 - 源码入口的飞连启停、状态查询和登录守护使用同一套脚本和专用实例，已安装 App 可提供工具和镜像。用 `make watchdog enable` 注册守护后，它按保存的启停意图恢复服务。`make corplink stop` 停止飞连容器。`make corplink stop-all` 在专用实例没有其他运行容器时一并关闭该实例。
 
@@ -211,7 +211,7 @@ macOS、Windows 的本地打包和 Windows CI 默认使用共享 React 界面。
 | Windows PowerShell | `./scripts/package/windows.ps1 -OutputDirectory <新目录>` | 在同一命令加 `-SharedDesktop:$false`（WinForms） |
 | Windows CI | 发布分支推送或手动触发 | 手动触发时取消勾选 `shared_desktop` |
 
-macOS 的 `make build zip` 使用相同的界面选项。`make build desktop` 可单独构建共享桌面开发包。Windows 工作流将桌面程序、QEMU 和 Linux 运行环境组装后，验证桌面启动、代理、TUN 和企业数据恢复，再压缩为 ZIP。[Windows 构建与测试](.github/workflows/windows.yml)
+macOS 的 `make build zip` 使用相同的界面选项。`make build desktop` 可单独构建共享桌面开发包。Windows 工作流将桌面程序、QEMU 和 Linux 运行环境组装后，验证桌面启动、代理、TUN 和企业数据恢复，再压缩为 ZIP。[Windows 构建与测试](.github/workflows/windows-release.yml)
 
 在 Apple Silicon Mac 上准备 Xcode、Homebrew 和 Rust 1.89 或更高版本。App 和 Make 共用 Rust 控制程序。Make 优先使用已安装的 Wayloom，也可在没有安装 App 时从源码构建 CLI。
 
@@ -234,6 +234,6 @@ macOS 开发数据按用户隔离，`id -u` 可查看当前 UID。开发数据�
 
 发布新的 macOS 构建时，把 `wayloom-arm64.zip` 和 `appcast.xml` 上传到项目 Generic Package Registry 的 `wayloom/<版本>/`，在同版本 GitLab Release 中链接 ZIP。将该版本设为最新后，在签名机运行 `python3 scripts/package/sync-update-feed.py`。它根据最新 Release 的版本读取软件包库中的签名清单，核对 macOS 附件后同步到客户端订阅地址。发布令牌从 `~/.wayloom/release/gitlab-token` 或 `WAYLOOM_GITLAB_TOKEN_FILE` 指定的文件读取。软件包库已开启匿名拉取，后续上传到该库的文件也可匿名下载。[客户端更新清单](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom/stable/appcast.xml)
 
-双平台发布时，在 GitLab 和 GitHub 的同一版本下发布 macOS 和 Windows 各自的 ZIP。Windows 包通过 Windows 工作流验收。两个安装包须来自同一提交。在最终安装包所在目录运行 `shasum -a 256 wayloom-arm64.zip wayloom-windows-x64.zip`，将结果写入两端发布说明，再将此版本设为 Latest。
+macOS 和 Windows 的安装包使用同一提交和构建号，Windows 包通过 Windows 工作流验收。在最终安装包所在目录运行 `shasum -a 256 wayloom-arm64.zip wayloom-windows-x64.zip`，将两个 ZIP 和校验值发布到 GitLab。GitHub Release 仅发布 v1.0.0（构建 1）。
 
 共享桌面的 React 页面、Go/Wails 宿主和静态资源分别位于 `apps/desktop/frontend/`、`apps/desktop/backend/` 和 `apps/desktop/assets/`。宿主通过 `apps/cli/` 调用 Rust 核心 `core/`，配置、规则和导入由两端共用，系统控制器在 `core/src/platform/` 下按平台实现。原生面板在 `apps/macos/ui/` 和 `apps/windows/ui/`，macOS 更新与探测在 `apps/macos/updates/`、`apps/macos/health/`，Windows 会话、系统代理和虚拟机控制在 `apps/windows/platform/`。`providers/corplink/` 包含飞连运行时。在 Finder 里右击 Wayloom.app，选择「显示包内容」，即可在 Contents/Resources 中找到 sing-box 对应源码、Homebrew 配方、补丁、GPL 文本和 SBOM。[第三方组件声明](providers/corplink/NOTICE.md) · [sing-box 许可证](packaging/macos/GPL-3.0.txt)

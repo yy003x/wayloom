@@ -19,7 +19,7 @@ fn example() -> Snapshot {
 }
 
 #[test]
-fn shipped_service_rules_follow_a_personal_group_and_allow_node_overrides() {
+fn imported_service_rules_use_only_assigned_nodes_or_direct() {
     let mut s = example();
     let mut doc: serde_json::Value =
         serde_json::from_str(include_str!("../../config/sing-box/profile.default.json")).unwrap();
@@ -41,23 +41,26 @@ fn shipped_service_rules_follow_a_personal_group_and_allow_node_overrides() {
     needs_corp.mixed_port = 2080;
     needs_corp.validate().unwrap();
     assert_eq!(fresh["route"]["final"], "direct");
+    assert!(fresh["route"]["rule_set"].is_null());
     check_kernel(&fresh);
+    doc["service_rules"] =
+        serde_json::from_str(include_str!("../../config/sing-box/system_rules.json")).unwrap();
     doc["nodes"] = json!([
         {"tag":"office","server":"192.0.2.1","port":1080},
         {"tag":"travel","server":"192.0.2.2","port":1080}
     ]);
     doc["groups"] = json!([{"tag":"Home","outbounds":["office","travel"],"selected":"travel"}]);
-    doc["service_groups"]["Anthropic"] = json!("office");
+    doc["service_groups"] =
+        json!({"Anthropic":"office","Models":"direct","General":"travel","Checks":"direct"});
     s.profile = serde_json::from_value(doc.clone()).unwrap();
     let config = s.render_in(dir.path()).unwrap();
     check_kernel(&config);
     let out = config["outbounds"].as_array().unwrap();
     for (tag, member) in [
         ("Anthropic", "office"),
-        ("Models", "Home"),
-        ("General", "Home"),
-        ("Leisure", "Home"),
-        ("Checks", "Home"),
+        ("Models", "direct"),
+        ("General", "travel"),
+        ("Checks", "direct"),
         ("Home", "travel"),
     ] {
         assert_eq!(
@@ -65,6 +68,7 @@ fn shipped_service_rules_follow_a_personal_group_and_allow_node_overrides() {
             member
         );
     }
+    assert!(!out.iter().any(|o| o["tag"] == "Leisure"));
     let sets = config["route"]["rule_set"].as_array().unwrap();
     assert!(sets.iter().all(|set| set["type"] == "local"
         && std::path::Path::new(set["path"].as_str().unwrap()).is_file()));
@@ -73,7 +77,7 @@ fn shipped_service_rules_follow_a_personal_group_and_allow_node_overrides() {
         ("downloads.claude.ai", "Anthropic"),
         ("grok.x.com", "Models"),
         ("x.com", "General"),
-        ("youtube.googleapis.com", "Leisure"),
+        ("youtube.googleapis.com", "General"),
         ("fast.com", "Checks"),
     ] {
         let found = routes.iter().find(|r| {
@@ -99,7 +103,7 @@ fn shipped_service_rules_follow_a_personal_group_and_allow_node_overrides() {
         .iter()
         .find(|o| o["tag"] == "wayloom-Models-1")
         .unwrap();
-    assert_eq!(derived["default"], "Models");
+    assert_eq!(derived["default"], "direct");
     doc["service_groups"]["Checks"] = json!("Models");
     assert!(
         serde_json::from_value::<Profile>(doc)

@@ -95,8 +95,8 @@ namespace Wayloom {
                 (n.NetworkInterfaceType==NetworkInterfaceType.Ethernet || n.NetworkInterfaceType==NetworkInterfaceType.Wireless80211) &&
                 n.GetIPProperties().UnicastAddresses.Any(a=>a.Address.AddressFamily==AddressFamily.InterNetworkV6 && !a.Address.IsIPv6LinkLocal));
         }
-        static string Render(string profile,string runtime,string secret,string rules=null,bool snapshot=false) {
-            var args=new List<string>{snapshot?"render-context":"render",profile,runtime,HasIPv6()?"true":"false",Loopback()};
+        static string Render(string profile,string runtime,string secret,string rules=null,bool snapshot=false,bool importCheck=false) {
+            var args=new List<string>{snapshot?"render-context":importCheck?"render-import-check":"render",profile,runtime,HasIPv6()?"true":"false",Loopback()};
             if(rules!=null) args.Add(rules);
             string context=Run(Helper,args.ToArray(),secret);
             Run(Kernel,new[]{"check","-c",runtime});
@@ -150,16 +150,35 @@ namespace Wayloom {
                 SaveLocked(text);
             }
         }
-        internal void ApplyDesktopImport(string request) {
+        internal string ApplyDesktopImport(string request) {
             // 版本核对、内核校验和替换在同一锁内，防止其他会话覆盖已预览的配置。
-            using(ProfileLock()) SaveLocked(Candidate("import",request));
+            using(ProfileLock()) {
+                bool deferred=SaveLocked(Candidate("import",request),importCheck:true);
+                return deferred?"配置已保存，确认旧版服务分流后应用":"配置已保存，启动后生效";
+            }
         }
-        void SaveLocked(string text) {
-            if (Running) throw new StopRequiredException();
+        internal string ApplyRoutingEdit(string request) {
+            using(ProfileLock()) {
+                bool running=Running;
+                SaveLocked(Candidate("edit",request),running);
+                return running?"分流配置已应用":"分流配置已保存，启动后生效";
+            }
+        }
+        bool SaveLocked(string text,bool restart=false,bool importCheck=false) {
+            if (Running && !restart && !importCheck) throw new StopRequiredException();
             string candidate=Path.Combine(Temp,"candidate.json"), check=Path.Combine(Temp,"check.json");
             try {
-                Write(candidate,text); Render(candidate,check,Guid.NewGuid().ToString("N"),CorpRules);
+                Write(candidate,text);
+                string result=Render(candidate,check,Guid.NewGuid().ToString("N"),CorpRules,importCheck:importCheck);
+                bool deferred=importCheck && Boolean.Parse(result);
+                if (Running && !restart && !deferred) throw new StopRequiredException();
+                string previous=restart?File.ReadAllText(Profile):null;
                 File.Replace(candidate,Profile,null);
+                if(restart) {
+                    try { StartLocked(true); }
+                    catch { Write(Profile,previous); throw; }
+                }
+                return deferred;
             } finally { File.Delete(candidate); File.Delete(check); }
         }
         internal string Import(string content,string url,bool refresh,string sourceId=null) {

@@ -272,7 +272,11 @@ export default function CorpPage({ active }: { active: boolean }) {
           )}
         </div>
       </section>
-      <CorpRuleEditor active={active} viaCorp={corp?.state === 'ready'} />
+      <CorpRuleEditor
+        active={active}
+        viaCorp={corp?.state === 'ready'}
+        onGitLabImported={() => setUrl(current => current.trim() ? current : 'https://gitlab.xiaoluxue.cn/robots.txt')}
+      />
       <section>
         <SectionTitle title="内网探测" icon="activity" tone="mint" />
         <label className="field">

@@ -26,6 +26,7 @@ struct ProfileDraft: Identifiable, Codable {
     set { rules = localRules + newValue }
   }
   var serviceGroups: [String: String]?
+  var serviceRules: [RuleDraft]?
   var subscription: SubscriptionInfo?
   var selected: String? = nil
   var finalOutbound = "direct"
@@ -43,6 +44,7 @@ struct ProfileDraft: Identifiable, Codable {
     case internalRules = "internal_rules"
     case systemRules = "system_rules"
     case serviceGroups = "service_groups"
+    case serviceRules = "service_rules"
     case subscription
     case finalOutbound = "final"
   }
@@ -85,6 +87,7 @@ struct ProfileDraft: Identifiable, Codable {
     rules.insert(contentsOf: previous.filter { $0.corpRulesTag == nil }, at: 0)
     internalRules.insert(contentsOf: previous.filter { $0.corpRulesTag != nil }, at: 0)
     serviceGroups = try container.decodeIfPresent([String: String].self, forKey: .serviceGroups)
+    serviceRules = try container.decodeIfPresent([RuleDraft].self, forKey: .serviceRules)
     subscription = try container.decodeIfPresent(SubscriptionInfo.self, forKey: .subscription)
     selected = try container.decodeIfPresent(String.self, forKey: .selected)
     finalOutbound = try container.decodeIfPresent(String.self, forKey: .finalOutbound) ?? "direct"

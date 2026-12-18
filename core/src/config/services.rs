@@ -1,16 +1,11 @@
-use super::{Group, Profile, Rule};
+use super::{Group, Profile};
 use anyhow::{Result, ensure};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
-    sync::LazyLock,
 };
 
 pub(crate) const SERVICES: [&str; 5] = ["Anthropic", "Models", "General", "Leisure", "Checks"];
-static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../config/sing-box/system_rules.json"))
-        .expect("内置服务规则必须是有效的 Rule 数组")
-});
 
 fn free_tag(used: &mut HashSet<String>, name: &str) -> String {
     if used.insert(name.into()) {
@@ -26,7 +21,29 @@ fn free_tag(used: &mut HashSet<String>, name: &str) -> String {
 }
 
 impl Profile {
-    fn service_tags(&self) -> BTreeMap<&'static str, String> {
+    pub fn has_service_rules(&self) -> bool {
+        self.service_rules
+            .as_ref()
+            .is_some_and(|rules| !rules.is_empty())
+    }
+
+    pub fn pending_service_migration(&self) -> bool {
+        // 旧版保存分组但省略分类，表示使用当时内置的规则。新版用空数组表示尚未导入。
+        self.service_groups.is_some() && self.service_rules.is_none()
+    }
+
+    pub(crate) fn enable_service_groups(&mut self) {
+        if self.service_groups.is_none() {
+            let previous = self.default_selection().to_owned();
+            self.service_groups = Some(BTreeMap::new());
+            self.service_rules.get_or_insert_with(Vec::new);
+            if self.default_selection() != previous {
+                self.selected = Some(previous);
+            }
+        }
+    }
+
+    pub(crate) fn service_tags(&self) -> BTreeMap<&'static str, String> {
         let mut used: HashSet<_> = self
             .nodes
             .iter()
@@ -56,22 +73,41 @@ impl Profile {
         }
     }
 
-    // 个人配置只存显式节点选择。展开时才绑定个人组，订阅可以自由更名或更新成员。
+    fn is_service_outlet(&self, tag: &str) -> bool {
+        tag == "direct" || self.nodes.iter().any(|n| n.tag == tag && !n.is_corplink())
+    }
+
     pub(crate) fn with_services(&self) -> Result<Cow<'_, Self>> {
+        if let Some(rules) = &self.service_rules {
+            for (i, rule) in rules.iter().enumerate() {
+                ensure!(
+                    SERVICES.contains(&rule.outbound.as_str())
+                        && matches!(rule.action.as_deref(), None | Some("route"))
+                        && rule.corplink_rules_tag.is_none(),
+                    "第 {} 条必须指定服务名称，直连在服务出口中设置，拒绝在个人规则中设置",
+                    i + 1
+                );
+                rule.validate_conditions(i + 1)?;
+                for tag in &rule.rule_set {
+                    ensure!(
+                        crate::rule_data::bundled_contents(tag).is_some(),
+                        "当前安装包缺少系统规则集 {tag}，请先升级 Wayloom"
+                    );
+                }
+            }
+        }
         let Some(pins) = &self.service_groups else {
             return Ok(Cow::Borrowed(self));
         };
         ensure!(
             pins.iter()
-                .all(|(service, member)| SERVICES.contains(&service.as_str())
-                    && self
-                        .nodes
-                        .iter()
-                        .any(|n| n.tag == *member && !n.is_corplink())),
-            "服务组指定的节点不存在，请重新选择"
+                .all(|(name, outlet)| SERVICES.contains(&name.as_str())
+                    && self.is_service_outlet(outlet)),
+            "服务出口必须是直连或已配置的非飞连节点"
         );
         let mut p = self.clone();
         p.service_groups = None;
+        let rules = p.service_rules.take();
         let default = self.default_selection();
         ensure!(
             default == "direct"
@@ -94,47 +130,58 @@ impl Profile {
         if corp.is_none()
             && (p.routes.ordered().any(|r| r.outbound == corp_tag)
                 || p.fallback == corp_tag
-                || p.groups.iter().any(|g| g.outbounds.contains(&corp_tag))
-                || RULES.iter().any(|r| r.outbound == "corplink"))
+                || p.groups.iter().any(|g| g.outbounds.contains(&corp_tag)))
         {
             p.nodes.push(serde_json::from_value(serde_json::json!({
                 "tag":corp_tag,"label":"飞连内网","server":"127.0.0.1","port":1080
             }))?);
         }
-        let choices: Vec<String> = std::iter::once(default.to_owned())
-            .chain(
-                self.nodes
-                    .iter()
-                    .filter(|n| !n.is_corplink() && n.tag != default)
-                    .map(|n| n.tag.clone()),
-            )
-            .collect();
-        for name in SERVICES {
-            let tag = &aliases[name];
+        for (name, outlet) in pins {
             p.groups.push(Group {
-                tag: tag.clone(),
-                label: name.into(),
-                outbounds: choices.clone(),
-                selected: pins.get(name).cloned().unwrap_or_else(|| default.into()),
+                tag: aliases[name.as_str()].clone(),
+                label: name.clone(),
+                outbounds: vec![outlet.clone()],
+                selected: outlet.clone(),
                 url_test: None,
             });
         }
-        for rule in p.routes.ordered_mut() {
+        let inactive: HashSet<_> = aliases
+            .iter()
+            .filter(|(name, _)| !pins.contains_key(**name))
+            .map(|(_, tag)| tag.as_str())
+            .collect();
+        for (index, rule) in p.routes.ordered_mut().enumerate() {
             if let Some(name) = rule.outbound.strip_prefix("service:") {
                 let tag = aliases
                     .get(name)
                     .ok_or_else(|| anyhow::anyhow!("未知服务组 {name}"))?;
                 rule.outbound.clone_from(tag);
             }
-        }
-        p.routes.system.extend(RULES.iter().cloned().map(|mut r| {
-            if r.outbound == "corplink" {
-                r.outbound.clone_from(&corp_tag);
-            } else if let Some(tag) = aliases.get(r.outbound.as_str()) {
-                r.outbound.clone_from(tag);
+            if inactive.contains(rule.outbound.as_str()) {
+                ensure!(
+                    matches!(rule.action.as_deref(), None | Some("route")),
+                    "第 {} 条规则的动作与服务出口不匹配",
+                    index + 1
+                );
+                rule.validate_conditions(index + 1)?;
             }
-            r
-        }));
+        }
+        // 未配置的服务跳过匹配，让后续规则和兜底出口继续处理流量。
+        for list in [
+            &mut p.routes.personal,
+            &mut p.routes.internal,
+            &mut p.routes.ordinary,
+            &mut p.routes.system,
+        ] {
+            list.retain(|rule| !inactive.contains(rule.outbound.as_str()));
+        }
+        p.routes
+            .system
+            .extend(rules.into_iter().flatten().filter_map(|mut rule| {
+                pins.get(&rule.outbound)?;
+                rule.outbound = aliases[rule.outbound.as_str()].clone();
+                Some(rule)
+            }));
         Ok(Cow::Owned(p))
     }
 
@@ -143,14 +190,14 @@ impl Profile {
             SERVICES.contains(&service) && self.service_groups.is_some(),
             "未知服务组"
         );
+        ensure!(
+            node.is_empty() || self.is_service_outlet(&node),
+            "请选择直连或已配置的非飞连节点"
+        );
         let pins = self.service_groups.as_mut().unwrap();
-        if node == "selected" {
+        if node.is_empty() {
             pins.remove(service);
         } else {
-            ensure!(
-                self.nodes.iter().any(|n| n.tag == node && !n.is_corplink()),
-                "请选择已配置的公网节点"
-            );
             pins.insert(service.into(), node);
         }
         Ok(())

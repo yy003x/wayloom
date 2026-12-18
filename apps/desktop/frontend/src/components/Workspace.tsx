@@ -6,13 +6,15 @@ import type { Preferences, Profile, Status } from '../api'
 
 export type ConfigView = 'overview' | 'editor' | 'import'
 export type Collection = 'nodes' | 'groups' | 'rules'
+export type RulesView = 'overview' | 'services' | 'personal'
 export interface Workspace {
   domainQuery: string
   setDomainQuery: (value: string) => void
   lookupNetwork: string
   setLookupNetwork: (network: string) => void
-  editorCollection: Collection
   configView: ConfigView
+  rulesView: RulesView
+  setRulesView: (view: RulesView) => void
   openConfig: (view: ConfigView, collection?: Collection) => void
   profile?: Profile
   status?: Status
@@ -107,7 +109,7 @@ export function SectionTitle({
   children
 }: {
   title: string
-  subtitle?: string
+  subtitle?: React.ReactNode
   icon?: IconName
   tone?: Tone
   children?: React.ReactNode

@@ -14,7 +14,11 @@ fetch "$ip/country/cn/aggregated.json" blocks.json
 fetch "$ip/LICENSE" ipverse-LICENSE.txt
 fetch "$domain/LICENSE" v2fly-LICENSE.txt
 mkdir "$stage/services"
-for name in $(jq -r '.[].rule_set[]? | select(startswith("geosite-preset-")) | sub("geosite-preset-"; "geosite-")' "$root/config/sing-box/system_rules.json" | sort -u); do
+# 同时更新已有的个人规则库和服务分类新增引用的规则库。
+{
+    for snapshot in "$root"/config/sing-box/rules/services/geosite-*.srs; do basename "$snapshot" .srs; done
+    jq -r '.[].rule_set[]? | select(startswith("geosite-preset-")) | sub("geosite-preset-"; "geosite-")' "$root/config/sing-box/system_rules.json"
+} | sort -u | while read -r name; do
     fetch "$site/$name.srs" "services/$name.srs"
 done
 (

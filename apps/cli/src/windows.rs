@@ -143,7 +143,7 @@ fn run() -> Result<()> {
         }
         .prepare_corp_files(&input, Path::new(dir)),
         [
-            op @ ("render" | "render-context"),
+            op @ ("render" | "render-context" | "render-import-check"),
             profile,
             target,
             ipv6,
@@ -162,9 +162,12 @@ fn run() -> Result<()> {
                     .first()
                     .map(PathBuf::from)
                     .unwrap_or_else(|| Path::new(profile).with_file_name("corplink-rules.json")),
+                *op == "render-import-check",
             )?;
             if *op == "render-context" {
                 println!("{}", serde_json::to_string(&active)?);
+            } else if *op == "render-import-check" {
+                println!("{}", active.pending_service_migration());
             }
             Ok(())
         }

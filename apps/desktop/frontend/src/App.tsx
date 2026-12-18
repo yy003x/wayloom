@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ThemeProvider } from '@mz-gui/ui-kit'
 import { action, call, describe, tunCloseResult, type Preferences, type Profile, type Status } from './api'
-import { Context, type Collection, type ConfigView } from './components/Workspace'
+import { Context, type Collection, type ConfigView, type RulesView } from './components/Workspace'
 import { ModePage } from './pages/Profile'
 import { SettingsPage } from './pages/Settings'
 import { ProxyPage, ProxyActions } from './pages/Proxy'
 import { pages, Sidebar, type Page } from './components/Navigation'
 import { Icon } from './components/Icon'
+import ProfileEditor from './components/ProfileEditor'
 import ConfigPage from './pages/Config'
 import CorpPage from './pages/CorpLink'
 import RulesPage from './pages/Rules'
@@ -64,6 +65,7 @@ export default function App() {
   const [profile, setProfile] = useState<Profile>(),
     [status, setStatus] = useState<Status>()
   const [configView, setConfigView] = useState<ConfigView>('overview')
+  const [rulesView, setRulesView] = useState<RulesView>('overview')
   const [lookupNetwork, setLookupNetwork] = useState('tcp')
   const [domainQuery, setDomainQuery] = useState('')
   const [editorCollection, setEditorCollection] = useState<Collection>('nodes')
@@ -284,13 +286,17 @@ export default function App() {
           setDraft,
           savePrefs,
           helper,
-          navigate: select,
+          navigate: (target) => {
+            if (target === 'rules') setRulesView('overview')
+            select(target)
+          },
+          rulesView,
+          setRulesView,
           configView,
           domainQuery,
           setDomainQuery,
           lookupNetwork,
           setLookupNetwork,
-          editorCollection,
           openConfig: (view, collection) => {
             if (collection) setEditorCollection(collection)
             setConfigView(view)
@@ -321,6 +327,12 @@ export default function App() {
               </div>
               {page === 'proxy' && <ProxyActions />}
             </header>
+            {profile?.pending_service_migration && !(page === 'rules' && rulesView === 'services') && (
+              <div className="feedback" role="alert">
+                <span>旧版服务分流等待确认。订阅可以刷新节点，规则模式将在确认后应用。</span>
+                <button onClick={() => { setRulesView('services'); select('rules') }}>查看迁移选项</button>
+              </div>
+            )}
             {(error || notice || busy || dirty) && (
               <div
                 className={'feedback' + (error ? ' error' : '')}
@@ -353,6 +365,12 @@ export default function App() {
                 </div>
               )
             })}
+            <ProfileEditor
+              active={visible && ((page === 'config' && configView === 'editor') ||
+                (page === 'rules' && rulesView === 'personal'))}
+              collection={page === 'rules' ? 'rules' : editorCollection}
+              onClose={() => page === 'rules' ? setRulesView('overview') : setConfigView('overview')}
+            />
           </main>
         </div>
       </Context.Provider>

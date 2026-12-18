@@ -1,13 +1,4 @@
 [
-  {"label":"拒绝","rule_set":["geosite-preset-openai","geosite-preset-anthropic","geosite-preset-google","geosite-preset-youtube"],"network":"udp","action":"reject"},
-  {"label":"拒绝","domain_suffix":["grok.com","x.ai"],"network":"udp","action":"reject"},
-  {"label":"拒绝","domain":["spacexsi.com","dashscope.aliyuncs.com"],"network":"udp","action":"reject"},
-  {"label":"拒绝","rule_set":["geosite-preset-github","geosite-preset-cursor","geosite-preset-huggingface","geosite-preset-homebrew"],"network":"udp","action":"reject"},
-  {"label":"拒绝","domain":["api.ipify.org","http-intake.logs.us5.datadoghq.com","browser-intake-us5-datadoghq.com","o1158394.ingest.us.sentry.io","challenges.cloudflare.com"],"network":"udp","action":"reject"},
-  {"label":"直连","domain":["localhost"],"outbound":"direct"},
-  {"label":"直连","domain_suffix":["local","lan","localdomain","home.arpa"],"outbound":"direct"},
-  {"label":"直连","domain":["static.tabby.run","tabby.run"],"outbound":"direct"},
-  {"label":"直连","rule_set":["geosite-preset-private"],"outbound":"direct"},
   {"label":"Anthropic","outbound":"Anthropic","domain":["downloads.claude.ai","servd-anthropic-website.b-cdn.net"]},
   {"label":"OpenAI","outbound":"Models","domain":["persistent.oaistatic.com","openaiapi-site.azureedge.net","openaiassets.blob.core.windows.net","openaicom-api-bdcpf8c6d2e9atf6.z01.azurefd.net","openaicomproductionae4b.blob.core.windows.net","production-openaicom-storage.azureedge.net","openaicom.imgix.net","openai-api.arkoselabs.com","cdn.openaimerge.com"]},
   {"label":"DashScope","outbound":"Models","domain":["dashscope.aliyuncs.com"]},
@@ -91,15 +82,5 @@
   {"label":"Nintendo","outbound":"Leisure","rule_set":["geosite-preset-nintendo"]},
   {"label":"Google 通用","outbound":"General","rule_set":["geosite-preset-google"]},
   {"label":"Microsoft","outbound":"General","rule_set":["geosite-preset-microsoft"]},
-  {"label":"Apple","outbound":"General","rule_set":["geosite-preset-apple"]},
-  {"label":"直连","domain_suffix":["futu.cn","futubull.cn"],"outbound":"direct"},
-  {"label":"直连","rule_set":["geosite-preset-futu"],"outbound":"direct"},
-  {"label":"直连","domain_suffix":["cn"],"outbound":"direct"},
-  {"label":"直连","rule_set":["geosite-builtin-cn"],"outbound":"direct"},
-  {"label":"直连","ip_cidr":["127.0.0.0/8","10.0.0.0/8","100.64.0.0/10","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","::1/128","fc00::/7","fe80::/10"],"no_resolve":true,"outbound":"direct"},
-  {"label":"直连","rule_set":["geoip-builtin-cn"],"no_resolve":true,"outbound":"direct"},
-  {"label":"直连","ip_cidr":["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"],"no_resolve":false,"outbound":"direct"},
-  {"label":"直连","rule_set":["geoip-builtin-cn"],"no_resolve":false,"outbound":"direct"},
-  {"label":"直连","ip_cidr":["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"],"outbound":"direct"},
-  {"label":"直连","rule_set":["geoip-builtin-cn"],"outbound":"direct"}
+  {"label":"Apple","outbound":"General","rule_set":["geosite-preset-apple"]}
 ]

@@ -45,7 +45,9 @@ export interface Profile {
   ordinary_rule_count: number
   personal_rule_count: number
   service_names: string[]
-  service_entries: { name: string; tag: string; node: string | null; outbounds: string[] }[]
+  imported_service_rule_count: number | null
+  pending_service_migration: boolean
+  service_entries: { name: string; tag: string; node: string | null; rules: Record<string, unknown>[] }[]
   rule_entries: Record<string, unknown>[]
   local_rules: Record<string, unknown>[]
   dns: object | null
@@ -99,6 +101,7 @@ export interface Preview {
   selection_live: string | null
   selection_note: string | null
   empty_refresh: boolean
+  pending_service_migration: boolean
   issues: string[]
   missing: { tag: string; account: string; server: string; port: number }[]
 }
@@ -134,6 +137,17 @@ export function describe(e: unknown) {
   if (e && typeof e === 'object' && 'message' in e) return String(e.message)
   return String(e)
 }
+const ruleFields = {
+  domain: '精确域名', domain_suffix: '域名后缀', domain_keyword: '域名关键词',
+  ip_cidr: 'IP 网段', rule_set: '规则集', network: '协议'
+}
+export function ruleCriteria(rule: Record<string, unknown>): string {
+  return Object.entries(ruleFields).filter(([key]) => rule[key] != null).map(([key, name]) => {
+    const value = rule[key]
+    return name + '：' + (Array.isArray(value) ? value.join('、') : String(value))
+  }).join(' · ')
+}
+
 export function endpoints(p: Profile) {
   return [
     { value: 'direct', label: '直连' },
@@ -156,7 +170,8 @@ export function configuredPath(p: Profile, tag: string): string {
     const service = p.service_entries.find((s) => s.tag === tag)
     path.push(service?.name || labels.get(tag) || (tag === 'reject' ? '拒绝' : tag))
     if (service) {
-      tag = service.node ?? p.selected
+      if (!service.node) return [...path, '待选择出口'].join(' → ')
+      tag = service.node
       continue
     }
     const group = p.group_entries.find((g) => g.tag === tag)

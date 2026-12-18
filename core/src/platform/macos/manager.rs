@@ -35,7 +35,7 @@ const JOB_SCRIPT: &str = concat!(
     include_str!("../../../../scripts/sing-box-tun.sh")
 );
 const LIMIT: u64 = 8 << 20;
-const PROTOCOL_VERSION: &str = "24";
+const PROTOCOL_VERSION: &str = "27";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TunCapability {
@@ -48,8 +48,8 @@ impl TunCapability {
     fn from_protocol(version: &str) -> Self {
         match version {
             PROTOCOL_VERSION => Self::Current,
-            // 旧后台仍可清理接管，但不能接收携带新分流字段的快照。
-            "20" | "21" | "22" | "23" => Self::CleanupOnly,
+            // 旧后台仍可清理接管，启动和替换需要能识别待迁移服务规则的后台。
+            "20" | "21" | "22" | "23" | "24" | "25" | "26" => Self::CleanupOnly,
             _ => Self::Unsupported,
         }
     }
@@ -1000,6 +1000,18 @@ mod tests {
 
     #[test]
     fn manager_accepts_only_the_fixed_protocol() {
+        assert_eq!(
+            TunCapability::from_protocol("26"),
+            TunCapability::CleanupOnly
+        );
+        assert_eq!(
+            TunCapability::from_protocol("25"),
+            TunCapability::CleanupOnly
+        );
+        assert_eq!(
+            TunCapability::from_protocol("24"),
+            TunCapability::CleanupOnly
+        );
         assert_eq!(
             TunCapability::from_protocol("22"),
             TunCapability::CleanupOnly

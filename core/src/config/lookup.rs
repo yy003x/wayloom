@@ -102,12 +102,11 @@ impl Profile {
                     .map(|i| priorities.get(i).copied().context("内核返回了未知规则序号"))
                     .collect::<Result<HashSet<_>>>()?
             };
-            let bundled: HashMap<_, _> =
-                include_str!("../../../config/sing-box/rules/lookup/tags.txt")
-                    .lines()
-                    .enumerate()
-                    .map(|(i, tag)| (tag, i))
-                    .collect();
+            let bundled: HashMap<_, _> = crate::rule_data::BUNDLED_TAGS
+                .lines()
+                .enumerate()
+                .map(|(i, tag)| (tag, i))
+                .collect();
             let mut needs_index = false;
             for tag in rules.iter().flat_map(|(_, r)| &r.rule_set) {
                 let known = bundled.contains_key(tag.as_str());
@@ -263,6 +262,8 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let controller = Controller::in_directory(dir.path());
         let mut p: Value = serde_json::from_str(DEFAULT_PROFILE)?;
+        p["service_rules"] = serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?;
+        p["service_groups"] = json!({"Anthropic":"direct","Models":"node"});
         p["nodes"] = json!([{"tag":"node","server":"localhost","port":1081}]);
         p["local_rules"] =
             json!([{"domain":["api.anthropic.com"],"network":"tcp","outbound":"direct"}]);
@@ -285,7 +286,10 @@ mod tests {
         let udp = lookup("anthropic.com", "udp")?;
         let udp_index = udp["first"].as_u64().unwrap() as usize;
         assert!(udp_index > 2);
-        assert_eq!(ordered["rule_entries"][udp_index - 2]["action"], "reject");
+        assert_eq!(
+            ordered["rule_entries"][udp_index - 2]["outbound"],
+            "Anthropic"
+        );
         assert!(
             udp["matches"]
                 .as_array()

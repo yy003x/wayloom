@@ -13,8 +13,8 @@ export const pages = {
     icon: 'signpost-split',
     subtitle: '选择规则分流、全局代理或直连，并设置对应出口'
   },
-  config: { name: '节点订阅', icon: 'sliders', subtitle: '管理节点、个人出口组与订阅来源' },
-  rules: { name: '分流规则', icon: 'card-list', subtitle: '按优先级查看规则，查询域名的配置出口' },
+  config: { name: '订阅节点', icon: 'sliders', subtitle: '管理节点、个人出口组与订阅来源' },
+  rules: { name: '分流规则', icon: 'card-list', subtitle: '为系统服务选择出口，编辑个人规则并查询匹配顺序' },
   connections: {
     name: '活动连接',
     icon: 'diagram-3',

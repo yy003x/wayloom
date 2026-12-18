@@ -22,6 +22,10 @@ pub(crate) enum PanelEdit {
         cidrs: String,
     },
     SaveCorpRules(crate::corplink::CorpEdit),
+    ImportSystemRules(Vec<config::Rule>),
+    ConfirmServiceMigration {
+        revision: String,
+    },
     CopyCorpRule {
         field: String,
         value: String,
@@ -71,6 +75,22 @@ impl PanelEdit {
 
     pub(crate) fn merge(self, current: &str) -> Result<Profile> {
         match self {
+            Self::ImportSystemRules(rules) => {
+                ensure!(!rules.is_empty(), "服务分类文件为空");
+                let mut p: Profile = serde_json::from_str(current)?;
+                p.enable_service_groups();
+                p.service_rules = Some(rules);
+                Ok(p)
+            }
+            Self::ConfirmServiceMigration { revision } => {
+                let mut p: Profile = serde_json::from_str(current)?;
+                ensure!(
+                    revision == crate::profile_revision(current) && p.pending_service_migration(),
+                    "配置已变化，请重新读取后再确认服务分流"
+                );
+                p.service_rules = Some(Vec::new());
+                Ok(p)
+            }
             Self::SaveCorpRules(_) => anyhow::bail!("独立内网规则需要由配置保存事务处理"),
             Self::CopyCorpRule { field, value } => {
                 let mut p: Profile = serde_json::from_str(current)?;
@@ -96,13 +116,8 @@ impl PanelEdit {
                 if let Some(v) = selected {
                     p.selected = Some(v);
                 }
-                if enable_service_groups && p.service_groups.is_none() {
-                    // 启用内置分组只追加规则，已有规则引用的默认出口保持原义。
-                    let previous = p.default_selection().to_owned();
-                    p.service_groups = Some(BTreeMap::new());
-                    if p.default_selection() != previous {
-                        p.selected = Some(previous);
-                    }
+                if enable_service_groups {
+                    p.enable_service_groups();
                 }
                 if let Some(mode) = mode {
                     p.mode = mode;
@@ -174,7 +189,91 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn enable_service_groups_appends_rules_and_preserves_default_and_pins() -> Result<()> {
+    fn published_system_rules_only_apply_after_import_and_survive_reload() -> Result<()> {
+        let fresh: Profile = serde_json::from_str(config::DEFAULT_PROFILE)?;
+        assert!(
+            !fresh.has_service_rules()
+                && !fresh.pending_service_migration()
+                && fresh.with_services()?.routes.system.is_empty()
+        );
+        let rules: Vec<config::Rule> = serde_json::from_str(config::PUBLISHED_SERVICE_RULES)?;
+        let imported = serde_json::from_value::<PanelEdit>(json!({"import_system_rules":rules}))?
+            .merge(config::DEFAULT_PROFILE)?;
+        let reloaded: Profile = serde_json::from_slice(&serde_json::to_vec(&imported)?)?;
+        reloaded.validate()?;
+        assert!(reloaded.service_rules.as_deref() == Some(rules.as_slice()));
+        assert!(reloaded.with_services()?.routes.system.is_empty());
+        let mut configured = reloaded;
+        configured.select_service("Models", "direct".into())?;
+        let enabled = configured.with_services()?;
+        assert!(
+            enabled
+                .routes
+                .system
+                .iter()
+                .eq(rules.iter().filter(|r| r.outbound == "Models"))
+        );
+        drop(enabled);
+        configured.select_service("Models", String::new())?;
+        assert!(configured.with_services()?.routes.system.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn imported_service_rules_replace_only_the_service_layer() -> Result<()> {
+        let mut p: Profile = serde_json::from_str(config::DEFAULT_PROFILE)?;
+        p.nodes =
+            serde_json::from_value(json!([{"tag":"Models","server":"192.0.2.1","port":1081}]))?;
+        p.select_service("Models", "Models".into())?;
+        p.mode = config::RoutingMode::Global;
+        p.routes.personal =
+            serde_json::from_value(json!([{"domain":["personal.test"],"outbound":"Models"}]))?;
+        p.routes.system = vec![config::Rule::lan_addresses()];
+        let import = |profile: &Profile, rules| -> Result<Profile> {
+            let next = serde_json::from_value::<PanelEdit>(json!({"import_system_rules":rules}))?
+                .merge(&serde_json::to_string(profile)?)?;
+            next.validate()?;
+            Ok(next)
+        };
+        let rules = json!([{"domain":["service.test"],"outbound":"Models"}]);
+        let next = import(&p, rules.clone())?;
+        let again = import(&next, rules)?;
+        assert_eq!(serde_json::to_value(&next)?, serde_json::to_value(&again)?);
+        assert!(again.mode == p.mode && again.service_groups == p.service_groups);
+        let expanded = again.with_services()?;
+        assert_eq!(expanded.routes.personal[0].outbound, "Models");
+        assert_eq!(expanded.routes.system.len(), 2);
+        assert!(expanded.routes.system[0] == config::Rule::lan_addresses());
+        assert_eq!(expanded.routes.system[1].outbound, "wayloom-Models-1");
+        assert!(import(&again, json!([])).is_err());
+        let remote = json!({"rule_set":["geosite-google"],"outbound":"Models"});
+        assert!(import(&again, json!([remote])).is_err());
+        p.routes.personal = serde_json::from_value(json!([remote]))?;
+        p.validate()?;
+        assert_eq!(
+            crate::rule_data::definition("geosite-google", None)?["type"],
+            "remote"
+        );
+        for invalid in [
+            json!({"domain":["x.test"],"outbound":"direct"}),
+            json!({"domain":["x.test"],"action":"reject"}),
+            json!({"domain":["bad domain"],"outbound":"Checks"}),
+        ] {
+            assert!(import(&again, json!([invalid])).is_err());
+        }
+        assert!(import(&again, json!([{"domain":["x.test"],"outbound":"unknown"}])).is_err());
+        assert!(
+            import(
+                &again,
+                json!([{"rule_set":["geosite-preset-missing"],"outbound":"Models"}])
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn enabling_groups_without_import_preserves_rules_default_and_pins() -> Result<()> {
         let mut p: Profile = serde_json::from_str(config::DEFAULT_PROFILE)?;
         p.service_groups = None;
         p.nodes = serde_json::from_value(json!([{"tag":"n","server":"localhost","port":1081}]))?;
@@ -189,7 +288,7 @@ mod tests {
         let mut next = enable(&p)?;
         assert_eq!(next.default_selection(), p.default_selection());
         assert!(next.routes.ordinary == p.routes.ordinary);
-        assert!(!next.with_services()?.routes.system.is_empty());
+        assert!(next.with_services()?.routes.system.is_empty());
         next.select_service("Anthropic", "n".into())?;
         assert_eq!(enable(&next)?.service_groups, next.service_groups);
         Ok(())

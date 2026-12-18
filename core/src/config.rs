@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const DEFAULT_PROFILE: &str = include_str!("../../config/sing-box/profile.default.json");
+#[cfg(test)]
+pub(crate) const PUBLISHED_SERVICE_RULES: &str =
+    include_str!("../../config/sing-box/system_rules.json");
 pub(crate) const TUN_V4: &str = "172.30.254.1";
 pub(crate) const TUN_V6: &str = "fd12:3456:789a::1";
 pub(crate) const SELECTOR_DNS: &str = "wayloom:selector:";
@@ -50,6 +53,8 @@ pub struct Profile {
     pub groups: Vec<Group>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_groups: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_rules: Option<Vec<Rule>>,
     #[serde(flatten)]
     pub routes: RuleLists,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -232,6 +237,56 @@ pub struct Rule {
 }
 
 impl Rule {
+    fn validate_conditions(&self, priority: usize) -> Result<()> {
+        ensure!(
+            !(self.domain.is_empty()
+                && self.domain_suffix.is_empty()
+                && self.domain_keyword.is_empty()
+                && self.ip_cidr.is_empty()
+                && self.rule_set.is_empty()
+                && self.network.is_none()),
+            "第 {priority} 条分流规则缺少匹配条件"
+        );
+        ensure!(
+            matches!(self.network.as_deref(), None | Some("tcp" | "udp")),
+            "第 {priority} 条规则的网络需要 tcp 或 udp"
+        );
+        for tag in &self.rule_set {
+            let code = tag
+                .strip_prefix("geosite-")
+                .or_else(|| tag.strip_prefix("geoip-"))
+                .unwrap_or_default();
+            ensure!(
+                !code.is_empty()
+                    && code.len() <= 80
+                    && code.bytes().all(|b| b.is_ascii_lowercase()
+                        || b.is_ascii_digit()
+                        || b"-_!@".contains(&b)),
+                "第 {priority} 条规则的规则集名称无效"
+            );
+        }
+        ensure!(
+            self.domain
+                .iter()
+                .chain(&self.domain_suffix)
+                .all(|d| domain(d.trim_start_matches('.'))),
+            "第 {priority} 条规则的分流域名无效"
+        );
+        ensure!(
+            self.ip_cidr
+                .iter()
+                .all(|c| c.parse::<ipnet::IpNet>().is_ok()),
+            "第 {priority} 条规则的 IP 网段无效"
+        );
+        ensure!(
+            self.domain_keyword.iter().all(|s| !s.is_empty()
+                && s.len() <= 253
+                && !s.chars().any(|c| c.is_control() || c.is_whitespace())),
+            "第 {priority} 条规则的域名关键词无效"
+        );
+        Ok(())
+    }
+
     pub(crate) fn with_implicit_route(&self) -> Self {
         Self {
             action: self.action.clone().filter(|action| action != "route"),
@@ -566,50 +621,7 @@ impl Profile {
                 "第 {priority} 条规则的动作或出口无效：{}",
                 r.outbound
             );
-            ensure!(
-                !(r.domain.is_empty()
-                    && r.domain_suffix.is_empty()
-                    && r.domain_keyword.is_empty()
-                    && r.ip_cidr.is_empty()
-                    && r.rule_set.is_empty()
-                    && r.network.is_none()),
-                "第 {priority} 条分流规则缺少匹配条件"
-            );
-            ensure!(
-                matches!(r.network.as_deref(), None | Some("tcp" | "udp")),
-                "第 {priority} 条规则的网络需要 tcp 或 udp"
-            );
-            for tag in &r.rule_set {
-                let code = tag
-                    .strip_prefix("geosite-")
-                    .or_else(|| tag.strip_prefix("geoip-"))
-                    .unwrap_or_default();
-                ensure!(
-                    !code.is_empty()
-                        && code.len() <= 80
-                        && code.bytes().all(|b| b.is_ascii_lowercase()
-                            || b.is_ascii_digit()
-                            || b"-_!@".contains(&b)),
-                    "第 {priority} 条规则的规则集名称无效"
-                );
-            }
-            ensure!(
-                r.domain
-                    .iter()
-                    .chain(&r.domain_suffix)
-                    .all(|d| domain(d.trim_start_matches('.'))),
-                "第 {priority} 条规则的分流域名无效"
-            );
-            ensure!(
-                r.ip_cidr.iter().all(|c| c.parse::<ipnet::IpNet>().is_ok()),
-                "第 {priority} 条规则的 IP 网段无效"
-            );
-            ensure!(
-                r.domain_keyword.iter().all(|s| !s.is_empty()
-                    && s.len() <= 253
-                    && !s.chars().any(|c| c.is_control() || c.is_whitespace())),
-                "第 {priority} 条规则的域名关键词无效"
-            );
+            r.validate_conditions(priority)?;
         }
         Ok(())
     }
@@ -643,6 +655,10 @@ impl Snapshot {
         cache_root: Option<&std::path::Path>,
         loopback: &str,
     ) -> Result<Value> {
+        ensure!(
+            !self.profile.mode.is_rule() || !self.profile.pending_service_migration(),
+            "旧版内置服务规则需要迁移。请在「分流规则 → 系统服务」确认出口后再应用配置"
+        );
         ensure!(
             (32..=128).contains(&self.secret.len())
                 && self

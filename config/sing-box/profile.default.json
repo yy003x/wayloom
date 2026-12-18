@@ -8,6 +8,7 @@
   },
   "nodes": [],
   "service_groups": {},
+  "service_rules": [],
   "rules": [],
   "system_rules": [],
   "final": "direct"

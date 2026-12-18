@@ -191,8 +191,9 @@ namespace Wayloom {
                 case "connections": return runtime.Connections();
                 case "check-profile": Runtime.CheckProfile(input);return "配置校验通过";
                 case "corp-rules-save": return runtime.SaveCorpRules(input);
+                case "apply-routing-edit": return runtime.ApplyRoutingEdit(input);
                 case "corp-rules-read": return Runtime.ReadCorpRules();
-                case "apply-import": runtime.ApplyDesktopImport(input);return "配置已保存，启动后生效";
+                case "apply-import": return runtime.ApplyDesktopImport(input);
                 case "edit": case "credential": runtime.ApplyEdit(action,input);return "配置已保存，启动后生效";
                 case "corp-status":
                     string company=CorpLink.Company;

@@ -40,16 +40,21 @@ impl Controller {
         let mut p: Profile = serde_json::from_str(&text)?;
         Self::overlay_corp(&mut p, &self.corp_path())?;
         let effective = p.with_services()?;
-        let service_entries: Vec<_> = effective.groups[p.groups.len()..]
-            .iter()
-            .map(|g| {
-                json!({
-                    "name": g.label, "tag": g.tag,
-                    "node": p.service_groups.as_ref().and_then(|pins| pins.get(&g.label)),
-                    "outbounds": g.outbounds,
-                })
-            })
-            .collect();
+        let aliases = p.service_tags();
+        let mut service_entries = Vec::new();
+        if let Some(pins) = &p.service_groups {
+            for name in config::SERVICES {
+                let rules: Vec<_> = p
+                    .service_rules
+                    .iter()
+                    .flatten()
+                    .filter(|r| r.outbound == name)
+                    .collect();
+                service_entries.push(json!({
+                    "name": name, "tag": aliases[name], "node": pins.get(name), "rules": rules,
+                }));
+            }
+        }
         // 摘要只投影页面字段，避免将节点密码和私有订阅地址带入 WebView。
         let nodes: anyhow::Result<Vec<_>> = p.nodes.iter().map(|n| Ok(json!({
             "tag":n.tag, "label":n.label, "protocol":n.protocol, "corplink":n.is_corplink(),
@@ -60,12 +65,14 @@ impl Controller {
             "version":env!("CARGO_PKG_VERSION"), "mode":p.mode, "mixed_port":p.mixed_port,
             "tun":p.tun, "system_proxy":p.system_proxy, "nodes":nodes?, "revision":profile_revision(&text),
             "selected":p.default_selection(), "group_entries":p.groups, "service_entries":service_entries,
+            "imported_service_rule_count":p.service_rules.as_ref().filter(|rules| !rules.is_empty()).map(Vec::len),
+            "pending_service_migration":p.pending_service_migration(),
             "fallback":p.fallback,"dns":p.dns,"tun_checks":p.tun_checks,"api_port":p.api_port,
             "rule_entries":effective.routes.ordinary.iter().chain(&effective.routes.system).collect::<Vec<_>>(), "ordinary_rule_count":effective.routes.ordinary.len(),
             "service_names":config::SERVICES, "local_rules":effective.routes.personal.iter().chain(&effective.routes.internal).collect::<Vec<_>>(),
             "rule_revision":self.rule_revision(&text,&p)?, "personal_rule_count":effective.routes.personal.len(), "subscription":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|json!({"id":s.id,"updated":s.updated})),
             "platform":std::env::consts::OS,
-            "groups":effective.groups.len(), "rules":effective.routes.ordered().count(),
+            "groups":p.groups.len(), "rules":effective.routes.ordered().count(),
             "subscription_id":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|&s.id)
         }))
     }

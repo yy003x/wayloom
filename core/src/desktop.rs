@@ -51,6 +51,7 @@ impl Controller {
         match action {
             "profile" => self.desktop_profile(),
             "corp-rules-read" => self.read_corp_rules(),
+            "corp-rules-path" => Ok(json!(self.corp_path())),
             "corp-rules-validate" => Ok(json!(crate::corplink::CorpRules::parse(
                 request.as_str().context("缺少内网规则 JSON")?
             )?)),

@@ -109,6 +109,18 @@ impl Controller {
                 self.submit_corp_rules(&change)
             }
             PanelEdit::SaveCorpRules(change) => self.submit_corp_rules(&change),
+            PanelEdit::ImportSystemRules(_) | PanelEdit::ConfirmServiceMigration { .. } => {
+                self.platform_call("apply-routing-edit", input.as_bytes())
+            }
+            PanelEdit::Changes {
+                tun: None,
+                system_proxy: None,
+                service_selections,
+                group_selections,
+                ..
+            } if !service_selections.is_empty() || !group_selections.is_empty() => {
+                self.platform_call("apply-routing-edit", input.as_bytes())
+            }
             _ => self.platform_call("edit", input.as_bytes()),
         }
     }
@@ -200,11 +212,16 @@ impl Controller {
         ipv6: bool,
         loopback: &str,
         rules_path: &Path,
+        import_check: bool,
     ) -> Result<Profile> {
         let mut profile = self.profile()?;
         Self::overlay_corp(&mut profile, rules_path)?;
         // 用户代理设置由桌面进程单独保存和释放。内核只负责转发。
         let system_proxy = std::mem::take(&mut profile.system_proxy);
+        let deferred = import_check && profile.pending_service_migration();
+        if deferred {
+            profile.service_rules = Some(Vec::new());
+        }
         let snapshot = Snapshot {
             profile,
             secret,
@@ -218,6 +235,9 @@ impl Controller {
         }
         private_write(target, &serde_json::to_vec(&cfg)?)?;
         let mut active = snapshot.profile;
+        if deferred {
+            active.service_rules = None;
+        }
         active.system_proxy = system_proxy;
         Ok(active)
     }

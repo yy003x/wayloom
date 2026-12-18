@@ -373,6 +373,15 @@ h2 {
   line-height: 1.4;
   margin-top: 2px;
 }
+.file-link {
+  display: inline;
+  padding: 0;
+  background: transparent;
+  color: var(--accent-text);
+  text-align: start;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
 h3 {
   font-size: 13px;
   margin: 12px 0 6px;
@@ -781,16 +790,19 @@ h3 {
   border-top: 1px solid var(--line);
   overflow-wrap: anywhere;
 }
-.selection-type {
-  margin-left: 8px;
-  color: var(--accent);
-  font-size: 12px;
+.service-choice > div:first-child {
+  flex: 1 1 240px;
+  min-width: 0;
 }
-.live-path {
-  display: block;
-}
-.service-choice p {
+.service-choice details {
   margin: 4px 0;
+}
+.service-choice summary {
+  cursor: pointer;
+}
+.service-choice ul {
+  padding-left: 1.25em;
+  font-size: 12px;
 }
 .service-choice small {
   color: var(--muted);

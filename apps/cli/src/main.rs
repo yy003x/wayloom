@@ -144,7 +144,11 @@ fn run() -> Result<()> {
             } else {
                 (read_input(4 << 20)?, None)
             };
-            let template = if flags.is_empty() && c.profile()?.service_groups.is_some() {
+            let profile = c.profile()?;
+            let template = if flags.is_empty()
+                && profile.service_groups.is_some()
+                && profile.has_service_rules()
+            {
                 Template::Services
             } else {
                 Template::Original

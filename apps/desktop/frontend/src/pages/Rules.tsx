@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { DataTable, Select } from '@mz-gui/ui-kit'
-import { action, configuredPath, describe, modes, type Mode } from '../api'
-import { SectionTitle, useDesk } from '../components/Workspace'
+import { DataTable, Select, Tabs } from '@mz-gui/ui-kit'
+import ServiceRules from './ServiceRules'
+import { action, configuredPath, describe, modes, ruleCriteria, type Mode } from '../api'
+import { SectionTitle, useDesk, type RulesView } from '../components/Workspace'
 
 interface Lookup {
   revision: string
@@ -11,24 +12,26 @@ interface Lookup {
   fallback: string
   mode: Mode
 }
-const fields = {
-  domain: '精确域名',
-  domain_suffix: '域名后缀',
-  domain_keyword: '域名关键词',
-  ip_cidr: 'IP 网段',
-  rule_set: '规则集',
-  network: '协议'
-}
 const pageSize = 50
 
 export default function RulesPage({ active }: { active: boolean }) {
+  const { profile, status, rulesView: view, setRulesView: setView } = useDesk()
+  return <>
+    <Tabs<RulesView> ariaLabel="分流规则" value={view} onChange={setView} options={[
+      { value: 'overview', label: '规则总览' }, { value: 'services', label: '系统服务' }, { value: 'personal', label: '个人规则' }
+    ]} />
+    <RuleOverview active={active && view === 'overview'} />
+    {active && view === 'services' && profile && <ServiceRules key={profile.revision} profile={profile} ready={!!status?.ready} />}
+  </>
+}
+
+function RuleOverview({ active }: { active: boolean }) {
   const {
     profile: p,
     domainQuery,
     setDomainQuery,
     lookupNetwork: network,
     setLookupNetwork: setNetwork,
-    openConfig,
     navigate
   } = useDesk()
   const [group, setGroup] = useState('')
@@ -82,10 +85,7 @@ export default function RulesPage({ active }: { active: boolean }) {
             ? '导入规则'
             : '系统规则',
     title: String(r.label || '分流规则'),
-    criteria: Object.entries(fields)
-      .filter(([k]) => r[k] != null)
-      .map(([k, name]) => name + '：' + (Array.isArray(r[k]) ? r[k].join('、') : r[k]))
-      .join(' · '),
+    criteria: ruleCriteria(r),
     outlet: String(r.outbound || r.action || '—'),
     hit:
       matches.get(i + 1) === false
@@ -181,7 +181,6 @@ export default function RulesPage({ active }: { active: boolean }) {
           }
           icon="card-list"
         >
-          <button onClick={() => openConfig('editor', 'rules')}>编辑个人规则</button>
           <button onClick={() => navigate('corp')}>编辑内网规则</button>
         </SectionTitle>
         <div className="row">

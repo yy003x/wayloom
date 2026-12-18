@@ -55,7 +55,13 @@ function changes(before: Rules, after: Rules) {
   })
 }
 
-export function CorpRuleEditor({ active, viaCorp }: { active: boolean; viaCorp: boolean }) {
+type CorpRuleEditorProps = {
+  active: boolean
+  viaCorp: boolean
+  onGitLabImported: () => void
+}
+
+export function CorpRuleEditor({ active, viaCorp, onGitLabImported }: CorpRuleEditorProps) {
   const { busy, perform } = useDesk()
   const [doc, setDoc] = useState<RuleDocument>()
   const [text, setText] = useState('')
@@ -99,6 +105,10 @@ export function CorpRuleEditor({ active, viaCorp }: { active: boolean; viaCorp: 
     setIncoming(rules)
     setError('')
   }
+  async function importFromGitLab() {
+    await preview(call<string>('FetchCorpRules', viaCorp))
+    onGitLabImported()
+  }
   const save = () => perform(async () => {
     if (!doc) return
     let candidate = incoming ? pretty(incoming) : text
@@ -114,12 +124,16 @@ export function CorpRuleEditor({ active, viaCorp }: { active: boolean; viaCorp: 
     } catch (e) { setError(describe(e)); throw e }
   }, true)
   return <section>
-    <SectionTitle title="内网分流规则" subtitle={doc?.path || 'corplink-rules.json'} icon="signpost-split" tone="violet" />
+    <SectionTitle title="内网分流规则" icon="signpost-split" tone="violet" subtitle={
+      doc?.exists ? <button type="button" className="file-link" title="打开本地规则文件" disabled={busy}
+        onClick={() => perform(() => call<void>('OpenCorpRules'))}>{doc.path}</button>
+        : doc?.path || 'corplink-rules.json'
+    } />
     {error && <p role="alert">{error}</p>}
     {doc?.pending_migration && <p role="alert">独立文件和旧配置中都有内网清单。保存后将采用本页清单，并移除旧副本。</p>}
     {!doc ? <button disabled={busy} onClick={() => perform(async () => load(await read()))}>重新读取规则</button> : <>
       <div className="actions">
-        <button disabled={busy} onClick={() => perform(() => preview(call<string>('FetchCorpRules', viaCorp)))}>从 GitLab 导入</button>
+        <button disabled={busy} onClick={() => perform(importFromGitLab)}>从 GitLab 导入</button>
         <button disabled={busy} onClick={() => file.current?.click()}>导入本地 JSON</button>
         <input type="file" accept=".json,application/json" hidden ref={file} onChange={e => {
           const chosen = e.target.files?.[0]; e.target.value = ''

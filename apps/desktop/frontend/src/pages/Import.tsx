@@ -7,7 +7,9 @@ type Source = 'file' | 'paste' | 'url' | 'refresh'
 export default function Import() {
   const { profile, busy, perform } = useDesk()
   const [source, setSource] = useState<Source>('file'),
-    [template, setTemplate] = useState('services')
+    [selectedTemplate, setTemplate] = useState<string>()
+  const hasSystemRules = profile?.imported_service_rule_count != null
+  const template = selectedTemplate ?? (hasSystemRules && profile?.service_entries.length ? 'services' : 'original')
   const [file, setFile] = useState<File>(),
     [fileKey, setFileKey] = useState(0),
     [paste, setPaste] = useState(''),
@@ -142,7 +144,7 @@ export default function Import() {
           label="路由模板"
           value={template}
           options={[
-            { value: 'services', label: '内置服务分流（使用个人出口）' },
+            { value: 'services', label: hasSystemRules ? '按已配置的服务出口分流' : '服务分流（需先导入服务分类）' },
             { value: 'original', label: '沿用原规则' },
             { value: 'basic', label: '基础分流' },
             { value: 'china', label: '国内直连' }
@@ -178,6 +180,9 @@ export default function Import() {
               <p>运行时出口 · {pending.preview.selection_live || pending.preview.selection_note}</p>
             )}
             {applyError && <p role="alert">{applyError}</p>}
+            {pending.preview.pending_service_migration && (
+              <p role="status">这份配置使用旧版服务分类。可以先保存配置，在「分流规则 → 系统服务」确认后应用。</p>
+            )}
             {pending.preview.empty_refresh && (
               <p role="alert">订阅返回了空列表。继续将移除该订阅的已有节点。</p>
             )}

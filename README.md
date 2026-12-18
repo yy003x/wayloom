@@ -6,7 +6,7 @@ Wayloom 是 macOS 和 Windows 上的桌面网络分流工具。它用 sing-box �
 
 **Windows 11 x64**。完整解压 `wayloom-windows-x64.zip`，打开 `Wayloom.exe`。[Windows 使用说明](packaging/windows/README.md)
 
-GitLab 提供当前正式版本及两个平台的 SHA-256 校验值。GitHub 保留首版 v1.0.0（构建 1）。[GitLab 发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases) · [GitHub 首版](https://github.com/yy003x/wayloom/releases/tag/v1.0.0)
+GitLab 提供当前正式版本及两个平台的 SHA-256 校验值。[GitLab 发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases)
 
 ## 安装和第一次连接
 
@@ -242,6 +242,6 @@ macOS 开发数据按用户隔离，`id -u` 可查看当前 UID。开发数据�
 
 发布新的 macOS 构建时，把 `wayloom-arm64.zip` 和 `appcast.xml` 上传到项目 Generic Package Registry 的 `wayloom/<版本>/`，在同版本 GitLab Release 中链接 ZIP。将该版本设为最新后，在签名机运行 `python3 scripts/package/sync-update-feed.py`。它根据最新 Release 的版本读取软件包库中的签名清单，核对 macOS 附件后同步到客户端订阅地址。发布令牌从 `~/.wayloom/release/gitlab-token` 或 `WAYLOOM_GITLAB_TOKEN_FILE` 指定的文件读取。软件包库已开启匿名拉取，后续上传到该库的文件也可匿名下载。[客户端更新清单](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom/stable/appcast.xml)
 
-macOS 和 Windows 的安装包使用同一提交和构建号，Windows 包通过 Windows 工作流验收。在最终安装包所在目录运行 `shasum -a 256 wayloom-arm64.zip wayloom-windows-x64.zip`，将两个 ZIP 和校验值发布到 GitLab。GitHub Release 仅发布 v1.0.0（构建 1）。
+macOS 和 Windows 的安装包使用同一提交和构建号，Windows 包通过 Windows 工作流验收。在最终安装包所在目录运行 `shasum -a 256 wayloom-arm64.zip wayloom-windows-x64.zip`，将两个 ZIP 和校验值发布到 GitLab。
 
 共享桌面的 React 页面、Go/Wails 宿主和静态资源分别位于 `apps/desktop/frontend/`、`apps/desktop/backend/` 和 `apps/desktop/assets/`。宿主通过 `apps/cli/` 调用 Rust 核心 `core/`，配置、规则和导入由两端共用，系统控制器在 `core/src/platform/` 下按平台实现。原生面板在 `apps/macos/ui/` 和 `apps/windows/ui/`，macOS 更新与探测在 `apps/macos/updates/`、`apps/macos/health/`，Windows 会话、系统代理和虚拟机控制在 `apps/windows/platform/`。`providers/corplink/` 包含飞连运行时。在 Finder 里右击 Wayloom.app，选择「显示包内容」，即可在 Contents/Resources 中找到 sing-box 对应源码、Homebrew 配方、补丁、GPL 文本和 SBOM。[第三方组件声明](providers/corplink/NOTICE.md) · [sing-box 许可证](packaging/macos/GPL-3.0.txt)

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ThemeProvider } from '@mz-gui/ui-kit'
 import { action, call, describe, tunCloseResult, type Preferences, type Profile, type Status } from './api'
-import { Context, type Collection, type ConfigView, type RulesView } from './components/Workspace'
+import { Context, type Collection, type ConfigView, type NodeEditorTarget, type RulesView } from './components/Workspace'
 import { ModePage } from './pages/Profile'
 import { SettingsPage } from './pages/Settings'
 import { ProxyPage, ProxyActions } from './pages/Proxy'
@@ -69,6 +69,7 @@ export default function App() {
   const [lookupNetwork, setLookupNetwork] = useState('tcp')
   const [domainQuery, setDomainQuery] = useState('')
   const [editorCollection, setEditorCollection] = useState<Collection>('nodes')
+  const [nodeTarget, setNodeTarget] = useState<NodeEditorTarget>()
   const [collapsed, setCollapsed] = useState(false)
   const visible = useWindowVisible()
   const [helper, setHelper] = useState<string>()
@@ -297,8 +298,10 @@ export default function App() {
           setDomainQuery,
           lookupNetwork,
           setLookupNetwork,
-          openConfig: (view, collection) => {
+          openConfig: (view, collection, node) => {
             if (collection) setEditorCollection(collection)
+            setNodeTarget(node)
+            if (node) main.current?.scrollTo({ top: 0 })
             setConfigView(view)
             select('config')
           }
@@ -369,6 +372,7 @@ export default function App() {
               active={visible && ((page === 'config' && configView === 'editor') ||
                 (page === 'rules' && rulesView === 'personal'))}
               collection={page === 'rules' ? 'rules' : editorCollection}
+              nodeTarget={page === 'config' ? nodeTarget : undefined}
               onClose={() => page === 'rules' ? setRulesView('overview') : setConfigView('overview')}
             />
           </main>

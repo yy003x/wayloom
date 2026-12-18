@@ -230,7 +230,7 @@ export function ProxyPage({ active }: { active: boolean }) {
             <button className="primary" onClick={() => openConfig('import')}>
               导入节点或订阅
             </button>
-            <button onClick={() => openConfig('editor', 'nodes')}>手动添加节点</button>
+            <button onClick={() => openConfig('editor', 'nodes', { add: true })}>手动添加节点</button>
           </div>
         </section>
       )}

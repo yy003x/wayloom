@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Select, Tabs } from '@mz-gui/ui-kit'
 import { action, describe } from '../api'
-import { ConfirmAction, SectionTitle, useDesk, useDraft, type Collection } from '../components/Workspace'
+import { ConfirmAction, SectionTitle, useDesk, useDraft, type Collection, type NodeEditorTarget } from '../components/Workspace'
 
 type Row = Record<string, unknown>
 interface Editable {
@@ -19,9 +19,22 @@ const blank: Record<Collection, Row> = {
   groups: { tag: '', outbounds: ['direct'], selected: 'direct' },
   rules: { domain_suffix: [], outbound: 'direct' }
 }
-export default function ProfileEditor({ active, collection: editorCollection, onClose }: {
+function parseDraft(text: string): Editable | undefined {
+  try {
+    const parsed = JSON.parse(text)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+      Object.keys(names).every((key) => {
+        const rows = parsed[key]
+        return rows === undefined || (Array.isArray(rows) &&
+          rows.every((row) => row && typeof row === 'object' && !Array.isArray(row)))
+      })) return parsed
+  } catch {}
+}
+
+export default function ProfileEditor({ active, collection: editorCollection, nodeTarget, onClose }: {
   active: boolean
   collection: Collection
+  nodeTarget?: NodeEditorTarget
   onClose: () => void
 }) {
   const rulesOnly = editorCollection === 'rules'
@@ -40,23 +53,60 @@ export default function ProfileEditor({ active, collection: editorCollection, on
     setText('')
   }
   const [kind, setKind] = useState<Collection>(editorCollection),
-    [index, setIndex] = useState(0),
+    [positions, setPositions] = useState({ nodes: 0, groups: 0, rules: 0 }),
     [policy, setPolicy] = useState('services')
-  const dirty = useRef(false)
-  dirty.current = base !== null && initialText !== text
-  useDraft('config', dirty.current)
+  const index = positions[kind]
+  function setIndex(next: number, collection = kind) {
+    setPositions((prev) => ({ ...prev, [collection]: next }))
+  }
+  const unsaved = useRef<string>()
+  unsaved.current = base !== null && initialText !== text ? text : undefined
+  useDraft('config', unsaved.current !== undefined)
+  const openedTarget = useRef<NodeEditorTarget>()
   useEffect(() => {
-    if (!active || dirty.current) return
+    setKind(editorCollection)
+  }, [editorCollection])
+  useEffect(() => {
+    if (!active) return
+    function openNode(source: string, reloaded = false) {
+      if (!nodeTarget) return
+      if (openedTarget.current === nodeTarget && (!reloaded || 'add' in nodeTarget)) return
+      const draft = parseDraft(source)
+      if (!draft) {
+        setMode('json')
+        setIssue('请先修复当前 JSON 草稿，再编辑节点。')
+        return
+      }
+      openedTarget.current = nodeTarget
+      setKind('nodes')
+      setMode('form')
+      setIssue('')
+      const nodes = draft.nodes ?? []
+      if ('tag' in nodeTarget) {
+        const index = nodes.findIndex((n) => n.tag === nodeTarget.tag)
+        setIndex(index, 'nodes')
+        if (index < 0) setIssue('当前草稿中找不到这个节点，请重新选择。')
+      } else {
+        setText(JSON.stringify({ ...draft, nodes: [...nodes, blank.nodes] }, null, 2))
+        setIndex(nodes.length, 'nodes')
+      }
+    }
+    // 从列表进入时优先在已有草稿上操作，保留其他节点和规则的未保存修改。
+    if (unsaved.current !== undefined) {
+      openNode(unsaved.current)
+      return
+    }
     let current = true
     setIssue('')
     action<{ base: string; text: string }>('editor-profile')
       .then((draft) => {
-        if (current && !dirty.current) {
+        if (current && unsaved.current === undefined) {
           setBase(draft.base)
           setInitialText(draft.text)
           setText(draft.text)
-          setIndex(0)
           setKind(editorCollection)
+          if (!nodeTarget) setIndex(0, editorCollection)
+          openNode(draft.text, true)
         }
       })
       .catch((err) => {
@@ -65,34 +115,13 @@ export default function ProfileEditor({ active, collection: editorCollection, on
     return () => {
       current = false
     }
-  }, [active, profile?.revision, editorCollection, retry])
-  useEffect(() => {
-    setKind(editorCollection)
-    setIndex(0)
-  }, [editorCollection])
+  }, [active, profile?.revision, editorCollection, nodeTarget, retry])
   if (!active) return null
-  let obj: Editable | undefined
-  try {
-    const parsed = JSON.parse(text)
-    if (
-      parsed &&
-      typeof parsed === 'object' &&
-      !Array.isArray(parsed) &&
-      Object.keys(names).every((key) => {
-        const rows = parsed[key]
-        return (
-          rows === undefined ||
-          (Array.isArray(rows) &&
-            rows.every((row) => row && typeof row === 'object' && !Array.isArray(row)))
-        )
-      })
-    )
-      obj = parsed
-  } catch {}
+  const obj = parseDraft(text)
   const collection = obj?.[kind] || []
   const imported = kind === 'rules' ? collection.filter((r) => r.source === 'import') : []
   const list = kind === 'rules' ? collection.filter((r) => r.source !== 'import') : collection,
-    idx = Math.max(0, Math.min(index, list.length - 1)),
+    idx = Math.min(index, list.length - 1),
     item = list[idx]
   function write(value: Editable) {
     if (busy) return
@@ -253,7 +282,6 @@ export default function ProfileEditor({ active, collection: editorCollection, on
                 }))}
                 onChange={(v) => {
                   setKind(v)
-                  setIndex(0)
                 }}
               />}
               <div className="actions">

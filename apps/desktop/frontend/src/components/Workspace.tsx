@@ -6,6 +6,7 @@ import type { Preferences, Profile, Status } from '../api'
 
 export type ConfigView = 'overview' | 'editor' | 'import'
 export type Collection = 'nodes' | 'groups' | 'rules'
+export type NodeEditorTarget = { tag: string } | { add: true }
 export type RulesView = 'overview' | 'services' | 'personal'
 export interface Workspace {
   domainQuery: string
@@ -15,7 +16,7 @@ export interface Workspace {
   configView: ConfigView
   rulesView: RulesView
   setRulesView: (view: RulesView) => void
-  openConfig: (view: ConfigView, collection?: Collection) => void
+  openConfig: (view: ConfigView, collection?: Collection, node?: NodeEditorTarget) => void
   profile?: Profile
   status?: Status
   prefs: Preferences

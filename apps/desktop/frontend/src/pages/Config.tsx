@@ -135,8 +135,8 @@ export default function ConfigPage({ active }: { active: boolean }) {
           <>
             <section>
               <SectionTitle title="代理节点" subtitle="上游协议、地址与认证状态" icon="hdd-network">
-                <button className="link" onClick={() => openConfig('editor', 'nodes')}>
-                  添加或编辑
+                <button className="primary" disabled={busy} onClick={() => openConfig('editor', 'nodes', { add: true })}>
+                  添加节点
                 </button>
               </SectionTitle>
               {p.nodes.length > 0 && (
@@ -153,6 +153,10 @@ export default function ConfigPage({ active }: { active: boolean }) {
                         {(n.server.includes(':') ? '[' + n.server + ']' : n.server) + ':' + n.port}
                       </span>
                       {n.account && <small>{n.has_password ? '凭据已保存' : '待补录凭据'}</small>}
+                      <button className="link" disabled={busy} aria-label={'编辑节点：' + (n.label || n.tag)}
+                        onClick={() => openConfig('editor', 'nodes', { tag: n.tag })}>
+                        编辑节点
+                      </button>
                       <details>
                         <summary>节点详情</summary>
                         <NodeCredential key={n.account ?? n.tag} node={n} />

@@ -815,6 +815,60 @@ h3 {
   flex-wrap: wrap;
   gap: 6px 16px;
 }
+.rule-result, .rule-fallback, .rule-layer > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rule-result {
+  display: block;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--wash);
+}
+.rule-result .facts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); }
+.rule-result dd, .rule-result li { overflow-wrap: anywhere; }
+.rule-result summary { cursor: pointer; }
+.lookup-runtime { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.rule-filters { margin-bottom: 12px; }
+.rule-layer, .rule-fallback { border-top: 1px solid var(--line); }
+.rule-layer > summary, .rule-fallback { padding: 12px 0; }
+.rule-layer summary { cursor: pointer; }
+.rule-layer summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rule-layer > summary::before, .rule-item > summary::before {
+  content: '›';
+  color: var(--muted);
+  display: inline-block;
+}
+.rule-layer[open] > summary::before, .rule-item[open] > summary::before { transform: rotate(90deg); }
+.rule-layer > summary::-webkit-details-marker, .rule-item > summary::-webkit-details-marker { display: none; }
+.rule-layer > summary small { margin-inline-start: auto; }
+.rule-layer > summary span, .rule-layer small, .rule-rank, .rule-fallback span { color: var(--muted); }
+.rule-items { list-style: none; margin: 0 0 8px; padding: 0; }
+.rule-item > summary {
+  display: grid;
+  grid-template-columns: 8px 4ch minmax(7em, 1fr) minmax(8em, 1fr) auto;
+  gap: 8px;
+  align-items: baseline;
+  padding: 8px 6px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.rule-item small { display: block; }
+.rule-item .rule-winner { color: var(--accent-text); font-weight: 600; }
+.rule-rank, .rule-layer > summary small { font-variant-numeric: tabular-nums; }
+.rule-criteria {
+  padding: 4px 12px 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.rule-layer > button { margin-bottom: 10px; }
+@media (max-width: 760px) {
+  .rule-item > summary { grid-template-columns: 8px 4ch minmax(0, 1fr); }
+  .rule-item > summary > .rule-destination, .rule-item > summary > small { grid-column: 3; }
+}
 .connection-table {
   overflow-x: auto;
 }

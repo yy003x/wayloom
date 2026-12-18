@@ -74,6 +74,7 @@ impl Profile {
         let fallback = profile.effective_fallback();
         let mut matches = Vec::new();
         let mut first = None;
+        let mut outlet = Some(fallback);
         let mut earlier_possible = false;
         if profile.mode.is_rule() {
             let rules: Vec<_> = profile
@@ -191,6 +192,7 @@ impl Profile {
                 } else {
                     Hit::No
                 };
+                let mut needs_rule_set = false;
                 for tag in &rule.rule_set {
                     // 索引中的每项都是单条可合并的目标地址规则，内联和集合条件取并集。
                     if let Some(index) = bundled.get(tag.as_str()) {
@@ -208,6 +210,7 @@ impl Profile {
                         || lookup_possible
                     {
                         hit = Hit::Possible;
+                        needs_rule_set = true;
                     }
                 }
                 if named
@@ -222,10 +225,15 @@ impl Profile {
                     continue;
                 }
                 let priority = i + 1;
-                matches.push(json!({"priority":priority,"certain":hit == Hit::Yes}));
+                let mut entry = json!({"priority":priority,"certain":hit == Hit::Yes});
+                if hit == Hit::Possible {
+                    entry["pending"] = json!(if needs_rule_set { "rule_set" } else { "dns" });
+                }
+                matches.push(entry);
                 if first.is_none() {
                     if hit == Hit::Yes {
                         first = Some(priority);
+                        outlet = (!rule.outbound.is_empty()).then_some(rule.outbound.as_str());
                     } else {
                         earlier_possible = true;
                     }
@@ -233,7 +241,8 @@ impl Profile {
             }
         }
         Ok(
-            json!({"first":first,"uncertain":earlier_possible,"matches":matches,"fallback":fallback,"mode":profile.mode}),
+            json!({"first":first,"uncertain":earlier_possible,"matches":matches,"fallback":fallback,
+                "outlet":outlet,"mode":profile.mode}),
         )
     }
 }
@@ -257,7 +266,7 @@ impl Controller {
         Self::overlay_corp(&mut profile, &self.corp_path())?;
         profile.validate()?;
         let mut reply = profile.lookup(&host, network)?;
-        reply["revision"] = json!(self.rule_revision(&text, &profile)?);
+        reply["revision"] = json!(profile.rule_revision()?);
         Ok(reply)
     }
 }
@@ -266,6 +275,78 @@ impl Controller {
 mod tests {
     use super::*;
     use crate::config::DEFAULT_PROFILE;
+
+    #[test]
+    fn overseas_groups_and_rule_overview_follow_the_rendered_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ctl = Controller::in_directory(dir.path());
+        let mut doc: Value = serde_json::from_str(DEFAULT_PROFILE)?;
+        doc["nodes"] = json!([
+            {"tag":"n","server":"192.0.2.1","port":2082},
+            {"tag":"corplink","server":"127.0.0.1","port":1080}
+        ]);
+        doc["groups"] = json!([
+            {"tag":"travel","outbounds":["auto"],"selected":"auto"},
+            {"tag":"auto","outbounds":["direct","n"],"selected":"n"},
+            {"tag":"mixed","outbounds":["n","corplink"],"selected":"n"},
+            {"tag":"nested-mixed","outbounds":["mixed"],"selected":"mixed"}
+        ]);
+        doc["selected"] = json!("direct");
+        doc["service_rules"] = serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?;
+        let mut p: Profile = serde_json::from_value(doc)?;
+        assert_eq!(p.overseas_groups(), ["travel", "auto"]);
+        assert_eq!(p.service_default("Overseas"), Some("travel"));
+        assert!(p.select_service("Overseas", "nested-mixed".into()).is_err());
+        assert!(p.select_service("Models", "auto".into()).is_err());
+        p.select_service("Overseas", "auto".into())?;
+        p.validate()?;
+        let save = |profile: &Profile| std::fs::write(ctl.profile_location(), serde_json::to_vec(profile).unwrap());
+        save(&p)?;
+        let summary = ctl.desktop_profile()?;
+        assert_eq!(summary["uses_shared_outlet"], false);
+        let lookup = p.lookup("www.disneyplus.com", "tcp")?;
+        let row = &summary["rule_entries"][lookup["first"].as_u64().unwrap() as usize - 1];
+        assert_eq!(row["service"], "Leisure");
+        assert_eq!(row["outbound"], "direct");
+        p.routes.ordinary = serde_json::from_value(json!([{"domain":["example.org"],"outbound":"selected"}]))?;
+        save(&p)?;
+        let updated = ctl.desktop_profile()?;
+        assert_eq!(updated["uses_shared_outlet"], true);
+        assert!(updated["rule_entries"][0].get("service").is_none());
+        p.fallback = "selected".into();
+        p.service_rules = Some(serde_json::from_value(json!([{"outbound":"Other"}]))?);
+        p.select_service("Other", "n".into())?;
+        p.routes.ordinary = serde_json::from_value(json!([{
+            "ip_cidr":["192.0.2.0/24"],"no_resolve":false,"action":"reject"
+        }]))?;
+        save(&p)?;
+        let with_dns_selector = ctl.desktop_profile()?;
+        assert_eq!(with_dns_selector["uses_shared_outlet"], true);
+        assert_eq!(with_dns_selector["fallback"], "Other");
+        Ok(())
+    }
+
+    #[test]
+    fn overview_preserves_service_and_source_without_system_classifications() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ctl = Controller::in_directory(dir.path());
+        let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
+        p.select_service("Models", "direct".into())?;
+        p.routes.personal = serde_json::from_value(json!([
+            {"domain":["disabled.test"],"outbound":"service:General"},
+            {"domain":["personal.test"],"outbound":"service:Models"}
+        ]))?;
+        p.routes.ordinary = serde_json::from_value(json!([{"domain":["import.test"],"outbound":"Models"}]))?;
+        std::fs::write(ctl.profile_location(), serde_json::to_vec(&p)?)?;
+        let summary = ctl.desktop_profile()?;
+        for (field, source) in [("local_rules", "personal"), ("rule_entries", "import")] {
+            let rules = summary[field].as_array().unwrap();
+            assert_eq!(rules.len(), 1);
+            assert_eq!(rules[0]["service"], "Models");
+            assert_eq!(rules[0]["source"], source);
+        }
+        Ok(())
+    }
 
     #[test]
     fn eight_services_match_products_regions_and_unclassified_targets() -> Result<()> {
@@ -434,8 +515,12 @@ mod tests {
             (r["first"].as_u64(), r["uncertain"].as_bool()),
             (Some(3), Some(true))
         );
+        assert_eq!(r["matches"][0]["pending"], "rule_set");
+        assert_eq!(r["matches"][1]["pending"], "dns");
+        assert!(r["outlet"].is_null());
         let ip = p.lookup("192.0.2.10", "udp")?;
         assert_eq!(ip["first"], 2);
+        assert_eq!(ip["outlet"], "direct");
         p.mode = super::super::RoutingMode::Direct;
         let r = p.lookup("host.example", "tcp")?;
         assert!(r["first"].is_null());

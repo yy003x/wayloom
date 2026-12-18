@@ -1,4 +1,4 @@
-use super::{Group, Profile, lan};
+use super::{Group, Profile, Rule, lan};
 use anyhow::{Result, ensure};
 use std::{
     borrow::Cow,
@@ -157,6 +157,13 @@ impl Profile {
     }
 
     pub(crate) fn with_services(&self) -> Result<Cow<'_, Self>> {
+        self.expand_services(|_, _, _| {})
+    }
+
+    pub(crate) fn expand_services(
+        &self,
+        mut record_service: impl FnMut(usize, &str, bool),
+    ) -> Result<Cow<'_, Self>> {
         if let Some(rules) = &self.service_rules {
             let mut regional = false;
             for (i, rule) in rules.iter().enumerate() {
@@ -204,7 +211,7 @@ impl Profile {
         );
         let mut p = self.clone();
         p.service_groups = None;
-        let rules = p.service_rules.take();
+        p.service_rules = None;
         let default = self.default_selection();
         ensure!(
             default == "direct"
@@ -244,7 +251,7 @@ impl Profile {
         }
         let targets: BTreeMap<_, _> = aliases
             .iter()
-            .map(|(name, tag)| (tag.as_str(), self.service_target(name, &aliases)))
+            .map(|(name, tag)| (tag.as_str(), (*name, self.service_target(name, &aliases))))
             .collect();
         for (index, rule) in p.routes.ordered_mut().enumerate() {
             if let Some(name) = rule.outbound.strip_prefix("service:") {
@@ -253,45 +260,61 @@ impl Profile {
                     .ok_or_else(|| anyhow::anyhow!("未知服务组 {name}"))?;
                 rule.outbound.clone_from(tag);
             }
-            match targets.get(rule.outbound.as_str()) {
-                Some(Some(target)) => rule.outbound = (*target).to_owned(),
-                Some(None) => {
-                    ensure!(
-                        matches!(rule.action.as_deref(), None | Some("route")),
-                        "第 {} 条规则的动作与服务出口不匹配",
-                        index + 1
-                    );
-                    rule.validate_conditions(index + 1)?;
-                }
-                None => {}
+            if let Some((_, None)) = targets.get(rule.outbound.as_str()) {
+                ensure!(
+                    matches!(rule.action.as_deref(), None | Some("route")),
+                    "第 {} 条规则的动作与服务出口不匹配",
+                    index + 1
+                );
+                rule.validate_conditions(index + 1)?;
             }
         }
         // 只有既未指定出口又没有分类默认出口的服务才跳过匹配。
+        let mut index = 0;
         for list in [
             &mut p.routes.personal,
             &mut p.routes.internal,
             &mut p.routes.ordinary,
             &mut p.routes.system,
         ] {
-            list.retain(|rule| targets.get(rule.outbound.as_str()) != Some(&None));
+            list.retain_mut(|rule| {
+                if let Some((name, target)) = targets.get(rule.outbound.as_str()) {
+                    let Some(target) = target else { return false };
+                    record_service(index, name, false);
+                    rule.outbound = (*target).to_owned();
+                }
+                index += 1;
+                true
+            });
         }
         if self.service_default("Other").is_some() {
             // 地区与兜底只接管公网，个人规则、飞连及用户选用的模板仍然优先。
             p.routes.system.push(lan::SERVICE_PRIVATE.clone());
+            index += 1;
         }
-        for mut rule in rules.into_iter().flatten() {
-            let name = rule.outbound.as_str();
-            let Some(target) = self.service_target(name, &aliases) else {
-                continue;
-            };
-            if name == "Other" {
+        for (rule, target) in self.service_routes(&aliases) {
+            if rule.outbound == "Other" {
                 p.fallback = target.into();
             } else {
-                rule.outbound = target.into();
-                p.routes.system.push(rule);
+                record_service(index, &rule.outbound, true);
+                index += 1;
+                p.routes.system.push(Rule {
+                    outbound: target.into(),
+                    ..rule.clone()
+                });
             }
         }
         Ok(Cow::Owned(p))
+    }
+
+    pub(crate) fn service_routes<'a>(
+        &'a self,
+        aliases: &'a BTreeMap<&str, String>,
+    ) -> impl DoubleEndedIterator<Item = (&'a Rule, &'a str)> {
+        self.service_rules.iter().flatten().filter_map(move |rule| {
+            self.service_target(&rule.outbound, aliases)
+                .map(|target| (rule, target))
+        })
     }
 
     pub(crate) fn select_service(&mut self, service: &str, node: String) -> Result<()> {

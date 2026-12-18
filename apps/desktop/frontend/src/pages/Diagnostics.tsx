@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { DataTable, Select, Tabs } from '@mz-gui/ui-kit'
-import { action, call, describe, endpoints } from '../api'
+import { action, call, describe, endpoints, lookupHost } from '../api'
 import { Icon } from '../components/Icon'
 import { EmptyState, SectionTitle, useDesk } from '../components/Workspace'
 
@@ -235,7 +235,8 @@ export function ConnectionsPage({ active }: { active: boolean }) {
   } = useDiagnosticSnapshot(loadConnections, enabled, auto, 4000)
   const [detailFilter, setDetailFilter] = useState('')
   const detail = detailFilter.trim().toLowerCase()
-  const query = search.trim().toLowerCase().replace(/\.$/, '')
+  const host = lookupHost(search)
+  const query = host || search.trim().toLowerCase()
   const shown = rows
     .map((r) => ({
       id: r.id,
@@ -266,12 +267,13 @@ export function ConnectionsPage({ active }: { active: boolean }) {
       </SectionTitle>
       <div className="row">
         <label className="field">
-          域名或 IP 地址
+          网址、域名或 IP 地址
           <input
             type="search"
             placeholder="api.anthropic.com"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            onBlur={() => { if (host) setSearch(host) }}
           />
         </label>
         <label className="field">
@@ -282,7 +284,7 @@ export function ConnectionsPage({ active }: { active: boolean }) {
             onChange={(e) => setDetailFilter(e.target.value)}
           />
         </label>
-        <button disabled={!query} onClick={() => navigate('rules')}>
+        <button disabled={!host} onClick={() => navigate('rules')}>
           查看该地址的分流规则
         </button>
       </div>

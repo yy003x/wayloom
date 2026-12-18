@@ -8,6 +8,13 @@ use std::{
 };
 
 impl Profile {
+    fn routes_to(&self, target: &str) -> bool {
+        !target.is_empty()
+            && (self.effective_fallback() == target
+                || (target == "direct" && self.has_corplink_tun_bypass())
+                || (self.mode.is_rule() && self.routes.ordered().any(|r| r.outbound == target)))
+    }
+
     pub(crate) fn exit_ip_targets(&self) -> Vec<&str> {
         match self.mode {
             RoutingMode::Direct => return vec!["direct"],
@@ -94,7 +101,130 @@ fn trace(config: Value, node: &str) -> Result<String> {
     Ok(ip.to_string())
 }
 
+fn matching_connection(connections: &Value, host: &str, network: &str) -> Option<Value> {
+    let ip = host.parse::<std::net::IpAddr>().ok();
+    let row = connections["connections"].as_array()?.iter().filter(|row| {
+        let meta = &row["metadata"];
+        meta["network"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(network))
+            && (meta["host"].as_str().is_some_and(|h| h.trim_end_matches('.').eq_ignore_ascii_case(host))
+                || ip.is_some_and(|expected| meta["destinationIP"].as_str()
+                    .and_then(|v| v.parse::<std::net::IpAddr>().ok()) == Some(expected)))
+    }).max_by_key(|row| row["start"].as_str())?;
+    let chain: Vec<_> = row["chains"].as_array().into_iter().flatten().rev()
+        .filter_map(Value::as_str).collect();
+    Some(json!({"chain":chain, "rule":row["rule"], "payload":row["rulePayload"]}))
+}
+
+fn rule_probe(
+    running: &Profile,
+    state: &Value,
+    revision: &str,
+    connection: &Value,
+    query: &Value,
+) -> Result<Option<Value>> {
+    ensure!(
+        query["rule_revision"] == running.rule_revision()?,
+        "已保存配置与运行快照不同，请应用配置后再检测出口 IP"
+    );
+    let observed = connection["chain"].as_array();
+    let target = if connection.is_null() {
+        query["outlet"].as_str()
+    } else {
+        observed.and_then(|chain| chain.first()).and_then(Value::as_str)
+    };
+    let Some(target) = target else { return Ok(None) };
+    ensure!(running.with_services()?.routes_to(target), "当前运行配置未使用这个出口");
+    let chain = outbound_chain(state, target)?;
+    // 活动连接保留建连时的链，测速组切换后不能把新节点的 IP 标给旧连接。
+    if let Some(observed) = observed {
+        ensure!(chain.iter().copied().eq(observed.iter().filter_map(Value::as_str)),
+            "建连后出口已切换，无法复测这条连接的出口 IP");
+    }
+    Ok(Some(json!({"target":target, "revision":revision, "chain":chain})))
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    #[test]
+    fn observed_route_uses_the_queried_host_and_protocol_and_preserves_chain_order() {
+        let rows = json!({"connections":[
+            {"metadata":{"host":"sub.api.test","network":"tcp"},"chains":["other"]},
+            {"metadata":{"host":"api.test","network":"udp"},"chains":["udp"]},
+            {"metadata":{"host":"API.TEST.","network":"tcp","destinationIP":"2001:db8::1"},
+             "chains":["node","group","Anthropic"],"rule":"service rule"}
+        ]});
+        let row = matching_connection(&rows, "api.test", "tcp").unwrap();
+        assert_eq!(row["chain"], json!(["Anthropic","group","node"]));
+        assert_eq!(row["rule"], "service rule");
+        assert_eq!(matching_connection(&rows, "2001:0db8::1", "tcp"), Some(row));
+        assert!(matching_connection(&rows, "test", "tcp").is_none());
+    }
+
+    #[test]
+    fn predicted_probe_requires_the_same_route_and_endpoint_snapshot() -> Result<()> {
+        let mut running: Profile = serde_json::from_str(crate::config::DEFAULT_PROFILE)?;
+        running.nodes = serde_json::from_value(json!([{"tag":"proxy","server":"192.0.2.1","port":1080}]))?;
+        running.fallback = "proxy".into();
+        let state = json!({"proxies":{"proxy":{}}});
+        let query = |saved: &Profile| -> Result<Value> {
+            Ok(json!({"outlet":"proxy","rule_revision":saved.rule_revision()?}))
+        };
+        let selected = rule_probe(&running, &state, "1", &Value::Null, &query(&running)?)?;
+        assert_eq!(selected.unwrap()["chain"], json!(["proxy"]));
+        let mut saved = running.clone();
+        saved.nodes[0].server = "192.0.2.2".into();
+        assert!(rule_probe(&running, &state, "1", &Value::Null, &query(&saved)?)
+            .unwrap_err().to_string().contains("运行快照不同"));
+        Ok(())
+    }
+
+    #[test]
+    fn global_tun_accepts_the_observed_corplink_bypass() -> Result<()> {
+        let mut p: Profile = serde_json::from_str(crate::config::DEFAULT_PROFILE)?;
+        p.mode = RoutingMode::Global;
+        p.nodes = serde_json::from_value(json!([
+            {"tag":"corplink","server":"127.0.0.1","port":1080},
+            {"tag":"proxy","server":"192.0.2.1","port":1080}
+        ]))?;
+        p.selected = Some("proxy".into());
+        let connection = json!({"chain":["direct"]});
+        let proxies = json!({"proxies":{}});
+        for tun in [true, false] {
+            p.tun = tun;
+            let query = json!({"outlet":"proxy","rule_revision":p.rule_revision()?});
+            let probe = rule_probe(&p, &proxies, "1", &connection, &query);
+            if tun {
+                assert_eq!(probe?.unwrap()["target"], "direct");
+            } else {
+                assert!(probe.is_err());
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Controller {
+    pub(crate) fn lookup_runtime(&self, input: &Value) -> Result<Value> {
+        let host = input["host"].as_str().context("缺少查询地址")?;
+        let network = input["network"].as_str().context("缺少连接协议")?;
+        let mut reply = json!({});
+        match self.connections() {
+            Ok(rows) => reply["connection"] = json!(matching_connection(&rows, host, network)),
+            Err(e) => reply["connection_error"] = json!(e.to_string()),
+        }
+        let probe = self.desktop_selections().and_then(|(snapshot, state, revision)| {
+            rule_probe(&snapshot.profile, &state, &revision, &reply["connection"], input)
+        });
+        match probe {
+            Ok(Some(selection)) => reply["probe"] = selection,
+            Ok(None) => {}
+            Err(e) => reply["error"] = json!(e.to_string()),
+        }
+        Ok(reply)
+    }
+
     pub(crate) fn service_chains(&self) -> Result<Value> {
         let (snapshot, proxies, revision) = self.desktop_selections()?;
         let profile = &snapshot.profile;
@@ -204,6 +334,7 @@ impl Controller {
             input["revision"] == revision
                 && if input["service"].is_null() {
                     targets.contains(&target)
+                        || (action == "exit-ip" && input["rule_outlet"] == true && snapshot.profile.routes_to(target))
                 } else {
                     service_target.as_deref() == Some(target)
                 }

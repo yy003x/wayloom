@@ -202,7 +202,8 @@ export default function ProfileEditor({ active, collection: editorCollection, no
   const choices = (values: string[], current: string) =>
     [...new Set([...values, ...(current ? [current] : [])])].map((value) => ({
       value,
-      label: value.startsWith('service:') ? '服务组 · ' + value.slice(8) : value || '不限'
+      label: value === 'selected' ? '规则共用出口' :
+        value.startsWith('service:') ? '服务组 · ' + value.slice(8) : value || '不限'
     }))
   const ruleOutlets = ['direct', 'selected', ...personalTags]
   if (obj?.service_groups) {

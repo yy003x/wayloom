@@ -400,6 +400,17 @@ fn real_ip_domain(pattern: &str) -> (&str, &str) {
 }
 
 impl Profile {
+    pub(crate) fn rule_uses_shared_outlet(&self, original_fallback: &str) -> bool {
+        // Other 可覆盖转发兜底，前置地址规则的 DNS 仍沿用原始兜底。
+        original_fallback == "selected"
+            || self.fallback == "selected"
+            || self.routes.ordered().any(|r| r.outbound == "selected")
+    }
+
+    pub(crate) fn has_corplink_tun_bypass(&self) -> bool {
+        self.tun && self.nodes.iter().any(Node::is_corplink)
+    }
+
     pub(crate) fn effective_fallback(&self) -> &str {
         match self.mode {
             RoutingMode::Rule => &self.fallback,
@@ -745,10 +756,7 @@ impl Snapshot {
                 Some(t)=>json!({"type":"urltest","tag":g.tag,"outbounds":g.outbounds,"url":t.url,"interval":format!("{}s",t.interval),"idle_timeout":format!("{}s",t.interval.max(1800)),"tolerance":t.tolerance}),
             });
         }
-        if fallback == "selected"
-            || lookup_outlet == "selected"
-            || active_rules.iter().any(|r| r.outbound == "selected")
-        {
+        if p.mode.is_rule() && p.rule_uses_shared_outlet(&self.profile.fallback) {
             let choices: Vec<_> = std::iter::once("direct")
                 .chain(p.nodes.iter().map(|node| node.tag.as_str()))
                 .chain(p.groups.iter().map(|group| group.tag.as_str()))
@@ -869,7 +877,7 @@ impl Snapshot {
         if !dns_rules.is_empty() {
             dns["rules"] = json!(dns_rules);
         }
-        if p.tun && p.nodes.iter().any(Node::is_corplink) {
+        if p.has_corplink_tun_bypass() {
             // 虚拟机和网关的外层连接必须先于用户配置的公司网段分流。
             for condition in [
                 if cfg!(windows) {

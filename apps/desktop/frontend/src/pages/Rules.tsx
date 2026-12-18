@@ -1,18 +1,69 @@
 import { useEffect, useRef, useState } from 'react'
-import { DataTable, Select, Tabs } from '@mz-gui/ui-kit'
+import { Select, Tabs } from '@mz-gui/ui-kit'
 import ServiceRules from './ServiceRules'
-import { action, configuredPath, describe, modes, ruleCriteria, type Mode } from '../api'
-import { SectionTitle, useDesk, type RulesView } from '../components/Workspace'
+import { action, configuredPath, describe, lookupHost, modes, ruleCriteria, type Mode } from '../api'
+import { Facts, SectionTitle, useDesk, type RulesView } from '../components/Workspace'
+import RuleRuntime from '../components/RuleRuntime'
 
 interface Lookup {
   revision: string
   first: number | null
   uncertain: boolean
-  matches: { priority: number; certain: boolean }[]
+  matches: { priority: number; certain: boolean; pending?: 'dns' | 'rule_set' }[]
+  outlet: string | null
   fallback: string
   mode: Mode
 }
-const pageSize = 50
+const layers = ['个人规则', '飞连内网', '订阅与导入', '系统基础规则', '系统产品分类', '地区分类'] as const
+
+interface OverviewRow {
+  priority: number
+  layer: typeof layers[number]
+  title: string
+  service: string
+  criteria: string
+  outlet: string
+  path: string
+}
+
+function RuleLayer({ name, rows, total, range, searching, result }: {
+  name: string
+  rows: OverviewRow[]
+  total: number
+  range: string
+  searching: boolean
+  result?: Lookup
+}) {
+  const [limit, setLimit] = useState(12)
+  const hits = new Map(result?.matches.map((m) => [m.priority, m.certain]))
+  function verdict(priority: number) {
+    if (!hits.has(priority)) return ''
+    if (result?.first && priority > result.first) return '前序规则优先'
+    if (!hits.get(priority)) return '可能优先匹配'
+    return result?.uncertain ? '配置预测' : '首条命中'
+  }
+  return (
+    <details className="rule-layer" open={searching || undefined}>
+      <summary><strong>{name}</strong><span>{rows.length === total ? total + ' 条' : rows.length + ' / ' + total + ' 条'}</span><small>{range}</small></summary>
+      <ol className="rule-items">
+        {rows.slice(0, limit).map((r) => (
+          <li key={r.priority}>
+            <details className="rule-item">
+              <summary>
+                <span className="rule-rank">#{r.priority}</span>
+                <span><strong>{r.title}</strong>{r.service && <small>{r.service}</small>}</span>
+                <span className="rule-destination">{r.path}</span>
+                {result && <small className={r.priority === result.first && !result.uncertain ? 'rule-winner' : ''}>{verdict(r.priority)}</small>}
+              </summary>
+              <div className="rule-criteria">{r.criteria}</div>
+            </details>
+          </li>
+        ))}
+      </ol>
+      {rows.length > limit && <button onClick={() => setLimit(limit + 12)}>再显示 {Math.min(12, rows.length - limit)} 条</button>}
+    </details>
+  )
+}
 
 export default function RulesPage({ active }: { active: boolean }) {
   const { profile, status, rulesView: view, setRulesView: setView } = useDesk()
@@ -28,6 +79,7 @@ export default function RulesPage({ active }: { active: boolean }) {
 function RuleOverview({ active }: { active: boolean }) {
   const {
     profile: p,
+    status,
     domainQuery,
     setDomainQuery,
     lookupNetwork: network,
@@ -36,10 +88,9 @@ function RuleOverview({ active }: { active: boolean }) {
   } = useDesk()
   const [group, setGroup] = useState('')
   const [filter, setFilter] = useState('')
-  const [page, setPage] = useState(0)
   const [lookup, setLookup] = useState<{ key: string; result?: Lookup; error?: string }>()
   const inFlight = useRef<Promise<Lookup> | null>(null)
-  const host = domainQuery.trim().toLowerCase().replace(/\.$/, '')
+  const host = lookupHost(domainQuery)
   const revision = p?.rule_revision
   const key = JSON.stringify([host, network, revision])
   useEffect(() => {
@@ -73,168 +124,128 @@ function RuleOverview({ active }: { active: boolean }) {
   const answer = lookup?.key === key ? lookup : undefined
   const result = answer?.result
   const matches = new Map(result?.matches.map((m) => [m.priority, m.certain]))
-  const ordered = [...p.local_rules, ...p.rule_entries].map((r, i) => ({
-    priority: i + 1,
-    number: '#' + (i + 1),
-    source:
-      i < p.personal_rule_count
-        ? '个人规则'
-        : i < p.local_rules.length
-          ? '飞连内网 · corplink-rules.json'
-          : i < p.local_rules.length + p.ordinary_rule_count
-            ? '导入规则'
-            : '系统规则',
-    title: String(r.label || '分流规则'),
-    criteria: ruleCriteria(r),
-    outlet: String(r.outbound || r.action || '—'),
-    hit:
-      matches.get(i + 1) === false
-        ? '待运行时确认'
-        : i + 1 === result?.first
-          ? '首条确定匹配'
-          : '也匹配'
-  }))
-  const outletLabels = new Map(p.service_entries.map((s) => [s.tag, s.name]))
-  for (const row of ordered) {
-    if (!outletLabels.has(row.outlet))
-      outletLabels.set(
-        row.outlet,
-        row.outlet === 'reject' ? '拒绝' : row.outlet === 'direct' ? '直连' : row.outlet
-      )
+  const outletOptions = new Map<string, string>()
+  function outletPath(tag: string) {
+    const known = outletOptions.get(tag)
+    if (known !== undefined) return known
+    const path = configuredPath(p!, tag)
+    outletOptions.set(tag, path)
+    return path
   }
-  const filtered = ordered.filter(
-    (row) =>
-      (!group || row.outlet === group) &&
-      (!host || matches.has(row.priority)) &&
-      [row.title, row.criteria, row.outlet, row.source].some((text) =>
-        text.toLowerCase().includes(filter.trim().toLowerCase())
-      )
-  )
-  const pages = Math.ceil(filtered.length / pageSize)
-  const current = Math.max(0, Math.min(page, pages - 1))
+  const ordered: OverviewRow[] = [...p.local_rules, ...p.rule_entries].map((r, i) => {
+    const service = String(r.service || '')
+    const tag = String(r.outbound || r.action || '—')
+    const outlet = p.service_entries.find((s) => s.name === service && s.tag === tag)?.node || tag
+    let layer: OverviewRow['layer']
+    if (r.source === 'personal') layer = '个人规则'
+    else if (r.source === 'internal') layer = '飞连内网'
+    else if (r.source === 'import') layer = '订阅与导入'
+    else if (r.source !== 'classification') layer = '系统基础规则'
+    else if (service === 'Mainland' || service === 'Overseas') layer = '地区分类'
+    else layer = '系统产品分类'
+    return { priority: i + 1, layer, title: String(r.label || '分流规则'), service,
+      criteria: ruleCriteria(r), outlet, path: outletPath(outlet) }
+  })
   const first = result?.first ? ordered[result.first - 1] : undefined
-  const resolvedOutlet = (tag: string) => configuredPath(p, tag)
+  const preceding = result?.matches.filter((hit) => !hit.certain &&
+    (result.first === null || hit.priority < result.first)) ?? []
+  const ruleQuery = !!host && p.mode === 'rule'
+  const other = p.service_entries.some((s) => s.name === 'Other' && s.rules.length)
+  const otherPin = p.service_entries.find((s) => s.name === 'Other' && s.tag === p.fallback)?.node
+  const fallbackTag = otherPin || p.fallback
+  const fallbackPath = outletPath(fallbackTag)
+  const fallbackName = other ? 'Other · 兜底出口' : '兜底出口'
+  const service = first?.service || p.service_entries.find((s) => s.tag === result?.outlet)?.name ||
+    (!first && result?.mode === 'rule' && other ? 'Other' : '')
+  const facts: Record<string, string> = {}
+  if (result) {
+    facts['查询目标'] = host + ' · ' + network.toUpperCase()
+    facts['匹配规则'] = first ? '#' + first.priority + ' ' + first.title
+      : result.mode === 'rule' ? '使用兜底出口' : modes[result.mode]
+    if (first) facts['规则来源'] = first.layer
+    if (service) facts['服务组'] = service
+    const path = result.outlet ? configuredPath(p, result.outlet) : '拒绝连接'
+    facts['配置转发路径'] = service && result.outlet && p.service_entries.find((s) => s.name === service)?.tag !== result.outlet
+      ? service + ' → ' + path : path
+  }
+  const services = new Set(ordered.map((r) => r.service).filter(Boolean))
+  if (other) services.add('Other')
+  const needle = filter.trim().toLowerCase()
+  const visible = ordered.filter((r) =>
+    (!ruleQuery || matches.has(r.priority)) &&
+    (!group || group === 'outlet:' + r.outlet || group === 'service:' + r.service) &&
+    (!needle || [r.title, r.service, r.criteria, r.outlet, r.path, r.layer, '#' + r.priority]
+      .some((s) => s.toLowerCase().includes(needle)))
+  )
+  const showFallback = p.mode === 'rule' && (!ruleQuery || (!!result && !first)) &&
+    (!group || group === 'outlet:' + fallbackTag || (other && group === 'service:Other')) &&
+    (!needle || (fallbackName + ' ' + fallbackPath).toLowerCase().includes(needle))
+
   return (
     <>
       <section>
-        <SectionTitle title="查询配置出口" icon="signpost-split" />
+        <SectionTitle title="查询地址去向" icon="signpost-split" />
         <div className="row">
           <label className="field">
-            域名或 IP 地址
-            <input
-              type="search"
-              placeholder="api.anthropic.com"
-              value={domainQuery}
-              onChange={(e) => {
-                setDomainQuery(e.target.value)
-                setPage(0)
-              }}
-            />
+            网址、域名或 IP 地址
+            <input type="search" placeholder="例如 https://www.disneyplus.com/zh/" value={domainQuery}
+              onChange={(e) => setDomainQuery(e.target.value)}
+              onBlur={() => { if (host) setDomainQuery(host) }} />
           </label>
-          <Select
-            label="连接协议"
-            value={network}
+          <Select label="连接协议" value={network}
             options={['tcp', 'udp'].map((value) => ({ value, label: value.toUpperCase() }))}
-            onChange={(v) => {
-              setNetwork(v)
-              setPage(0)
-            }}
-          />
-          <button disabled={!host} onClick={() => navigate('connections')}>
-            查看该地址的活动连接
-          </button>
+            onChange={setNetwork} />
+          {host && <button onClick={() => navigate('connections')}>查看活动连接</button>}
         </div>
-        {host && (
-          <p role={answer?.error ? 'alert' : 'status'}>
-            {answer?.error ||
-              (!result
-                ? '正在查询…'
-                : result.mode !== 'rule'
-                  ? modes[result.mode] + ' · 配置出口 ' + resolvedOutlet(result.fallback)
-                  : result.uncertain
-                    ? '需运行时确认。若前面的候选规则未命中，将使用' +
-                      (first
-                        ? ' ' + first.number + ' → ' + resolvedOutlet(first.outlet)
-                        : '默认出口 ' + resolvedOutlet(result.fallback))
-                    : first
-                      ? '按配置命中 ' +
-                        first.number +
-                        ' ' +
-                        first.title +
-                        ' → ' +
-                        resolvedOutlet(first.outlet)
-                      : '未匹配显式规则 → ' + resolvedOutlet(result.fallback))}
-          </p>
-        )}
-        {host && (
-          <small>按已保存规则推断。依赖 DNS、远程规则集或系统入口的转发，以实际连接为准。</small>
-        )}
-        {first?.source.startsWith('飞连内网') && <button onClick={() => navigate('corp')}>去飞连内网编辑</button>}
+        {domainQuery.trim() && !host && <p role="alert">请输入包含主机名的网址、域名或 IP 地址。</p>}
+        {host && <div className="rule-result" role={answer?.error ? 'alert' : 'status'}>
+          {answer?.error || (!result ? '正在查询…'
+            : <>
+              <strong>{result.uncertain ? '按配置预测的去向' : '按配置确定的去向'}</strong>
+              <Facts items={facts} />
+              {preceding.length > 0 && <details>
+                <summary>有 {preceding.length} 条更优先的规则需核对{[...new Set(preceding.map((hit) =>
+                  hit.pending === 'dns' ? 'DNS 返回的 IP' : '运行中的规则集'))].join('和')}，展开查看</summary>
+                <p>连接时先检查以下规则。命中任一条就用它的出口，全部跳过才使用上方路径。</p>
+                <ul>{preceding.map((hit) => {
+                  const row = ordered[hit.priority - 1]
+                  return <li key={hit.priority}>#{hit.priority} {row?.title} · {hit.pending === 'rule_set'
+                    ? '需要内核运行时的规则集' : '需要 DNS 实际返回的 IP'} → {row?.path}</li>
+                })}</ul>
+              </details>}
+              <RuleRuntime key={JSON.stringify([key, status?.ready])} profile={p} ready={!!status?.ready}
+                host={host} network={network} outlet={result.outlet} uncertain={result.uncertain} />
+            </>)}
+        </div>}
+        {first?.layer === '飞连内网' && <button onClick={() => navigate('corp')}>编辑飞连规则</button>}
       </section>
+
       <section>
-        <SectionTitle
-          title="规则优先级"
-          subtitle={
-            p.mode === 'rule'
-              ? '从上往下匹配 · 未命中走 ' + resolvedOutlet(p.fallback)
-              : modes[p.mode] + '模式下跳过以下规则'
-          }
-          icon="card-list"
-        >
-          <button onClick={() => navigate('corp')}>编辑内网规则</button>
-        </SectionTitle>
-        <div className="row">
-          <Select
-            label="服务组或出口"
-            value={group}
-            options={[
-              { value: '', label: '全部出口' },
-              ...Array.from(outletLabels, ([value, label]) => ({ value, label }))
-            ]}
-            onChange={(v) => {
-              setGroup(v)
-              setPage(0)
-            }}
-          />
+        <SectionTitle title="规则优先级" icon="card-list"
+          subtitle={p.mode === 'rule' ? '从上往下匹配，首条命中决定出口。展开来源查看规则和条件。'
+            : modes[p.mode] + '模式已跳过以下规则。'} />
+        <div className="row rule-filters">
           <label className="field">
-            筛选列表
-            <input
-              type="search"
-              value={filter}
-              placeholder="规则名称、条件或出口"
-              onChange={(e) => {
-                setFilter(e.target.value)
-                setPage(0)
-              }}
-            />
+            筛选规则
+            <input type="search" placeholder="名称、域名或序号" value={filter}
+              onChange={(e) => setFilter(e.target.value)} />
           </label>
+          <Select label="按服务或出口筛选" value={group} onChange={setGroup}
+            options={[{ value: '', label: '全部服务与出口' },
+              ...[...services].map((s) => ({ value: 'service:' + s, label: '服务 · ' + s })),
+              ...Array.from(outletOptions, ([tag, path]) => ({ value: 'outlet:' + tag, label: '出口 · ' + path }))]} />
         </div>
-        <DataTable
-          caption="配置规则（按原始优先级）"
-          columns={[
-            { key: 'number', header: '优先级' },
-            { key: 'source', header: '来源' },
-            { key: 'title', header: '规则' },
-            { key: 'criteria', header: '匹配条件' },
-            { key: 'outlet', header: '出口 / 动作' },
-            ...(host ? [{ key: 'hit' as const, header: '查询结果' }] : [])
-          ]}
-          rows={filtered.slice(current * pageSize, (current + 1) * pageSize)}
-        />
-        {!filtered.length && (!host || result) && <p className="hint">当前筛选条件下没有规则。</p>}
-        {pages > 1 && (
-          <nav className="actions" aria-label="规则分页">
-            <button disabled={current === 0} onClick={() => setPage(current - 1)}>
-              上一页
-            </button>
-            <span>
-              {current + 1} / {pages}
-            </span>
-            <button disabled={current + 1 >= pages} onClick={() => setPage(current + 1)}>
-              下一页
-            </button>
-          </nav>
-        )}
+        {layers.map((layer) => {
+          const rows = visible.filter((r) => r.layer === layer)
+          if (!rows.length) return null
+          const all = ordered.filter((r) => r.layer === layer)
+          const range = '#' + all[0].priority + (all.length > 1 ? '–#' + all[all.length - 1].priority : '')
+          return <RuleLayer key={JSON.stringify([layer, host, network, needle, group, revision])}
+            name={layer} rows={rows} total={all.length} range={range} searching={ruleQuery || !!needle || !!group} result={ruleQuery ? result : undefined} />
+        })}
+        {showFallback && <div className="rule-fallback"><strong>{fallbackName}</strong>
+          <span>前面均未命中 → {fallbackPath}</span></div>}
+        {!visible.length && !showFallback && (!ruleQuery || result) && <p className="hint">没有符合当前条件的规则。</p>}
       </section>
     </>
   )

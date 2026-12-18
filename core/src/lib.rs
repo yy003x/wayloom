@@ -39,8 +39,32 @@ impl Controller {
         let text = self.profile_text()?;
         let mut p: Profile = serde_json::from_str(&text)?;
         Self::overlay_corp(&mut p, &self.corp_path())?;
-        let effective = p.with_services()?;
+        let mut services = std::collections::BTreeMap::new();
+        let effective = p.expand_services(|index, name, classification| {
+            services.insert(index, (name.to_owned(), classification));
+        })?;
         let aliases = p.service_tags();
+        let mut local_rules = Vec::new();
+        for (source, rules) in [
+            ("personal", &effective.routes.personal),
+            ("internal", &effective.routes.internal),
+            ("import", &effective.routes.ordinary),
+            ("system", &effective.routes.system),
+        ] {
+            for rule in rules {
+                let mut entry = serde_json::to_value(rule)?;
+                let mut origin = source;
+                if let Some((name, classification)) = services.get(&local_rules.len()) {
+                    entry["service"] = json!(name);
+                    if *classification {
+                        origin = "classification";
+                    }
+                }
+                entry["source"] = json!(origin);
+                local_rules.push(entry);
+            }
+        }
+        let rule_entries = local_rules.split_off(effective.routes.personal.len() + effective.routes.internal.len());
         let mut service_entries = Vec::new();
         if let Some(pins) = &p.service_groups {
             for name in config::SERVICES {
@@ -67,23 +91,29 @@ impl Controller {
             "tun":p.tun, "system_proxy":p.system_proxy, "nodes":nodes?, "revision":profile_revision(&text),
             "selected":p.default_selection(), "group_entries":p.groups, "service_entries":service_entries,
             "overseas_groups":p.overseas_groups(),
+            "uses_shared_outlet":effective.rule_uses_shared_outlet(&p.fallback),
             "imported_service_rule_count":p.service_rules.as_ref().filter(|rules| !rules.is_empty()).map(Vec::len),
             "pending_service_migration":p.pending_service_migration(),
             "fallback":effective.fallback,"dns":p.dns,"tun_checks":p.tun_checks,"api_port":p.api_port,
-            "rule_entries":effective.routes.ordinary.iter().chain(&effective.routes.system).collect::<Vec<_>>(), "ordinary_rule_count":effective.routes.ordinary.len(),
-            "service_names":config::SERVICES, "local_rules":effective.routes.personal.iter().chain(&effective.routes.internal).collect::<Vec<_>>(),
-            "rule_revision":self.rule_revision(&text,&p)?, "personal_rule_count":effective.routes.personal.len(), "subscription":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|json!({"id":s.id,"updated":s.updated})),
+            "rule_entries":rule_entries, "ordinary_rule_count":effective.routes.ordinary.len(),
+            "service_names":config::SERVICES, "local_rules":local_rules,
+            "rule_revision":p.rule_revision()?, "personal_rule_count":effective.routes.personal.len(), "subscription":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|json!({"id":s.id,"updated":s.updated})),
             "platform":std::env::consts::OS,
             "groups":p.groups.len(), "rules":effective.routes.ordered().count(),
             "subscription_id":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|&s.id)
         }))
     }
-    fn rule_revision(&self, text: &str, p: &Profile) -> anyhow::Result<String> {
-        Ok(profile_revision(&format!(
-            "{}:{}",
-            profile_revision(text),
-            serde_json::to_string(&p.routes.internal)?
-        )))
+}
+
+impl Profile {
+    fn rule_revision(&self) -> anyhow::Result<String> {
+        // 两端都使用已叠加内网规则的配置。运行快照可省略订阅来源和节点密码。
+        let mut routing = self.clone();
+        routing.subscription = None;
+        for node in &mut routing.nodes {
+            node.password = None;
+        }
+        Ok(profile_revision(&serde_json::to_string(&routing)?))
     }
 }
 

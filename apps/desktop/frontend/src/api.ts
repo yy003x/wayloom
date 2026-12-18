@@ -46,6 +46,7 @@ export interface Profile {
   personal_rule_count: number
   service_names: string[]
   overseas_groups: string[]
+  uses_shared_outlet: boolean
   imported_service_rule_count: number | null
   pending_service_migration: boolean
   service_entries: { name: string; tag: string; node: string | null; default_outlet: string | null; rules: Record<string, unknown>[] }[]
@@ -138,6 +139,31 @@ export function describe(e: unknown) {
   if (e && typeof e === 'object' && 'message' in e) return String(e.message)
   return String(e)
 }
+
+export function lookupHost(input: string): string {
+  const value = input.trim()
+  // 保留裸域名和 IP 的输入语义，活动连接也用它做部分匹配。
+  if (/^[a-z\d.-]+$/i.test(value)) return value.toLowerCase().replace(/\.$/, '')
+
+  let address = value
+  if (value.startsWith('//')) {
+    address = 'https:' + value
+  } else if (!/^(?:https?|wss?|ftp):/i.test(value) && !/^[a-z][a-z\d+.-]*:\/\//i.test(value)) {
+    const authority = value.split(/[/?#]/, 1)[0]
+    if (!authority || authority.includes('@')) return ''
+    // URL 的 IPv6 主机需要方括号，查询框也接受直接粘贴的 IPv6。
+    const bareIPv6 = authority === value && !value.startsWith('[') && value.indexOf(':') !== value.lastIndexOf(':')
+    address = 'https://' + (bareIPv6 ? '[' + value + ']' : value)
+  }
+  try {
+    const url = new URL(address)
+    if (!['http:', 'https:', 'ws:', 'wss:', 'ftp:'].includes(url.protocol)) return ''
+    return url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  } catch {
+    return ''
+  }
+}
+
 const ruleFields = {
   domain: '精确域名', domain_suffix: '域名后缀', domain_keyword: '域名关键词',
   ip_cidr: 'IP 网段', rule_set: '规则集', network: '协议'
@@ -164,7 +190,7 @@ export function configuredPath(p: Profile, tag: string): string {
   while (!seen.has(tag)) {
     seen.add(tag)
     if (tag === 'selected') {
-      path.push('默认个人出口')
+      path.push(p.mode === 'global' ? '全局代理出口' : '规则共用出口')
       tag = p.selected
       continue
     }

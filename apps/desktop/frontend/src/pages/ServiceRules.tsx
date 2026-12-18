@@ -135,7 +135,7 @@ export default function ServiceRules({ profile: p, ready }: { profile: Profile; 
         const current = live?.[service.name]
         const node = current?.chain?.at(-1)
         const target = service.node ? service.tag : service.default_outlet
-        const defaultLabel = service.default_outlet === 'selected' ? '默认个人出口' :
+        const defaultLabel = service.default_outlet === 'selected' ? '规则共用出口' :
           labels.get(service.default_outlet || '') || service.default_outlet
         return (
           <div className="service-choice" key={service.tag}>

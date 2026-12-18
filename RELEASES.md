@@ -1,5 +1,12 @@
 # Wayloom 发布说明
 
+## v1.0.2（构建 37）
+
+- 在「分流规则 → 规则总览」查询网址、域名或 IP，可查看匹配顺序、需要 DNS 或运行时规则集确认的候选，以及活动连接的实际路径。点击「检测出口 IP」才会通过所选出口向 Cloudflare 发起请求。
+- 系统服务新增 Mainland、Overseas 和 Other 分类。Overseas 支持个人出口组，恢复备份时按导入策略保留服务选择和组成员。规则或 DNS 使用共用出口时，可在「代理策略」调整。
+- 节点列表支持直接进入编辑器，切换到规则页再返回时会保留草稿和正在编辑的节点。
+- 在「分流规则 → 系统服务」重新导入，可获取包含新增 Anthropic 域名的规则包 2.0.1。[下载系统服务规则](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom-rules/2.0.1/system_rules.json)
+
 ## v1.0.0（构建 1）
 
 Wayloom 首个正式版本，支持本地代理、TUN、服务分流和飞连内网。飞连内网支持从 GitLab 匿名导入规则并预览差异。[下载内网规则 JSON](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom-rules/stable/corplink-rules.json)

@@ -182,9 +182,9 @@ func drawAppIcon(points: Int, pixels: Int) throws -> CGImage {
 }
 
 enum MenuBarState: String {
-  case normal = "MenuBarIcon"
-  case alert = "MenuBarIconAlert"
-  case update = "MenuBarIconUpdate"
+  case normal = "menu-bar-icon"
+  case alert = "menu-bar-icon-alert"
+  case update = "menu-bar-icon-update"
 }
 
 func drawMenuBarIcon(points: Int, pixels: Int, state: MenuBarState) throws -> CGImage {
@@ -246,7 +246,7 @@ for variant in variants {
 if let menubarFolder {
   for state in [MenuBarState.normal, .alert, .update] {
     for scale in 1...2 {
-      let suffix = scale == 2 ? "@2x" : ""
+      let suffix = scale == 2 ? "-retina" : ""
       let image = try drawMenuBarIcon(points: 18, pixels: 18 * scale, state: state)
       try write(image, to: menubarFolder.appendingPathComponent(state.rawValue + suffix + ".png"),
                 dpi: 72 * scale)

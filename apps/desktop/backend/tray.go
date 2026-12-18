@@ -37,22 +37,22 @@ func bindTray(app *application.App, window *application.WebviewWindow, service *
 	service.tray = tray
 	wireTray(app, tray, reveal)
 	tray.OnRightClick(tray.ShowMenu)
-	icon, _ := trayIcons.ReadFile("assets/tray/MenuBarIcon@2x.png")
+	icon, _ := trayIcons.ReadFile("assets/tray/menu-bar-icon-retina.png")
 	trayIcon(tray, icon)
 }
 
 func (s *DesktopService) updateTray(state string) {
-	icon := "MenuBarIcon"
+	icon := "menu-bar-icon"
 	label := "已停止"
 	if state == "running" || state == "local_only" {
 		label = "运行中"
 	}
 	if hasUpdate() {
-		icon += "Update"
+		icon += "-update"
 		label += " · 有更新"
 	}
 	if state == "unhealthy" || state == "cleanup_required" {
-		icon = "MenuBarIconAlert"
+		icon = "menu-bar-icon-alert"
 		label = "需要检查"
 	}
 	application.InvokeSync(func() {
@@ -60,7 +60,7 @@ func (s *DesktopService) updateTray(state string) {
 			return
 		}
 		s.trayState = label
-		data, err := trayIcons.ReadFile("assets/tray/" + icon + "@2x.png")
+		data, err := trayIcons.ReadFile("assets/tray/" + icon + "-retina.png")
 		if err == nil {
 			trayIcon(s.tray, data)
 		}

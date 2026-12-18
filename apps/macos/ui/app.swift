@@ -677,10 +677,10 @@ struct ConnectionRow: Identifiable, Equatable {
   }
 
   private var menuIconName: String {
-    if updates.available != nil { return "MenuBarIconUpdate" }
+    if updates.available != nil { return "menu-bar-icon-update" }
     switch model.serviceState {
-    case .unhealthy, .cleanup: return "MenuBarIconAlert"
-    default: return "MenuBarIcon"
+    case .unhealthy, .cleanup: return "menu-bar-icon-alert"
+    default: return "menu-bar-icon"
     }
   }
 
@@ -696,9 +696,9 @@ struct ConnectionRow: Identifiable, Equatable {
   // 颜色由系统按浅色或深色外观决定。只在首次访问时读取，避免状态轮询反复解码 PNG。
   private static let menuIcons: [String: NSImage] = {
     var icons: [String: NSImage] = [:]
-    for name in ["MenuBarIcon", "MenuBarIconAlert", "MenuBarIconUpdate"] {
+    for name in ["menu-bar-icon", "menu-bar-icon-alert", "menu-bar-icon-update"] {
       let image = NSImage(size: NSSize(width: 18, height: 18))
-      for suffix in ["", "@2x"] {
+      for suffix in ["", "-retina"] {
         guard let url = Bundle.main.resourceURL?.appendingPathComponent(name + suffix + ".png"),
               let data = try? Data(contentsOf: url),
               let rep = NSBitmapImageRep(data: data) else { continue }

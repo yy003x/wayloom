@@ -1,11 +1,20 @@
-use super::{Group, Profile};
+use super::{Group, Profile, Rule};
 use anyhow::{Result, ensure};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
 };
 
-pub(crate) const SERVICES: [&str; 5] = ["Anthropic", "Models", "General", "Leisure", "Checks"];
+pub(crate) const SERVICES: [&str; 8] = [
+    "Anthropic",
+    "Models",
+    "General",
+    "Leisure",
+    "Checks",
+    "Mainland",
+    "Overseas",
+    "Other",
+];
 
 fn free_tag(used: &mut HashSet<String>, name: &str) -> String {
     if used.insert(name.into()) {
@@ -77,8 +86,35 @@ impl Profile {
         tag == "direct" || self.nodes.iter().any(|n| n.tag == tag && !n.is_corplink())
     }
 
+    pub(crate) fn service_default(&self, name: &str) -> Option<&str> {
+        // 有地区分类时，未指定出口的产品仍应先匹配，以免被地区规则或 Other 接管。
+        self.service_rules
+            .as_ref()?
+            .last()
+            .filter(|r| r.outbound == "Other")?;
+        Some(match name {
+            "Mainland" => "direct",
+            "Overseas" => "selected",
+            _ => &self.fallback,
+        })
+    }
+
+    pub(crate) fn service_target<'a>(
+        &'a self,
+        name: &str,
+        aliases: &'a BTreeMap<&str, String>,
+    ) -> Option<&'a str> {
+        let pins = self.service_groups.as_ref()?;
+        if pins.contains_key(name) {
+            aliases.get(name).map(String::as_str)
+        } else {
+            self.service_default(name)
+        }
+    }
+
     pub(crate) fn with_services(&self) -> Result<Cow<'_, Self>> {
         if let Some(rules) = &self.service_rules {
+            let mut regional = false;
             for (i, rule) in rules.iter().enumerate() {
                 ensure!(
                     SERVICES.contains(&rule.outbound.as_str())
@@ -87,6 +123,19 @@ impl Profile {
                     "第 {} 条必须指定服务名称，直连在服务出口中设置，拒绝在个人规则中设置",
                     i + 1
                 );
+                match rule.outbound.as_str() {
+                    "Other" => {
+                        ensure!(
+                            i + 1 == rules.len()
+                                && !rule.has_conditions()
+                                && rule.no_resolve.is_none(),
+                            "Other 必须是分类文件末尾唯一一条无条件的兜底规则"
+                        );
+                        continue;
+                    }
+                    "Mainland" | "Overseas" => regional = true,
+                    _ => ensure!(!regional, "产品分类必须排在地区分类之前"),
+                }
                 rule.validate_conditions(i + 1)?;
                 for tag in &rule.rule_set {
                     ensure!(
@@ -95,6 +144,10 @@ impl Profile {
                     );
                 }
             }
+            ensure!(
+                !regional || rules.last().is_some_and(|r| r.outbound == "Other"),
+                "地区分类需要末尾的 Other 规则"
+            );
         }
         let Some(pins) = &self.service_groups else {
             return Ok(Cow::Borrowed(self));
@@ -175,13 +228,34 @@ impl Profile {
         ] {
             list.retain(|rule| !inactive.contains(rule.outbound.as_str()));
         }
-        p.routes
-            .system
-            .extend(rules.into_iter().flatten().filter_map(|mut rule| {
-                pins.get(&rule.outbound)?;
-                rule.outbound = aliases[rule.outbound.as_str()].clone();
-                Some(rule)
-            }));
+        if self.service_default("Other").is_some() {
+            // 地区与兜底只接管公网，个人规则、飞连及用户选用的模板仍然优先。
+            let mut private = Rule::lan_addresses();
+            private.no_resolve = Some(true);
+            private.rule_set.push("geosite-preset-private".into());
+            private.ip_cidr.extend(
+                [
+                    "100.64.0.0/10",
+                    "224.0.0.0/4",
+                    "255.255.255.255/32",
+                    "ff00::/8",
+                ]
+                .map(String::from),
+            );
+            p.routes.system.push(private);
+        }
+        for mut rule in rules.into_iter().flatten() {
+            let name = rule.outbound.as_str();
+            let Some(target) = self.service_target(name, &aliases) else {
+                continue;
+            };
+            if name == "Other" {
+                p.fallback = target.into();
+            } else {
+                rule.outbound = target.into();
+                p.routes.system.push(rule);
+            }
+        }
         Ok(Cow::Owned(p))
     }
 

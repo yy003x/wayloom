@@ -9,8 +9,9 @@ import zlib
 def build_index(source, destination):
     files = {
         "geoip-builtin-cn": source / "geoip-cn.srs",
+        "geoip-builtin-overseas": source / "geoip-overseas.srs",
         "geosite-builtin-cn": source / "geosite-cn.srs",
-        **{"geosite-preset-" + path.stem.removeprefix("geosite-"): path
+        **{"geosite-preset-" + path.stem.removeprefix("geosite-").replace("-non-cn", "-!cn"): path
            for path in sorted((source / "services").glob("geosite-*.srs"))},
     }
     records = []

@@ -96,15 +96,17 @@ fn trace(config: Value, node: &str) -> Result<String> {
 
 impl Controller {
     pub(crate) fn service_chains(&self) -> Result<Value> {
-        let (snapshot, proxies, _) = self.desktop_selections()?;
-        let profile = snapshot.profile.with_services()?;
+        let (snapshot, proxies, revision) = self.desktop_selections()?;
+        let profile = &snapshot.profile;
+        let aliases = profile.service_tags();
         let mut rows = serde_json::Map::new();
-        for service in &profile.groups[snapshot.profile.groups.len()..] {
-            let entry = match outbound_chain(&proxies, &service.tag) {
-                Ok(chain) => json!({"chain":chain}),
+        for name in crate::config::SERVICES {
+            let Some(target) = profile.service_target(name, &aliases) else { continue };
+            let entry = match outbound_chain(&proxies, target) {
+                Ok(chain) => json!({"target":target,"chain":chain,"revision":revision}),
                 Err(err) => json!({"error":err.to_string()}),
             };
-            rows.insert(service.label.clone(), entry);
+            rows.insert(name.into(), entry);
         }
         Ok(Value::Object(rows))
     }
@@ -161,7 +163,7 @@ impl Controller {
             Ok(names)
         }
     }
-    pub(crate) fn desktop_exit_ip(&self, action: &str, input: &Value) -> Result<Value> {
+    pub(crate) fn desktop_outlet_probe(&self, action: &str, input: &Value) -> Result<Value> {
         if action == "exit-ip" && input["physical"] == true {
             let names = self.physical_interfaces()?;
             let iface = match input["interface"].as_str() {
@@ -176,6 +178,11 @@ impl Controller {
             return Ok(json!({"interface":iface,"ip":trace(cfg,"direct")?}));
         }
         let (mut snapshot, state, revision) = self.desktop_selections()?;
+        let service_target = input["service"].as_str().and_then(|name| {
+            let aliases = snapshot.profile.service_tags();
+            crate::config::SERVICES.contains(&name).then_some(())?;
+            snapshot.profile.service_target(name, &aliases).map(str::to_owned)
+        });
         if snapshot.profile.service_groups.is_some() {
             snapshot.profile = snapshot.profile.with_services()?.into_owned();
         }
@@ -195,7 +202,11 @@ impl Controller {
         let chain = outbound_chain(&state, target)?;
         ensure!(
             input["revision"] == revision
-                && targets.contains(&target)
+                && if input["service"].is_null() {
+                    targets.contains(&target)
+                } else {
+                    service_target.as_deref() == Some(target)
+                }
                 && chain.last() == Some(&node)
                 && (input["chain"].is_null() || input["chain"] == json!(chain)),
             "所选出口已改变，请刷新"
@@ -206,13 +217,19 @@ impl Controller {
             self.load_profile_passwords(&mut snap, Some(node))?;
             snap
         };
-        let ip = trace(self.node_probe_config(snapshot, node)?, node)?;
+        let config = self.node_probe_config(snapshot, node)?;
+        let result = if action == "service-latency" {
+            let url = input["url"].as_str().context("缺少服务测速地址")?;
+            Self::measure_latency(config, node, Some(url))?
+        } else {
+            json!({"node":node,"ip":trace(config, node)?})
+        };
         let (_, latest, ver) = self.desktop_selections()?;
         ensure!(
             ver == revision && outbound_chain(&latest, target)? == chain,
             "所选出口已改变，请刷新"
         );
-        Ok(json!({"node":node,"ip":ip}))
+        Ok(result)
     }
     pub(crate) fn desktop_health(&self) -> Result<Value> {
         let live = self.status()?;

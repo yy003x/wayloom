@@ -288,16 +288,17 @@ impl Controller {
             policy == Template::Original && was_nodes_only && p.mode.is_rule();
         let has_service_routes = current.service_groups.as_ref().is_some_and(|pins| {
             current.service_rules.iter().flatten().any(|r| {
-                pins.get(&r.outbound).is_some_and(|tag| {
-                    tag == "direct"
-                        || p.nodes.iter().any(|n| n.tag == *tag)
-                        || (req.refresh
-                            && current
-                                .subscription
-                                .as_ref()
-                                .is_some_and(|s| !s.nodes.contains(tag))
-                            && current.nodes.iter().any(|n| n.tag == *tag))
-                })
+                current.service_default(&r.outbound).is_some()
+                    || pins.get(&r.outbound).is_some_and(|tag| {
+                        tag == "direct"
+                            || p.nodes.iter().any(|n| n.tag == *tag)
+                            || (req.refresh
+                                && current
+                                    .subscription
+                                    .as_ref()
+                                    .is_some_and(|s| !s.nodes.contains(tag))
+                                && current.nodes.iter().any(|n| n.tag == *tag))
+                    })
             })
         });
         if req.refresh && policy == Template::Services {

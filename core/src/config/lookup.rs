@@ -258,6 +258,41 @@ mod tests {
     use crate::config::DEFAULT_PROFILE;
 
     #[test]
+    fn eight_services_match_products_regions_and_unclassified_targets() -> Result<()> {
+        let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
+        p.service_rules = Some(serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?);
+        for name in crate::config::SERVICES {
+            p.select_service(name, "direct".into())?;
+        }
+        let expanded = p.with_services()?;
+        for (host, expected) in [
+            ("api.anthropic.com", "Anthropic"), ("bridge.claudeusercontent.com", "Anthropic"),
+            ("gemini.google.com", "Models"), ("mail.google.com", "Models"), ("youtube.com", "Models"),
+            ("x.com", "Models"), ("grok.com", "Models"), ("cursor.com", "Models"), ("chatgpt.com", "Models"),
+            ("github.com", "General"), ("netflix.com", "Leisure"), ("fast.com", "Checks"),
+            ("disneyplus.com", "Leisure"), ("www.disneyplus.com", "Leisure"), ("my.disney.com", "Leisure"),
+            ("disney-plus.net", "Leisure"), ("disney.api.edge.bamgrid.com", "Leisure"), ("dssott.com", "Leisure"),
+            ("www.taobao.com", "Mainland"), ("223.5.5.5", "Mainland"), ("2400:3200::1", "Mainland"),
+            ("wikipedia.org", "Overseas"), ("8.8.8.8", "Overseas"), ("2606:4700:4700::1111", "Overseas"),
+            ("unlisted-7d31-wayloom.com", "Other"), ("192.0.2.42", "Other"),
+            ("127.0.0.1", "direct"), ("localhost", "direct"),
+        ] {
+            let reply = p.lookup(host, "tcp")?;
+            let target = reply["first"].as_u64().map(|i| expanded.routes.ordered().nth(i as usize - 1).unwrap().outbound.as_str())
+                .unwrap_or(expanded.effective_fallback());
+            assert_eq!(target, expected, "{host}");
+        }
+        p.select_service("Models", String::new())?;
+        let expanded = p.with_services()?;
+        assert_eq!(expanded.routes.system.iter().find(|r| r.label == "OpenAI").unwrap().outbound, "direct");
+        let rules = p.service_rules.as_mut().unwrap();
+        let last = rules.len() - 1;
+        rules.swap(0, last);
+        assert!(p.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
     fn domain_query_uses_kernel_matching_and_preserves_priority() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let controller = Controller::in_directory(dir.path());

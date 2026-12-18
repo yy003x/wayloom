@@ -51,16 +51,19 @@ fn imported_service_rules_use_only_assigned_nodes_or_direct() {
     ]);
     doc["groups"] = json!([{"tag":"Home","outbounds":["office","travel"],"selected":"travel"}]);
     doc["service_groups"] =
-        json!({"Anthropic":"office","Models":"direct","General":"travel","Checks":"direct"});
+        json!({"Anthropic":"office","Models":"direct","General":"travel","Checks":"direct","Other":"travel"});
     s.profile = serde_json::from_value(doc.clone()).unwrap();
     let config = s.render_in(dir.path()).unwrap();
     check_kernel(&config);
+    assert_eq!(config["route"]["final"], "Other");
+    assert_eq!(config["dns"]["final"], "upstream");
     let out = config["outbounds"].as_array().unwrap();
     for (tag, member) in [
         ("Anthropic", "office"),
         ("Models", "direct"),
         ("General", "travel"),
         ("Checks", "direct"),
+        ("Other", "travel"),
         ("Home", "travel"),
     ] {
         assert_eq!(
@@ -76,8 +79,8 @@ fn imported_service_rules_use_only_assigned_nodes_or_direct() {
     for (host, expected) in [
         ("downloads.claude.ai", "Anthropic"),
         ("grok.x.com", "Models"),
-        ("x.com", "General"),
-        ("youtube.googleapis.com", "General"),
+        ("x.com", "Models"),
+        ("youtube.googleapis.com", "Models"),
         ("fast.com", "Checks"),
     ] {
         let found = routes.iter().find(|r| {

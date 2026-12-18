@@ -50,7 +50,7 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:2080 \
 | --- | --- |
 | `rules` | 个人添加的规则和普通导入规则共用这个数组。新版配置中，个人规则默认省略 `source`，普通导入规则标记为 `"source": "import"`。刷新订阅保留个人规则。 |
 | `system_rules` | 基础分流和国内直连等模板生成的规则。 |
-| `service_rules` | 五个服务组的默认规则。首次从 GitLab 导入后写入，再次导入替换这一组。 |
+| `service_rules` | 从 GitLab 导入的服务分类。再次导入替换分类清单，保留服务出口选择。 |
 
 飞连清单保存在同目录的 `corplink-rules.json`。首次打开「飞连内网」时，Wayloom 将旧 `internal_rules` 或带 `corplink_rules_tag` 的 `local_rules` 等价迁入独立文件。其余个人和普通导入规则保持原有优先级。
 
@@ -59,14 +59,17 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:2080 \
 | 服务组 | 转发范围 |
 | --- | --- |
 | Anthropic | Claude、Claude Code、Anthropic API 和专用登录、下载域名 |
-| Models | OpenAI、Google AI、Grok、Cursor 等其他 AI 产品 |
-| General | GitHub、Microsoft、Apple、Google 通用服务、X 和软件分发 |
-| Leisure | TikTok、HBO、Netflix、YouTube 和游戏平台 |
+| Models | Google（搜索、Gmail、Gemini、YouTube 等）、OpenAI（ChatGPT、Codex 等）、X、xAI、Grok、Cursor、Meta AI、百炼、Hugging Face |
+| General | GitHub、Microsoft、Apple、Telegram、Reddit、Cloudflare Tunnel，以及 npm、Yarn、PyPI、Docker、Maven Central、Go、Rust、Homebrew |
+| Leisure | TikTok、HBO / Max、Netflix、Disney+、Battle.net、PlayStation、Nintendo |
 | Checks | Cloudflare 验证与测速、Speedtest、FAST、ipify |
+| Mainland | 已识别的中国大陆域名和已分配的大陆 IPv4 / IPv6 地址，默认直连 |
+| Overseas | 已收录的海外服务域名和已分配的海外 IPv4 / IPv6 地址，默认使用所选个人出口 |
+| Other | 以上分类未覆盖的公网地址，默认沿用配置的分流兜底出口 |
 
-在「分流规则 → 系统服务」点击「从 GitLab 导入服务规则」，将 `system_rules.json` 的分类清单保存到个人配置的 `service_rules`。再次导入替换分类，保留已有服务出口。仅已指定出口的分类在规则分流模式下参与匹配，优先级排在个人、飞连和普通导入规则之后。[下载系统服务分类](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom-rules/stable/system_rules.json)
+在「分流规则 → 系统服务」点击「从 GitLab 导入服务规则」，将 `system_rules.json` 保存到个人配置的 `service_rules`。八组清单在规则分流模式下生效，个人、飞连、订阅和已有模板规则优先。公网先匹配产品，再匹配地区域名、地区 IP，最后使用 Other。地区 IP 按注册地识别，地区规则不会为识别未知域名额外发起 DNS 查询。[下载 2.0.0 系统服务规则](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom-rules/2.0.0/system_rules.json)
 
-`service_groups` 保存服务到本机出口的映射，例如 `{"Models":"direct","General":"hk-01"}`。未指定出口的服务跳过匹配；订阅刷新移除已选节点时，该服务恢复待选择。可在「分流规则 → 个人规则」配置拒绝和转发例外。飞连规则在「飞连内网」独立维护。
+`service_groups` 保存用户选定的节点或直连，例如 `{"Models":"direct","General":"hk-01"}`。八组清单中，未选出口的产品使用配置的分流兜底出口，改变 Other 只影响未识别的地址。启动规则分流后，每组均可通过实际出口测 HTTP 延迟和查询公网 IP。个人拒绝或转发例外在「分流规则 → 个人规则」配置，飞连规则在「飞连内网」维护。
 
 首次安装并以「沿用原规则」导入纯节点订阅时，规则模式使用局域网直连，其余流量走选中的个人出口。桌面和 macOS CLI 只在已导入服务分类且启用服务分组时默认使用服务分流模板。CLI 的 `sing-box import-file` 和 `sing-box import-url` 可用 `--original` 沿用作者规则。
 

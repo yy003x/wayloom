@@ -21,6 +21,12 @@ pub(crate) fn bundled_contents(tag: &str) -> Option<&'static [u8]> {
     match tag {
         "geosite-builtin-cn" => Some(include_bytes!("../../config/sing-box/rules/geosite-cn.srs")),
         "geoip-builtin-cn" => Some(include_bytes!("../../config/sing-box/rules/geoip-cn.srs")),
+        "geoip-builtin-overseas" => Some(include_bytes!(
+            "../../config/sing-box/rules/geoip-overseas.srs"
+        )),
+        "geosite-preset-geolocation-!cn" => Some(include_bytes!(
+            "../../config/sing-box/rules/services/geosite-geolocation-non-cn.srs"
+        )),
         _ => service_data!(
             tag,
             "anthropic",
@@ -82,7 +88,7 @@ pub(crate) fn definition(tag: &str, cache_root: Option<&Path>) -> Result<Value> 
         "rules/2026-12-07"
     });
     fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{tag}.srs"));
+    let path = dir.join(format!("{}.srs", tag.replace('!', "non-")));
     if !fs::read(&path).is_ok_and(|existing| existing == contents) {
         crate::private_write(&path, contents)?;
     }

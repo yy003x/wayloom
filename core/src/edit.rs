@@ -202,7 +202,9 @@ mod tests {
         let reloaded: Profile = serde_json::from_slice(&serde_json::to_vec(&imported)?)?;
         reloaded.validate()?;
         assert!(reloaded.service_rules.as_deref() == Some(rules.as_slice()));
-        assert!(reloaded.with_services()?.routes.system.is_empty());
+        let defaults = reloaded.with_services()?.routes.system.clone();
+        assert!(defaults.iter().any(|r| r.outbound == "selected"
+            && r.rule_set.iter().any(|s| s == "geoip-builtin-overseas")));
         let mut configured = reloaded;
         configured.select_service("Models", "direct".into())?;
         let enabled = configured.with_services()?;
@@ -211,11 +213,12 @@ mod tests {
                 .routes
                 .system
                 .iter()
+                .filter(|r| r.outbound == "Models")
                 .eq(rules.iter().filter(|r| r.outbound == "Models"))
         );
         drop(enabled);
         configured.select_service("Models", String::new())?;
-        assert!(configured.with_services()?.routes.system.is_empty());
+        assert!(configured.with_services()?.routes.system == defaults);
         Ok(())
     }
 

@@ -52,6 +52,7 @@ impl Controller {
                     .collect();
                 service_entries.push(json!({
                     "name": name, "tag": aliases[name], "node": pins.get(name), "rules": rules,
+                    "default_outlet": p.service_default(name),
                 }));
             }
         }
@@ -67,7 +68,7 @@ impl Controller {
             "selected":p.default_selection(), "group_entries":p.groups, "service_entries":service_entries,
             "imported_service_rule_count":p.service_rules.as_ref().filter(|rules| !rules.is_empty()).map(Vec::len),
             "pending_service_migration":p.pending_service_migration(),
-            "fallback":p.fallback,"dns":p.dns,"tun_checks":p.tun_checks,"api_port":p.api_port,
+            "fallback":effective.fallback,"dns":p.dns,"tun_checks":p.tun_checks,"api_port":p.api_port,
             "rule_entries":effective.routes.ordinary.iter().chain(&effective.routes.system).collect::<Vec<_>>(), "ordinary_rule_count":effective.routes.ordinary.len(),
             "service_names":config::SERVICES, "local_rules":effective.routes.personal.iter().chain(&effective.routes.internal).collect::<Vec<_>>(),
             "rule_revision":self.rule_revision(&text,&p)?, "personal_rule_count":effective.routes.personal.len(), "subscription":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|json!({"id":s.id,"updated":s.updated})),

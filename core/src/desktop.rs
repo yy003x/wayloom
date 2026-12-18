@@ -135,7 +135,7 @@ impl Controller {
             "preferences" | "refresh-due" => self.desktop_preferences(action, &request),
             "interfaces" => Ok(json!(self.physical_interfaces()?)),
             "health" => self.desktop_health(),
-            "outlets" | "exit-ip" => self.desktop_exit_ip(action, &request),
+            "outlets" | "exit-ip" | "service-latency" => self.desktop_outlet_probe(action, &request),
             "corp-status" | "corp-start" | "corp-stop" | "corp-reconfigure" | "corp-authorize"
             | "corp-probe" => self.corplink(action, &request),
             #[cfg(not(windows))]

@@ -47,7 +47,7 @@ export interface Profile {
   service_names: string[]
   imported_service_rule_count: number | null
   pending_service_migration: boolean
-  service_entries: { name: string; tag: string; node: string | null; rules: Record<string, unknown>[] }[]
+  service_entries: { name: string; tag: string; node: string | null; default_outlet: string | null; rules: Record<string, unknown>[] }[]
   rule_entries: Record<string, unknown>[]
   local_rules: Record<string, unknown>[]
   dns: object | null

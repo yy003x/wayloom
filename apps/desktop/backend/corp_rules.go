@@ -13,7 +13,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-const rulesPackageURL = "https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom-rules/stable/"
+const rulesPackageURL = "https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom-rules/"
 
 func (s *DesktopService) OpenCorpRules(ctx context.Context) error {
 	data, err := s.run(ctx, "corp-rules-path", nil)
@@ -36,11 +36,11 @@ func (s *DesktopService) OpenCorpRules(ctx context.Context) error {
 
 // 下载只产生预览，保存由用户确认后交给配置事务。
 func (s *DesktopService) FetchCorpRules(ctx context.Context, viaCorp bool) (string, error) {
-	return fetchGitLabRules(ctx, "corplink-rules.json", "内网规则", viaCorp)
+	return fetchGitLabRules(ctx, "stable/corplink-rules.json", "内网规则", viaCorp)
 }
 
 func (s *DesktopService) ImportSystemSettings(ctx context.Context) (json.RawMessage, error) {
-	const file = "system_rules.json"
+	const file = "2.0.0/system_rules.json"
 	data, err := fetchGitLabRules(ctx, file, "系统规则", false)
 	if err != nil {
 		// 部分网络只有飞连隧道能访问 GitLab。已有隧道就绪时才用它重试下载。

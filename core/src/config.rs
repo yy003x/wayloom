@@ -237,14 +237,18 @@ pub struct Rule {
 }
 
 impl Rule {
+    fn has_conditions(&self) -> bool {
+        !self.domain.is_empty()
+            || !self.domain_suffix.is_empty()
+            || !self.domain_keyword.is_empty()
+            || !self.ip_cidr.is_empty()
+            || !self.rule_set.is_empty()
+            || self.network.is_some()
+    }
+
     fn validate_conditions(&self, priority: usize) -> Result<()> {
         ensure!(
-            !(self.domain.is_empty()
-                && self.domain_suffix.is_empty()
-                && self.domain_keyword.is_empty()
-                && self.ip_cidr.is_empty()
-                && self.rule_set.is_empty()
-                && self.network.is_none()),
+            self.has_conditions(),
             "第 {priority} 条分流规则缺少匹配条件"
         );
         ensure!(

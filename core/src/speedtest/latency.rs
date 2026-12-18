@@ -283,7 +283,7 @@ impl Controller {
         Self::measure_latency(self.speed_test_config(tag)?, tag, target)
     }
 
-    pub(super) fn measure_latency(config: Value, tag: &str, target: Option<&str>) -> Result<Value> {
+    pub(crate) fn measure_latency(config: Value, tag: &str, target: Option<&str>) -> Result<Value> {
         let transfer = via_outbound(config, tag, target.unwrap_or(DEFAULT_URL))?;
         let (delay, reused) = transfer.latency();
         Ok(json!({"node":tag,"delay_ms":delay,"reused":reused,"http_status":transfer.status}))

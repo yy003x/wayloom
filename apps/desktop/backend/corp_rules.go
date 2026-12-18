@@ -40,7 +40,7 @@ func (s *DesktopService) FetchCorpRules(ctx context.Context, viaCorp bool) (stri
 }
 
 func (s *DesktopService) ImportSystemSettings(ctx context.Context) (json.RawMessage, error) {
-	const file = "2.0.0/system_rules.json"
+	const file = "2.0.1/system_rules.json"
 	data, err := fetchGitLabRules(ctx, file, "系统规则", false)
 	if err != nil {
 		// 部分网络只有飞连隧道能访问 GitLab。已有隧道就绪时才用它重试下载。

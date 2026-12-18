@@ -78,6 +78,7 @@ fn imported_service_rules_use_only_assigned_nodes_or_direct() {
     let routes = config["route"]["rules"].as_array().unwrap();
     for (host, expected) in [
         ("downloads.claude.ai", "Anthropic"),
+        ("fuck-claude.vercel.app", "Anthropic"),
         ("grok.x.com", "Models"),
         ("x.com", "Models"),
         ("youtube.googleapis.com", "Models"),

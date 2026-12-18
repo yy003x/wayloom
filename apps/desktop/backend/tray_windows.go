@@ -11,7 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"syscall"
+	"time"
 )
 
 func wireTray(_ *application.App, tray *application.SystemTray, reveal func()) {
@@ -25,11 +28,56 @@ func hideConsole(cmd *exec.Cmd) {
 type sessionOwner struct {
 	input   io.WriteCloser
 	process *exec.Cmd
+	once    sync.Once
+	err     error
 }
 
 func (s *sessionOwner) Close() error {
-	err := s.input.Close()
-	return errors.Join(err, s.process.Wait())
+	s.once.Do(func() { s.err = errors.Join(s.input.Close(), s.process.Wait()) })
+	return s.err
+}
+
+func configureDesktopCommand(cmd *exec.Cmd) {
+	hideConsole(cmd)
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return os.ErrProcessDone
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		system, err := windows.GetSystemDirectory()
+		if err != nil {
+			return errors.Join(err, cmd.Process.Kill())
+		}
+		kill := exec.CommandContext(ctx, filepath.Join(system, "taskkill.exe"), "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid))
+		hideConsole(kill)
+		if kill.Run() != nil {
+			return cmd.Process.Kill()
+		}
+		return nil
+	}
+}
+
+func (s *DesktopService) stopForQuit() {
+	owner, ok := s.owner.(*sessionOwner)
+	if !ok {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := owner.Close(); err != nil {
+			application.Get().Logger.Error("关闭桌面会话失败", "error", err)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		// 控制进程释放句柄后，虚拟机 Job 和通过标准输入持有的系统代理租约都会被回收。
+		if err := owner.process.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			application.Get().Logger.Error("结束桌面会话失败", "error", err)
+		}
+	}
 }
 
 func startOwner(_ context.Context, cli string) (io.Closer, error) {
@@ -47,7 +95,7 @@ func startOwner(_ context.Context, cli string) (io.Closer, error) {
 	if err = cmd.Start(); err != nil {
 		return nil, err
 	}
-	owner := &sessionOwner{input, cmd}
+	owner := &sessionOwner{input: input, process: cmd}
 	ready, err := bufio.NewReader(output).ReadString('\n')
 	if err != nil || (ready != "READY\r\n" && ready != "READY\n") {
 		owner.Close()
@@ -56,7 +104,7 @@ func startOwner(_ context.Context, cli string) (io.Closer, error) {
 	return owner, nil
 }
 
-func runNativeCheck(dir string, args []string) (int, bool) {
+func runHostCommand(dir string, args []string) (int, bool) {
 	if len(args) == 0 || (args[0] != "--check" && args[0] != "--check-corplink") {
 		return 0, false
 	}

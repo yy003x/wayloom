@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -20,14 +22,34 @@ type backendFailure struct {
 func (e *backendFailure) Error() string { return e.Message }
 
 type backendClient struct {
-	cli string
+	cli      string
+	lifetime context.Context
+	running  *sync.RWMutex
+}
+
+type operationDirKey struct{}
+
+func (b backendClient) command(ctx context.Context, action string) (*exec.Cmd, func()) {
+	b.running.RLock()
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(b.lifetime, cancel)
+	if b.lifetime.Err() != nil {
+		cancel()
+	}
+	cmd := exec.CommandContext(ctx, b.cli, "desktop", action)
+	configureDesktopCommand(cmd)
+	cmd.Env = append(os.Environ(), "WAYLOOM_DESKTOP_MANAGED=1")
+	if dir, ok := ctx.Value(operationDirKey{}).(string); ok {
+		cmd.Env = append(cmd.Env, "WAYLOOM_OPERATION_DIR="+dir)
+	}
+	cmd.WaitDelay = 2 * time.Second
+	return cmd, func() { stop(); cancel(); b.running.RUnlock() }
 }
 
 func (b backendClient) run(ctx context.Context, action string, input []byte) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, b.cli, "desktop", action)
-	hideConsole(cmd)
+	cmd, done := b.command(ctx, action)
+	defer done()
 	cmd.Stdin = bytes.NewReader(input)
-	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -47,8 +69,8 @@ func (b backendClient) run(ctx context.Context, action string, input []byte) ([]
 }
 
 func (b backendClient) stream(ctx context.Context, operation string, request json.RawMessage, progress func(json.RawMessage)) (json.RawMessage, error) {
-	cmd := exec.CommandContext(ctx, b.cli, "desktop", operation+"-stream")
-	hideConsole(cmd)
+	cmd, done := b.command(ctx, operation+"-stream")
+	defer done()
 	cmd.Stdin = bytes.NewReader(request)
 	var diagnostics bytes.Buffer
 	cmd.Stderr = &diagnostics

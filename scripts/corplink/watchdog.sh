@@ -15,6 +15,7 @@ case "$1" in
             exit 0
         fi
         if [[ $(profile_state) != Running ]]; then start_colima; fi
+        desired || exit 0
         dc info >/dev/null
         id=$(managed_id)
         if [[ -z $id || $(dc inspect -f '{{.State.Running}}' "$id") != true ]]; then

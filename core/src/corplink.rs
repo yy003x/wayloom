@@ -124,6 +124,8 @@ impl Controller {
 
 impl Controller {
     pub(crate) fn corplink(&self, action: &str, request: &Value) -> Result<Value> {
+        #[cfg(not(windows))]
+        crate::desktop::operation_phase("正在检查飞连运行环境")?;
         if action == "corp-probe" {
             let url = request["url"].as_str().context("请输入内网站点地址")?;
             crate::validate_latency_url(url)?;
@@ -156,8 +158,16 @@ impl Controller {
             );
             return Ok(json!(format!("HTTP {code}")));
         }
-        if action == "corp-stop" {
-            return Ok(json!(self.corp_platform("stop", "", request)?));
+        if matches!(action, "corp-stop" | "corp-force-stop") {
+            return Ok(json!(self.corp_platform(
+                if action == "corp-stop" {
+                    "stop"
+                } else {
+                    "force-stop"
+                },
+                "",
+                request
+            )?));
         }
         let status = self.corp_platform("status", "", &json!({}))?;
         let mut state: Value = serde_json::from_str(&status)?;
@@ -219,6 +229,7 @@ impl Controller {
                     "init" | "start" => "corp-start",
                     "reconfigure" => "corp-reconfigure",
                     "stop" => "corp-stop",
+                    "force-stop" => "corp-force-stop",
                     "authorize" => "corp-authorize",
                     _ => "corp-status",
                 },
@@ -227,36 +238,46 @@ impl Controller {
         }
         #[cfg(not(windows))]
         {
-            if op == "authorize" {
-                command_input(
-                    Command::new("/usr/bin/open").arg("http://127.0.0.1:18080/"),
-                    &[],
-                )?;
-                return Ok("已打开本人授权页".into());
-            }
-            let exe = std::env::current_exe()?;
-            let bundle = exe
-                .parent()
-                .and_then(|p| p.parent())
-                .context("缺少 App 资源目录")?;
-            let script = bundle.join("Resources/corplink/scripts/corplink/stack.sh");
-            ensure!(script.is_file(), "此构建缺少飞连运行资源");
-            let mut cmd = Command::new("/bin/bash");
-            cmd.arg(script).arg(op);
-            let mut input = String::new();
-            if op == "init" || op == "reconfigure" {
-                cmd.arg(method);
-                input = format!(
-                    "{}\n",
-                    fields["company"].as_str().context("缺少企业识别码")?
-                );
-                if method == "password" {
-                    input += &json!({"username":fields["username"],"password":fields["password"]})
-                        .to_string();
-                }
-            }
-            command_input(&mut cmd, input.as_bytes())
+            Self::mac_corp_command(op, method, fields)
         }
+    }
+
+    #[cfg(not(windows))]
+    pub fn force_stop_corplink() -> Result<String> {
+        Self::mac_corp_command("force-stop", "", &Value::Null)
+    }
+
+    #[cfg(not(windows))]
+    fn mac_corp_command(op: &str, method: &str, fields: &Value) -> Result<String> {
+        if op == "authorize" {
+            command_input(
+                Command::new("/usr/bin/open").arg("http://127.0.0.1:18080/"),
+                &[],
+            )?;
+            return Ok("已打开本人授权页".into());
+        }
+        let exe = std::env::current_exe()?;
+        let bundle = exe
+            .parent()
+            .and_then(|p| p.parent())
+            .context("缺少 App 资源目录")?;
+        let script = bundle.join("Resources/corplink/scripts/corplink/stack.sh");
+        ensure!(script.is_file(), "此构建缺少飞连运行资源");
+        let mut cmd = Command::new("/bin/bash");
+        cmd.arg(script).arg(op);
+        let mut input = String::new();
+        if op == "init" || op == "reconfigure" {
+            cmd.arg(method);
+            input = format!(
+                "{}\n",
+                fields["company"].as_str().context("缺少企业识别码")?
+            );
+            if method == "password" {
+                input += &json!({"username":fields["username"],"password":fields["password"]})
+                    .to_string();
+            }
+        }
+        command_input(&mut cmd, input.as_bytes())
     }
 }
 

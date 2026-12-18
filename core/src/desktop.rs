@@ -127,6 +127,10 @@ impl Controller {
                 let message = self.platform_call(action, &[])?;
                 Ok(json!(message))
             }
+            #[cfg(not(windows))]
+            "force-stop" => Ok(json!(self.action("force-stop", None)?)),
+            #[cfg(windows)]
+            "force-stop" => Ok(json!(self.platform_call("stop", &[])?)),
             "connections" => self.connections(),
             "lookup-rule" => self.lookup_rule(&request),
             "lookup-runtime" => self.lookup_runtime(&request),
@@ -136,9 +140,11 @@ impl Controller {
             "preferences" | "refresh-due" => self.desktop_preferences(action, &request),
             "interfaces" => Ok(json!(self.physical_interfaces()?)),
             "health" => self.desktop_health(),
-            "outlets" | "exit-ip" | "service-latency" => self.desktop_outlet_probe(action, &request),
-            "corp-status" | "corp-start" | "corp-stop" | "corp-reconfigure" | "corp-authorize"
-            | "corp-probe" => self.corplink(action, &request),
+            "outlets" | "exit-ip" | "service-latency" => {
+                self.desktop_outlet_probe(action, &request)
+            }
+            "corp-status" | "corp-start" | "corp-stop" | "corp-force-stop" | "corp-reconfigure"
+            | "corp-authorize" | "corp-probe" => self.corplink(action, &request),
             #[cfg(not(windows))]
             "helper-status" => Ok(json!(crate::manager::bundled_status()?)),
             #[cfg(not(windows))]
@@ -151,6 +157,14 @@ impl Controller {
             _ => bail!("未知桌面操作 {action}"),
         }
     }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn operation_phase(phase: &str) -> Result<()> {
+    if let Some(dir) = std::env::var_os("WAYLOOM_OPERATION_DIR") {
+        std::fs::write(std::path::Path::new(&dir).join("phase"), phase)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn curl() -> Result<std::path::PathBuf> {

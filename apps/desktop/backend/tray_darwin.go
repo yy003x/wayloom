@@ -2,10 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
 )
 
 func wireTray(app *application.App, tray *application.SystemTray, reveal func()) {
@@ -18,8 +25,67 @@ func wireTray(app *application.App, tray *application.SystemTray, reveal func())
 	app.Menu.Set(menu)
 }
 
-func trayIcon(tray *application.SystemTray, data []byte)        { tray.SetTemplateIcon(data) }
-func hideConsole(_ *exec.Cmd)                                   {}
+func trayIcon(tray *application.SystemTray, data []byte) { tray.SetTemplateIcon(data) }
+func configureDesktopCommand(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if err == syscall.ESRCH {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+}
+func (s *DesktopService) stopForQuit() {
+	// 网络释放由独立命令完成，窗口退出不应中断代理租约和路由的恢复。
+	exe, err := os.Executable()
+	if err == nil {
+		cmd := exec.Command(exe, "--stop-for-quit")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		cmd.Stderr = os.Stderr
+		if home, e := os.UserHomeDir(); e == nil {
+			if log, e := os.OpenFile(filepath.Join(home, ".wayloom", "quit.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600); e == nil {
+				defer log.Close()
+				cmd.Stderr = log
+			}
+		}
+		err = cmd.Start()
+		if err == nil {
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			select {
+			case err = <-done:
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
+	if err != nil {
+		application.Get().Logger.Error("退出清理失败", "error", err)
+	}
+}
+
 func startOwner(_ context.Context, _ string) (io.Closer, error) { return nil, nil }
-func runNativeCheck(_ string, _ []string) (int, bool)           { return 0, false }
-func startupError(_ error)                                      {}
+func runHostCommand(dir string, args []string) (int, bool) {
+	if len(args) != 1 || args[0] != "--stop-for-quit" {
+		return 0, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	client := backendClient{cli: filepath.Join(dir, "..", "Helpers", "wayloom"), lifetime: ctx, running: new(sync.RWMutex)}
+	stopped := make(chan error, 2)
+	for _, action := range []string{"force-stop", "corp-force-stop"} {
+		go func() {
+			_, err := client.run(ctx, action, nil)
+			if err != nil {
+				err = fmt.Errorf("%s: %w", action, err)
+			}
+			stopped <- err
+		}()
+	}
+	if err := errors.Join(<-stopped, <-stopped); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1, true
+	}
+	return 0, true
+}
+func startupError(_ error) {}

@@ -69,13 +69,16 @@ impl Change {
         if stream {
             child.arg("--progress").stdout(Stdio::inherit());
         }
-        unsafe {
-            child.pre_exec(|| {
-                if libc::setsid() < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+        // 桌面宿主拥有命令进程组，可主动中止工作进程。终端关闭仍沿用独立会话。
+        if std::env::var_os("WAYLOOM_DESKTOP_MANAGED").is_none() {
+            unsafe {
+                child.pre_exec(|| {
+                    if libc::setsid() < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
         }
         let result = child.output()?;
         if !result.status.success() {
@@ -380,8 +383,13 @@ impl Controller {
             .map_or(Duration::from_secs(7), mixed_ready_timeout);
         proxy::start(timeout, |step| {
             match step {
-                proxy::Step::Launch if s.profile.tun => tun::start(s)?,
+                proxy::Step::Launch if s.profile.tun => {
+                    desktop::operation_phase("正在启动 TUN 并配置路由")?;
+                    tun::start(s)?;
+                    desktop::operation_phase("等待 TUN 内核就绪")?;
+                }
                 proxy::Step::Launch => {
+                    desktop::operation_phase("正在启动本地代理并等待内核就绪")?;
                     private_write(
                         &self.path("runtime.json"),
                         &serde_json::to_vec(runtime.as_ref().context("缺少本地内核运行配置")?)?,
@@ -521,7 +529,9 @@ impl Controller {
         Change::StartWithTun.submit()
     }
     pub fn run_change(&self, change: Change) -> Result<String> {
+        desktop::operation_phase("等待配置锁")?;
         let _lock = self.lock()?;
+        desktop::operation_phase("正在检查服务配置")?;
         match change {
             Change::Action { op, edit } => self.apply_action(&op, edit.as_deref()),
             Change::StartWithTun => {
@@ -566,6 +576,15 @@ impl Controller {
     }
     fn apply_action(&self, op: &str, edit: Option<&str>) -> Result<String> {
         match op {
+            "force-stop" => {
+                // 管理器串行执行请求。等待已提交的启动完成，再检查网卡并释放接管。
+                let barrier = manager::is_installed().and_then(|installed| {
+                    if installed { manager::ready() } else { Ok(()) }
+                });
+                let result = self.stop_service(true)?;
+                barrier?;
+                return Ok(result);
+            }
             "stop" => return self.stop_service(true),
             "panel-sync-helper" | "panel-install-helper" => {
                 return self.sync_installed_helper(op == "panel-install-helper");

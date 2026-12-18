@@ -74,7 +74,7 @@ namespace Wayloom {
                     p.StandardInput.BaseStream.Write(bytes,0,bytes.Length);
                 }
                 p.StandardInput.Close();
-                if (!p.WaitForExit(timeout)) { p.Kill(); throw new TimeoutException(Path.GetFileName(exe)+" 操作超时"); }
+                if (!DesktopSession.WaitForCommand(p,timeout)) { p.Kill(); throw new TimeoutException(Path.GetFileName(exe)+" 操作超时"); }
                 string detail=error.GetAwaiter().GetResult().Trim();
                 string result=output.GetAwaiter().GetResult().Trim();
                 if (p.ExitCode!=0) throw new InvalidOperationException(detail.Length>0 ? detail : Path.GetFileName(exe)+" 退出码 "+p.ExitCode);
@@ -202,6 +202,7 @@ namespace Wayloom {
             using(ProfileLock()) StartLocked(restart);
         }
         void StartLocked(bool restart) {
+            DesktopSession.Phase("正在检查代理配置");
             if (Running && !restart) return;
             string runtime=Path.Combine(Service,"runtime.json");
             string candidate=Path.Combine(Service,"runtime-"+Guid.NewGuid().ToString("N")+".json");
@@ -215,10 +216,12 @@ namespace Wayloom {
                 string oldConfig=previous==null ? null : File.ReadAllText(runtime);
                 string oldToken=token;
                 try {
+                    DesktopSession.CheckCancellation();
                     Stop();
                     if(File.Exists(runtime)) File.Replace(candidate,runtime,null); else File.Move(candidate,runtime);
                     Launch(p,runtime,nextToken);
                 } catch(Exception failed) {
+                    DesktopSession.CheckCancellation();
                     if(previous!=null && host==null && guard==null) {
                         try { Write(runtime,oldConfig); Launch(previous,runtime,oldToken); }
                         catch(Exception recovery) {
@@ -243,12 +246,15 @@ namespace Wayloom {
                     sequence.StandardInput.BaseStream.Flush();
                     string line;
                     while ((line=sequence.StandardOutput.ReadLine())!=null) {
+                        DesktopSession.CheckCancellation();
                         object result=null;
                         string detail=null;
                         try {
                             var step=Json.Deserialize<Dictionary<string,object>>(line);
                             switch((string)step["step"]) {
-                                case "launch": host=Spawn(Helper,new[]{"host",runtime}); break;
+                                case "launch":
+                                    DesktopSession.Phase(tun ? "正在启动 TUN 并等待网卡就绪" : "正在启动本地代理");
+                                    host=Spawn(Helper,new[]{"host",runtime}); break;
                                 case "probe":
                                     if(host==null || host.HasExited) throw new IOException("内核启动失败，请查看运行日志。");
                                     if(tun && ActiveTunInterface()==null) break;
@@ -271,7 +277,10 @@ namespace Wayloom {
                     if(sequence.ExitCode!=0) throw new IOException(error.GetAwaiter().GetResult().Trim());
                     active=p;
                     sessionRevision=Guid.NewGuid().ToString("N");
-                } catch { Stop(); throw; }
+                } catch {
+                    try { sequence.StandardInput.Close(); } finally { Stop(); }
+                    throw;
+                }
             }
         }
         void Activate(Dictionary<string,object> p,System.Collections.IEnumerable checks) {

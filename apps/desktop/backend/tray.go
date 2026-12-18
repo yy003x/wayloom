@@ -26,13 +26,16 @@ func bindTray(app *application.App, window *application.WebviewWindow, service *
 		app.Quit()
 	}
 	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if service.quitting.Load() {
+			return
+		}
 		controller.ApplyWindowClose(e.Cancel, func() { window.Hide() }, quit)
 	})
 	menu := application.NewMenu()
 	service.statusItem = menu.Add("正在读取状态").SetEnabled(false)
 	menu.Add("打开 Wayloom").OnClick(func(*application.Context) { reveal() })
 	menu.AddSeparator()
-	menu.Add("退出 Wayloom").OnClick(func(*application.Context) { quit() })
+	menu.Add("退出 Wayloom（强制停止所有任务）").OnClick(func(*application.Context) { go service.forceQuit(app.Quit) })
 	tray := app.SystemTray.New().SetMenu(menu)
 	service.tray = tray
 	wireTray(app, tray, reveal)

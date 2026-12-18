@@ -5,7 +5,9 @@ supports_login() {
 
 start_client_image() {
     local service=$1 query_state=$2 state deadline
+    operation_phase '正在启动飞连容器'
     compose up -d --no-build "$service" || return
+    operation_phase '等待飞连授权服务就绪'
     deadline=$((SECONDS + 90))
     while (( SECONDS < deadline )); do
         state=$("$query_state" "$service") || state=unavailable
@@ -51,7 +53,14 @@ start_bundle_image() {
         return
     fi
     if [[ $current != "$expected" ]]; then
-        dc image load --input "$bundle/image.tar.gz" || return
+        operation_phase '正在导入随包飞连镜像'
+        if [[ -n ${WAYLOOM_OPERATION_DIR:-} ]]; then
+            /usr/bin/perl "$root/scripts/corplink/image-input.pl" "$bundle/image.tar.gz" "$WAYLOOM_OPERATION_DIR/phase" |
+                dc image load || return
+        else
+            dc image load --input "$bundle/image.tar.gz" || return
+        fi
+        operation_phase '正在校验飞连镜像'
         actual=$(dc image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$expected") || return
         [[ $actual == "$expected linux/arm64" ]] || { echo '随包飞连镜像与清单不一致。' >&2; return 1; }
         dc tag "$expected" "$repo:local" || return

@@ -154,6 +154,7 @@ pub(crate) fn open(home: &Path) -> Result<crate::Controller> {
     for path in [&config, &cache, &ctl.dir, &ctl.state_dir] {
         private_dir(path)?;
     }
+    crate::desktop::operation_phase("正在读取配置，等待配置锁")?;
     let _lock = ctl.lock()?;
     let legacy = ctl.dir.join("stop-network.json");
     if let Some(bytes) = read_optional(&legacy)? {

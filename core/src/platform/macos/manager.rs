@@ -122,6 +122,7 @@ fn installer(action: &str) -> Result<()> {
     ])
     .arg(unsafe { libc::getuid() }.to_string());
     if action != "uninstall" {
+        crate::desktop::operation_phase("正在校验 TUN 服务与内核")?;
         let controller = std::env::current_exe()?;
         let kernel = kernel()?.canonicalize()?;
         let (app_hash, kernel_hash) = (digest(&controller)?, digest(&kernel)?);
@@ -136,8 +137,13 @@ fn installer(action: &str) -> Result<()> {
             .arg(kernel)
             .arg(kernel_hash)
             .arg(MANAGER_PLIST);
+        if let Some(dir) = std::env::var_os("WAYLOOM_OPERATION_DIR") {
+            cmd.arg(std::process::id().to_string()).arg(dir);
+        }
     }
+    crate::desktop::operation_phase("等待 macOS 管理员授权")?;
     output(&mut cmd)?;
+    crate::desktop::operation_phase("正在确认 TUN 后台服务状态")?;
     Ok(())
 }
 

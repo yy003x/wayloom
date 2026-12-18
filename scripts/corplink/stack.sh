@@ -37,6 +37,17 @@ if [[ ${1:-} == status ]]; then
 fi
 
 case "${1:-}" in
+    force-stop)
+        mkdir -p "$control" "$settings"
+        touch "$settings/stopped" "$settings/colima-paused"
+        rm -f "$settings/enabled" "$control/misses"
+        lock="$settings/service.lock"
+        if [[ $settings == "$HOME/.wayloom/corplink/state" ]]; then lock="$docker_root/service.lock"; fi
+        # 守护任务可能正持锁等待无响应的来宾。超时后仍能停止本实例。
+        if /usr/bin/lockf -k -t 2 "$lock" /bin/bash "$0" --locked force-stop; then exit 0; else rc=$?; fi
+        [[ $rc == 75 ]] || exit "$rc"
+        set -- --locked force-stop
+        ;;
     start|init|reconfigure)
         if [[ $settings == "$HOME/.wayloom/corplink/state" &&
             $CORPLINK_DATA_DIR == "$HOME/.wayloom/corplink/data" ]]; then
@@ -64,6 +75,28 @@ case "${2:-}" in
         fi
         rm -f "$settings/colima-paused"
         exec /bin/bash "$root/scripts/corplink/service.sh" --locked "$2" "${3:-tps}"
+        ;;
+    force-stop)
+        # 在 Wayloom 专用的 Colima 环境内停止。来宾可响应时保留其他容器。
+        touch "$settings/stopped" "$settings/colima-paused"
+        rm -f "$settings/enabled" "$control/misses"
+        [[ -d $COLIMA_HOME/default || -d $LIMA_HOME/colima ]] || exit 0
+        bounded_docker() {
+            /usr/bin/perl -e 'alarm shift; exec @ARGV or die $!' 3 docker --context colima "$@"
+        }
+        if ids=$(bounded_docker ps -q --filter "name=^/${name}$" --filter label=com.docker.compose.project=local-proxy --filter label=com.docker.compose.service=corplink); then
+            if [[ -n $ids ]]; then bounded_docker stop --timeout 0 "$ids" >/dev/null || echo '容器未响应，将检查专用虚拟机。' >&2; fi
+            if remaining=$(bounded_docker ps -q); then
+                while IFS= read -r id; do
+                    if [[ -n $id && $id != "$ids" ]]; then
+                        if [[ -n $ids && $remaining == *"$ids"* ]]; then fail '其他容器仍在运行，飞连容器未能停止。'; fi
+                        echo '其他容器仍在运行，已保留虚拟机。'
+                        exit 0
+                    fi
+                done <<<"$remaining"
+            fi
+        fi
+        colima stop --force --profile default
         ;;
     stop)
         /bin/bash "$root/scripts/corplink/service.sh" --locked stop

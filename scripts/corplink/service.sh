@@ -28,6 +28,7 @@ case "$1" in
         stop_managed_if_running
         echo '飞连代理已停止。' ;;
     start|init|reconfigure)
+        operation_phase '正在准备飞连配置和登录数据'
         check_legacy_proxy
         [[ ! -f $settings/colima-paused ]] || fail 'Colima 已主动停止，请先执行 make colima start。'
         dc info >/dev/null || fail 'Colima 未运行，请先执行 make colima start。'
@@ -58,6 +59,7 @@ case "$1" in
             start_bundle_image "$runtime_assets" "$id" local-proxy/corplink corplink
         else
             if ! dc image inspect local-proxy/corplink:local >/dev/null 2>&1 || ! supports_login local-proxy/corplink:local; then
+                operation_phase '正在构建飞连镜像'
                 /bin/bash "$root/scripts/corplink/build.sh" runtime --load-runtime
             fi
             switch_image up "$id" local-proxy/corplink corplink

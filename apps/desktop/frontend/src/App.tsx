@@ -24,6 +24,13 @@ const views = {
   settings: SettingsPage
 }
 
+interface OperationStatus {
+  id: string
+  phase: string
+  seconds: number
+  stopping: boolean
+}
+
 function useWindowVisible() {
   const [visible, setVisible] = useState(() => !document.hidden)
   useEffect(() => {
@@ -74,6 +81,7 @@ export default function App() {
   const visible = useWindowVisible()
   const [helper, setHelper] = useState<string>()
   const [tunCloseProgress, setTunCloseProgress] = useState('')
+  const [operation, setOperation] = useState<OperationStatus>()
   const main = useRef<HTMLElement>(null)
   const [prefs, setPrefs] = useState<Preferences>({ theme: 'system', daily: false })
   const [busy, setBusy] = useState(false),
@@ -139,7 +147,11 @@ export default function App() {
         if (typeof message === 'string' && message) setNotice(message)
         if (refresh) await reload()
       } catch (e) {
-        setError(describe(e))
+        const message = describe(e)
+        if (message === '操作已强制停止') {
+          setNotice(message)
+          if (refresh) await reload().catch(failure => setError(describe(failure)))
+        } else setError(message)
       } finally {
         active.current = false
         setBusy(false)
@@ -205,8 +217,16 @@ export default function App() {
       }
     })
     const onRefresh = window.wails.Events.On('wayloom:subscription-tick', () => void refreshDue())
+    let receivedOperation = false
+    const onOperation = window.wails.Events.On<OperationStatus>('wayloom:operation', ({ data }) => {
+      receivedOperation = true
+      setOperation(current => data.phase ? data : current?.id === data.id ? undefined : current)
+    })
+    void call<OperationStatus>('OperationStatus').then(current => {
+      if (alive && !receivedOperation && current.phase) setOperation(current)
+    }).catch(e => { if (alive) setError(describe(e)) })
     const onQuit = window.wails.Events.On('wayloom:quit-pending', () =>
-      setError('请先保存或放弃草稿，并等待当前操作结束后退出')
+      setError('当前有操作或未保存的编辑。右键状态栏或托盘图标可立即退出 Wayloom，未保存的编辑会丢失。')
     )
     return () => {
       alive = false
@@ -214,6 +234,7 @@ export default function App() {
       onStatus()
       onStatusError()
       onQuit()
+      onOperation()
     }
   }, [perform, reload])
   useEffect(() => {
@@ -336,7 +357,17 @@ export default function App() {
                 <button onClick={() => { setRulesView('services'); select('rules') }}>查看迁移选项</button>
               </div>
             )}
-            {(error || notice || busy || dirty) && (
+            {operation && (
+              <div className="feedback">
+                <progress className="operation-progress" aria-label="操作进行中" />
+                <span role="status">{error || (operation.stopping ? '正在强制停止并清理' : operation.phase)}</span>
+                <span>已用 {operation.seconds} 秒</span>
+                <button disabled={operation.stopping} onClick={() =>
+                  void call('CancelOperation', operation.id).catch(e => setError(describe(e)))
+                }>强制停止</button>
+              </div>
+            )}
+            {!operation && (error || notice || busy || dirty) && (
               <div
                 className={'feedback' + (error ? ' error' : '')}
                 role={error ? 'alert' : 'status'}

@@ -6,6 +6,19 @@ require_tool() {
     command -v "$1" >/dev/null || { echo "缺少 $1，请先运行 make deps。" >&2; return 1; }
 }
 
+launch_colima() {
+    if [[ -z ${WAYLOOM_OPERATION_DIR:-} ]]; then colima start "$@"; return; fi
+    colima start "$@" 2>&1 | while IFS= read -r line; do
+        printf '%s\n' "$line" >&2
+        case "$line" in
+            *[Dd]ownload*) operation_phase '正在下载 Colima 虚拟机镜像' ;;
+            *'Starting the instance'*|*'vm state change: running'*) operation_phase '正在引导 Colima 虚拟机' ;;
+            *'SSH connection'*|*'guest agent is running'*) operation_phase '正在连接 Colima 来宾系统' ;;
+            *'Boot scripts'*|*'provisioning'*) operation_phase '正在配置来宾系统与 Docker' ;;
+        esac
+    done
+}
+
 start_colima() {
     local state
     require_tool colima
@@ -16,13 +29,15 @@ start_colima() {
         return 0
     fi
     require_tool docker
+    operation_phase '正在启动 Colima 虚拟机'
     case "$state" in
         Absent)
-            colima start --profile default --activate=false --ssh-config=false --runtime docker \
+            launch_colima --profile default --activate=false --ssh-config=false --runtime docker \
                 --cpus 1 --memory 1 --disk 10 --dns 223.5.5.5 ;;
-        Stopped) colima start --profile default --activate=false --dns 223.5.5.5 ;;
+        Stopped) launch_colima --profile default --activate=false --dns 223.5.5.5 ;;
         *) echo "Colima default 当前为 $state，请用 colima status 查看。" >&2; return 1 ;;
     esac
+    operation_phase '等待 Colima 中的 Docker 就绪'
     docker --context colima info --format '{{.ServerVersion}}' >/dev/null
     echo 'Colima default 和 Docker 已就绪。'
 }

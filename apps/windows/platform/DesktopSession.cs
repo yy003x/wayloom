@@ -20,6 +20,33 @@ namespace Wayloom {
         static readonly string SharedOwnerName = @"Local\Wayloom.SharedTray."+User.Value;
         static readonly string PipeName = "Wayloom."+User.Value+"."+Process.GetCurrentProcess().SessionId;
         const int Limit=42*1024*1024;
+        [ThreadStatic] static NamedPipeServerStream progressPipe;
+        static volatile bool shuttingDown;
+
+        [DllImport("kernel32.dll",SetLastError=true)]
+        static extern bool PeekNamedPipe(SafePipeHandle pipe,IntPtr data,uint size,IntPtr read,IntPtr available,IntPtr remaining);
+
+        internal static void CheckCancellation() {
+            if(shuttingDown || (progressPipe!=null && !PeekNamedPipe(progressPipe.SafePipeHandle,IntPtr.Zero,0,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero)))
+                throw new OperationCanceledException("操作已强制停止");
+        }
+        internal static void Phase(string message) {
+            CheckCancellation();
+            if(progressPipe!=null) Write(progressPipe,Runtime.Json.Serialize(new {phase=message}));
+        }
+        internal static bool WaitForCommand(Process process,int timeout) {
+            if(progressPipe==null) return process.WaitForExit(timeout);
+            var elapsed=Stopwatch.StartNew();
+            while(!process.WaitForExit(150)) {
+                try { CheckCancellation(); }
+                catch(OperationCanceledException) {
+                    if(!process.HasExited) process.Kill();
+                    throw;
+                }
+                if(timeout>=0 && elapsed.ElapsedMilliseconds>=timeout) return false;
+            }
+            return true;
+        }
 
         internal static int MainAction(string[] args) {
             if(args.Length==1 && args[0]=="--desktop-session") {
@@ -50,7 +77,7 @@ namespace Wayloom {
         }
         static void Serve(Runtime runtime) {
             using(var ended=new ManualResetEvent(false)) {
-                var monitor=new Thread(()=>{ try { while(Console.In.Read()!=-1){} } finally { ended.Set(); } }) { IsBackground=true };
+                var monitor=new Thread(()=>{ try { while(Console.In.Read()!=-1){} } finally { shuttingDown=true; ended.Set(); } }) { IsBackground=true };
                 monitor.Start();
                 bool announced=false;
                 try {
@@ -71,9 +98,14 @@ namespace Wayloom {
                             try {
                                 var request=Runtime.Json.Deserialize<Dictionary<string,string>>(Read(pipe));
                                 string result=null,error=null;
-                                try { runtime.CheckExit();result=Dispatch(runtime,request["action"],request["input"]); }
+                                try {
+                                    progressPipe=request.ContainsKey("progress") ? pipe : null;
+                                    CheckCancellation();
+                                    runtime.CheckExit();result=Dispatch(runtime,request["action"],request["input"]);
+                                }
                                 catch(Runtime.StopRequiredException ex){error=Runtime.Json.Serialize(new {code="stop_required",message=ex.Message});}
                                 catch(Exception ex){error=ex.Message;}
+                                finally { progressPipe=null; }
                                 Write(pipe,Runtime.Json.Serialize(new {result=result,error=error}));
                             } catch(IOException ex) { if(ended.WaitOne(0)) return; Console.Error.WriteLine(ex.Message); }
                             catch(ArgumentException ex) { Console.Error.WriteLine(ex.Message); }
@@ -141,6 +173,8 @@ namespace Wayloom {
         }
 
         static string Call(Dictionary<string,string> request) {
+            string dir=Environment.GetEnvironmentVariable("WAYLOOM_OPERATION_DIR");
+            if(!String.IsNullOrEmpty(dir)) request["progress"]="1";
             string action=request["action"];
             bool needsOwner=action=="restart" || action=="start" || action=="corp-start" || action=="corp-reconfigure";
             using(var pipe=new NamedPipeClientStream(".",PipeName,PipeDirection.InOut,PipeOptions.None,TokenImpersonationLevel.Identification)) {
@@ -152,15 +186,27 @@ namespace Wayloom {
                     string host=Path.Combine(Runtime.Base,"Wayloom.exe");
                     if((first && IsLegacyHost(host)) || (!first && !SharedOwnerExists()))
                         throw new IOException("当前 WinForms 托盘不支持会话命令。请在原生面板操作，或退出后使用共享桌面包。");
-                    if(needsOwner && first) Process.Start(host).Dispose();
+                    if(needsOwner && first) {
+                        if(Environment.GetEnvironmentVariable("WAYLOOM_DESKTOP_MANAGED")=="1")
+                            throw new IOException("桌面会话已关闭");
+                        Process.Start(host).Dispose();
+                    }
                     // 已有宿主可能正在执行内核启动或 VM 操作，禁止创建第二个控制者。
                     pipe.Connect(90000);
                 }
                 VerifyServer(pipe);
+                if(dir!=null && !File.Exists(Path.Combine(dir,"active"))) throw new OperationCanceledException("操作已强制停止");
                 Write(pipe,Runtime.Json.Serialize(request));
-                var reply=Runtime.Json.Deserialize<Dictionary<string,string>>(Read(pipe));
-                if(reply["error"]!=null)throw new IOException(reply["error"]);
-                return reply["result"];
+                for(;;) {
+                    var reply=Runtime.Json.Deserialize<Dictionary<string,string>>(Read(pipe));
+                    string phase;
+                    if(dir!=null && reply.TryGetValue("phase",out phase)) {
+                        File.WriteAllText(Path.Combine(dir,"phase"),phase,Runtime.Utf8);
+                        continue;
+                    }
+                    if(reply["error"]!=null)throw new IOException(reply["error"]);
+                    return reply["result"];
+                }
             }
         }
         static string Read(Stream pipe) {
@@ -206,6 +252,7 @@ namespace Wayloom {
                     var fields=Runtime.Json.Deserialize<Dictionary<string,string>>(input);
                     return CorpLink.Connect(Field(fields,"company"),Field(fields,"method")=="password",Field(fields,"username"),Field(fields,"password"),action=="corp-reconfigure");
                 case "corp-stop": CorpLink.Stop();return "飞连已停止";
+                case "corp-force-stop": CorpLink.ForceStop();return "飞连已停止";
                 case "corp-authorize": CorpLink.Authorize();return "已打开本人授权页";
                 case "corp-probe": return Runtime.Probe(input,true);
                 case "loopback": return Runtime.Loopback();

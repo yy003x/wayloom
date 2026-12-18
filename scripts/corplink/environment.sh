@@ -10,6 +10,12 @@ use_colima_environment() {
     (umask 077 && mkdir -p "$COLIMA_HOME" "$COLIMA_CACHE_HOME" "$DOCKER_CONFIG" "${2:-$HOME/.wayloom/tmp}")
 }
 
+operation_phase() {
+    if [[ -n ${WAYLOOM_OPERATION_DIR:-} ]]; then
+        printf '%s\n' "$1" >"$WAYLOOM_OPERATION_DIR/phase"
+    fi
+}
+
 profile_state() {
     colima list --json | jq -rs --arg profile "${1:-default}" 'map(select(.name == $profile)) | .[0].status // "Absent"'
 }

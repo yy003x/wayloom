@@ -53,7 +53,12 @@ namespace Wayloom {
                 using (var source = File.OpenRead(Path.Combine(Bundle,"empty.ext4.gz")))
                 using (var input = new GZipStream(source,CompressionMode.Decompress))
                 using (var output = new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
-                    input.CopyTo(output);
+                    var chunk=new byte[81920];
+                    int count;
+                    while((count=input.Read(chunk,0,chunk.Length))>0) {
+                        DesktopSession.CheckCancellation();
+                        output.Write(chunk,0,count);
+                    }
                     output.Flush(true);
                 }
                 File.Move(tmp,disk);
@@ -160,8 +165,10 @@ namespace Wayloom {
             try {
                 active=company; booted=false; log=Path.Combine(logs,"vm.log");
                 string loginId=record==null ? "tps" : Runtime.Json.Deserialize<Dictionary<string,string>>(record)["id"];
+                DesktopSession.Phase("正在准备飞连虚拟磁盘");
                 PrepareDisk(disk);
                 PrepareSeed(dir,company,seed,loginId);
+                DesktopSession.Phase("正在启动飞连虚拟机");
                 Runtime.Write(log,"");
                 job = new VmJob();
                 string pipe = "Wayloom-serial-"+Guid.NewGuid().ToString("N");
@@ -180,6 +187,7 @@ namespace Wayloom {
                 serial=new NamedPipeClientStream(".",pipe,PipeDirection.InOut,PipeOptions.Asynchronous);
                 var opening=Stopwatch.StartNew();
                 while (!serial.IsConnected) {
+                    DesktopSession.CheckCancellation();
                     if (vm.HasExited) { vm.WaitForExit(); throw new IOException(String.Format("飞连运行环境启动失败（0x{0:X8}）。日志 {1}",vm.ExitCode,log)); }
                     try { serial.Connect(250); }
                     catch (TimeoutException) {
@@ -205,7 +213,9 @@ namespace Wayloom {
                 });
                 var elapsed = Stopwatch.StartNew();
                 bool sent=false;
+                DesktopSession.Phase("等待飞连授权服务就绪");
                 while (elapsed.Elapsed.TotalSeconds<120) {
+                    DesktopSession.CheckCancellation();
                     if (vm.HasExited) { vm.WaitForExit(); throw new IOException("飞连运行环境已退出。日志 "+log); }
                     if(record!=null && !sent && loginReady.Task.IsCompleted) {
                         byte[] data=Encoding.ASCII.GetBytes(Convert.ToBase64String(Runtime.Utf8.GetBytes(record))+"\n");
@@ -221,6 +231,9 @@ namespace Wayloom {
                     Thread.Sleep(200);
                 }
                 throw new TimeoutException("飞连在两分钟内未能启动。日志 "+log);
+            } catch(OperationCanceledException) {
+                ForceStop();
+                throw;
             } catch {
                 try { Stop(); } catch (Exception cleanup) { Record(cleanup.Message); }
                 throw;
@@ -236,6 +249,10 @@ namespace Wayloom {
             if (vm==null) return "stopped";
             if (vm.HasExited) { Stop(); throw new IOException("飞连运行环境已退出。日志 "+log); }
             return ReadState();
+        }
+        internal static void ForceStop() {
+            if(job!=null) { job.Dispose(); job=null; }
+            Stop();
         }
         internal static void Stop() {
             bool forced=false;

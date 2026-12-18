@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"fmt"
 	"io/fs"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 
 	"github.com/heiyeluren/mz-gui/framework/go/lifecycle/wailsapp"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -22,7 +24,7 @@ func main() {
 		log.Fatal(err)
 	}
 	dir := filepath.Dir(exe)
-	if code, handled := runNativeCheck(dir, os.Args[1:]); handled {
+	if code, handled := runHostCommand(dir, os.Args[1:]); handled {
 		os.Exit(code)
 	}
 	cli := filepath.Join(dir, "..", "Helpers", "wayloom")
@@ -39,7 +41,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	service := &DesktopService{backendClient: backendClient{cli: cli}}
+	lifetime, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	service := &DesktopService{backendClient: backendClient{cli: cli, lifetime: lifetime, running: new(sync.RWMutex)}, cancelAll: cancel}
 	var window *application.WebviewWindow
 	app := application.New(application.Options{
 		Name: "Wayloom", Assets: application.AssetOptions{Handler: application.BundledAssetFileServer(frontend)},
@@ -53,6 +57,9 @@ func main() {
 			},
 		},
 		ShouldQuit: func() bool {
+			if service.quitting.Load() {
+				return true
+			}
 			service.mu.Lock()
 			protected := service.dirty || service.busy
 			service.mu.Unlock()

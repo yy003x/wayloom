@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -22,6 +23,9 @@ type DesktopService struct {
 	busy        bool
 	closingTun  bool
 	tunRevision uint64
+	quitting    atomic.Bool
+	cancelAll   context.CancelFunc
+	operation   *desktopOperation
 }
 
 func (s *DesktopService) CopyText(value string) error {
@@ -113,6 +117,12 @@ func (s *DesktopService) ServiceShutdown() error {
 func (s *DesktopService) Action(ctx context.Context, operation string, request json.RawMessage) (json.RawMessage, error) {
 	// Rust 仅分发显式注册的桌面用例，名称不会参与命令行解析。
 	switch operation {
+	case "start", "restart", "helper-install", "corp-start", "corp-reconfigure":
+		return s.runOperation(ctx, operation, request)
+	case "set-tun":
+		if string(request) == "true" {
+			return s.runOperation(ctx, operation, request)
+		}
 	case "status":
 		data, state, err := s.readStatus(ctx)
 		if ctx.Err() == nil {

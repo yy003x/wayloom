@@ -1160,3 +1160,7 @@ caption {
     padding-top: 12px;
   }
 }
+.operation-progress {
+  width: 3rem;
+  flex: 0 0 3rem;
+}

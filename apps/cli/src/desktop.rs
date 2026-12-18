@@ -20,6 +20,15 @@ pub(super) fn report(error: &anyhow::Error) {
 }
 
 pub(super) fn run(action: &str) -> Result<()> {
+    // 代理配置锁可能正在等待管理员授权，飞连的紧急停止只需自己的运行环境。
+    #[cfg(not(windows))]
+    if action == "corp-force-stop" {
+        println!(
+            "{}",
+            serde_json::to_string(&Controller::force_stop_corplink()?)?
+        );
+        return Ok(());
+    }
     #[cfg(not(windows))]
     if action == "close-tun-stream" {
         return wayloom_backend::Change::stream_tun_close();

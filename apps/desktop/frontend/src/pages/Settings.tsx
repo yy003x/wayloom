@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Switch, Tabs } from '@mz-gui/ui-kit'
-import { action, call, type Theme } from '../api'
-import { ConfirmAction, Facts, SectionTitle, useDesk } from '../components/Workspace'
+import { action, call, type DnsUpstream, type Theme } from '../api'
+import { DnsFields } from '../components/DnsFields'
+import { ConfirmAction, Facts, SectionTitle, useDesk, useDraft } from '../components/Workspace'
 
 interface Updates {
   supported: boolean
@@ -19,6 +20,22 @@ export function SettingsPage({ active }: { active: boolean }) {
   const [update, setUpdate] = useState<Updates>()
   const [requestingCheck, setRequestingCheck] = useState(false)
   const [error, setError] = useState('')
+  const [draftDns, setDraftDns] = useState<DnsUpstream | null>()
+  const dns = draftDns === undefined ? p?.dns : draftDns
+  const dnsChanged = draftDns !== undefined && (dns?.type !== p?.dns?.type || dns?.server !== p?.dns?.server)
+  useDraft('settings-dns', dnsChanged)
+  function editDns(next: DnsUpstream | null) {
+    const saved = p?.dns
+    setDraftDns(next?.type === saved?.type && next?.server === saved?.server ? undefined : next)
+  }
+  function applyDns() {
+    if (!dnsChanged || draftDns === undefined) return
+    void perform(async () => {
+      const message = await action<string>('edit', { dns: draftDns })
+      setDraftDns(undefined)
+      return message
+    }, true)
+  }
   const receiveUpdate = useCallback((next: Updates) => {
     // 按钮响应和原生事件分别送达，较早的快照不能覆盖已显示的结果。
     setUpdate((current) => ((current?.revision ?? -1) > (next.revision ?? 0) ? current : next))
@@ -82,6 +99,18 @@ export function SettingsPage({ active }: { active: boolean }) {
           onChange={(v) => void perform(() => savePrefs({ daily: v }))}
         />
       </section>
+      {p && (
+        <section>
+          <SectionTitle title="代理上游 DNS" icon="globe2" />
+          <DnsFields value={dns} disabled={busy} onChange={editDns} />
+          <div className="actions">
+            <button className="primary" disabled={busy || !dnsChanged || dns?.server === ''} onClick={applyDns}>
+              应用 DNS
+            </button>
+            {dnsChanged && <button disabled={busy} onClick={() => setDraftDns(undefined)}>取消更改</button>}
+          </div>
+        </section>
+      )}
       {p?.platform === 'macos' && (
         <section>
           <SectionTitle title="TUN 后台服务" icon="shield-shaded" tone="mint" />

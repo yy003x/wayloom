@@ -5,6 +5,7 @@ export const modes: Record<Mode, string> = {
   direct: '全部直连'
 }
 export type Theme = 'system' | 'light' | 'dark'
+export type DnsUpstream = { type: 'local'; server?: never } | { type: 'udp' | 'https'; server: string }
 export interface Preferences {
   theme: Theme
   daily: boolean
@@ -52,7 +53,7 @@ export interface Profile {
   service_entries: { name: string; tag: string; node: string | null; default_outlet: string | null; rules: Record<string, unknown>[] }[]
   rule_entries: Record<string, unknown>[]
   local_rules: Record<string, unknown>[]
-  dns: object | null
+  dns: DnsUpstream | null
   subscription: { id: string; updated: number } | null
 }
 export interface Status {

@@ -131,7 +131,7 @@ fn mixed_and_tun_are_accepted_by_installed_kernel() {
         assert_eq!(value["route"]["final"], "direct");
         assert_eq!(
             value["dns"]["servers"][0],
-            json!({"type":"udp","tag":"upstream","server":"1.1.1.1"})
+            json!({"type":"udp","tag":"upstream","server":"223.5.5.5"})
         );
         assert_eq!(value["dns"]["final"], "uplink");
         assert!(

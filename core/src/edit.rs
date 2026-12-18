@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum PanelEdit {
+    Dns(Option<config::DnsUpstream>),
     Changes {
         tun: Option<bool>,
         system_proxy: Option<bool>,
@@ -75,6 +76,11 @@ impl PanelEdit {
 
     pub(crate) fn merge(self, current: &str) -> Result<Profile> {
         match self {
+            Self::Dns(dns) => {
+                let mut p: Profile = serde_json::from_str(current)?;
+                p.dns = dns;
+                Ok(p)
+            }
             Self::ImportSystemRules(rules) => {
                 ensure!(!rules.is_empty(), "服务分类文件为空");
                 let mut p: Profile = serde_json::from_str(current)?;
@@ -187,6 +193,37 @@ pub(crate) fn change_password(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn dns_edit_changes_only_the_upstream_and_can_restore_the_default() -> Result<()> {
+        let mut current = config::DEFAULT_PROFILE.to_owned();
+        let original: Profile = serde_json::from_str(&current)?;
+        for dns in [
+            json!({"type":"udp","server":"2001:db8::53"}),
+            json!({"type":"https","server":"1.1.1.1"}),
+            json!({"type":"local"}),
+            serde_json::Value::Null,
+        ] {
+            let edit: PanelEdit = serde_json::from_value(json!({"dns":dns}))?;
+            let updated = edit.merge(&current)?;
+            updated.validate()?;
+            current = serde_json::to_string(&updated)?;
+            let saved: Profile = serde_json::from_str(&current)?;
+            let expected = if dns.is_null() {
+                json!({"type":"udp","server":"223.5.5.5"})
+            } else {
+                dns
+            };
+            assert_eq!(saved.dns_upstream(), expected);
+        }
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&current)?,
+            json!(original)
+        );
+        let invalid = json!({"dns":{"type":"udp","server":"invalid"}});
+        assert!(serde_json::from_value::<PanelEdit>(invalid).is_err());
+        Ok(())
+    }
 
     #[test]
     fn published_system_rules_only_apply_after_import_and_survive_reload() -> Result<()> {

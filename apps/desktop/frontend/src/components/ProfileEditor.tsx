@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Select, Tabs } from '@mz-gui/ui-kit'
-import { action, describe } from '../api'
+import { action, describe, type DnsUpstream } from '../api'
+import { DnsFields } from './DnsFields'
 import { ConfirmAction, SectionTitle, useDesk, useDraft, type Collection, type NodeEditorTarget } from '../components/Workspace'
 
 type Row = Record<string, unknown>
@@ -10,7 +11,7 @@ interface Editable {
   rules: Row[]
   internal_rules?: Row[]
   system_rules?: Row[]
-  dns?: Row
+  dns?: DnsUpstream | null
   [key: string]: unknown
 }
 const names = { nodes: '节点', groups: '出口组', rules: '个人规则' }
@@ -474,34 +475,9 @@ export default function ProfileEditor({ active, collection: editorCollection, no
                     {field('ip_cidr', 'IP 网段（每行一项）', 'array')}
                   </>
                 ))}
-              {!rulesOnly && <><h3>DNS 上游</h3>
-              <Select
-                label="解析方式"
-                value={String(obj.dns?.type || 'default')}
-                options={[
-                  { value: 'default', label: '跟随配置默认值' },
-                  { value: 'local', label: '本地 DNS' },
-                  { value: 'udp', label: 'UDP' },
-                  { value: 'https', label: 'HTTPS' }
-                ]}
-                onChange={(v) => {
-                  const next = { ...obj }
-                  if (v === 'default') delete next.dns
-                  else
-                    next.dns =
-                      v === 'local' ? { type: v } : { type: v, server: obj.dns?.server || '' }
-                  write(next)
-                }}
-              />
-              {['udp', 'https'].includes(String(obj.dns?.type)) && (
-                <label className="field">
-                  DNS 服务器 IP
-                  <input
-                    value={String(obj.dns?.server || '')}
-                    onChange={(e) => write({ ...obj, dns: { ...obj.dns, server: e.target.value } })}
-                  />
-                </label>
-              )}
+              {!rulesOnly && <>
+                <h3>DNS 上游</h3>
+                <DnsFields value={obj.dns} disabled={busy} onChange={(dns) => write({ ...obj, dns: dns ?? undefined })} />
               </>}
               {rulesOnly && <div className="actions">
                 <Select

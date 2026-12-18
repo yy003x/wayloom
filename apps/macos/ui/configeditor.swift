@@ -105,6 +105,7 @@ struct ProfileDraft: Identifiable, Codable {
 }
 
 struct DNSDraft: Codable {
+  static let defaultServer = "223.5.5.5"
   var type: String
   var server: String
 
@@ -118,7 +119,7 @@ struct DNSDraft: Codable {
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     type = try container.decodeIfPresent(String.self, forKey: .type) ?? "udp"
-    server = try container.decodeIfPresent(String.self, forKey: .server) ?? "1.1.1.1"
+    server = try container.decodeIfPresent(String.self, forKey: .server) ?? Self.defaultServer
   }
 
   func encode(to encoder: Encoder) throws {
@@ -460,7 +461,7 @@ struct ConfigEditorSheet: View {
       editorCard("DNS", icon: "globe", tint: Brand.sky) {
         editorField("代理上游", hint: "用于解析代理节点域名。本机直连使用当前网络的 DNS。") {
           Picker("", selection: dnsTypeBinding) {
-            Text("默认 · UDP 1.1.1.1").tag("default")
+            Text("默认 · UDP \(DNSDraft.defaultServer)").tag("default")
             Text("跟随当前网络").tag("local")
             Text("自定义 UDP").tag("udp")
             Text("自定义 HTTPS").tag("https")
@@ -470,7 +471,7 @@ struct ConfigEditorSheet: View {
         }
         if let dns = draft.dns, dns.type != "local" {
           editorField("上游服务器 IP") {
-            TextField("1.1.1.1", text: dnsServerBinding)
+            TextField(DNSDraft.defaultServer, text: dnsServerBinding)
               .textFieldStyle(.roundedBorder)
               .frame(maxWidth: 220)
           }
@@ -646,14 +647,14 @@ struct ConfigEditorSheet: View {
     Binding(
       get: { draft.dns?.type ?? "default" },
       set: { value in
-        let server = draft.dns?.server ?? "1.1.1.1"
+        let server = draft.dns?.server ?? DNSDraft.defaultServer
         draft.dns = value == "default" ? nil : DNSDraft(type: value, server: server)
       })
   }
 
   private var dnsServerBinding: Binding<String> {
     Binding(
-      get: { draft.dns?.server ?? "1.1.1.1" },
+      get: { draft.dns?.server ?? DNSDraft.defaultServer },
       set: { value in
         let type = draft.dns?.type ?? "udp"
         draft.dns = DNSDraft(type: type, server: value)

@@ -4,6 +4,7 @@ services:
     image: local-proxy/corplink:local
     pull_policy: never
     container_name: local-proxy-corplink
+    dns: ["223.5.5.5"]
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]

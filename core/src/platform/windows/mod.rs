@@ -109,7 +109,9 @@ impl Controller {
                 self.submit_corp_rules(&change)
             }
             PanelEdit::SaveCorpRules(change) => self.submit_corp_rules(&change),
-            PanelEdit::ImportSystemRules(_) | PanelEdit::ConfirmServiceMigration { .. } => {
+            PanelEdit::Dns(_)
+            | PanelEdit::ImportSystemRules(_)
+            | PanelEdit::ConfirmServiceMigration { .. } => {
                 self.platform_call("apply-routing-edit", input.as_bytes())
             }
             PanelEdit::Changes {

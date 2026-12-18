@@ -485,7 +485,7 @@ impl Profile {
     pub fn dns_upstream(&self) -> Value {
         match &self.dns {
             Some(d) => json!(d),
-            None => json!({"type":"udp","server":"1.1.1.1"}),
+            None => json!({"type":"udp","server":"223.5.5.5"}),
         }
     }
     pub fn validate(&self) -> Result<()> {

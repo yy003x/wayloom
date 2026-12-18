@@ -19,8 +19,8 @@ start_colima() {
     case "$state" in
         Absent)
             colima start --profile default --activate=false --ssh-config=false --runtime docker \
-                --cpus 1 --memory 1 --disk 10 ;;
-        Stopped) colima start --profile default --activate=false ;;
+                --cpus 1 --memory 1 --disk 10 --dns 223.5.5.5 ;;
+        Stopped) colima start --profile default --activate=false --dns 223.5.5.5 ;;
         *) echo "Colima default 当前为 $state，请用 colima status 查看。" >&2; return 1 ;;
     esac
     docker --context colima info --format '{{.ServerVersion}}' >/dev/null

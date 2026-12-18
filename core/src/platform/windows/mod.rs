@@ -91,16 +91,24 @@ impl Controller {
             &self.platform_call("connections", &[])?,
         )?)
     }
+    pub(crate) fn read_corp_rules(&self) -> Result<serde_json::Value> {
+        Ok(serde_json::from_str(
+            &self.platform_call("corp-rules-read", &[])?,
+        )?)
+    }
+
+    pub(crate) fn submit_corp_rules(&self, request: &impl serde::Serialize) -> Result<String> {
+        self.platform_call("corp-rules-save", &serde_json::to_vec(request)?)
+    }
+
     pub fn panel_update(&self, input: &str) -> Result<String> {
         use crate::edit::PanelEdit;
         match serde_json::from_str::<PanelEdit>(input)? {
             PanelEdit::ImportCorpRules { rules, .. } => {
                 let change = serde_json::json!({"base":self.corp_document()?["base"], "text":serde_json::to_string(&rules)?});
-                self.platform_call("corp-rules-save", &serde_json::to_vec(&change)?)
+                self.submit_corp_rules(&change)
             }
-            PanelEdit::SaveCorpRules(change) => {
-                self.platform_call("corp-rules-save", &serde_json::to_vec(&change)?)
-            }
+            PanelEdit::SaveCorpRules(change) => self.submit_corp_rules(&change),
             _ => self.platform_call("edit", input.as_bytes()),
         }
     }

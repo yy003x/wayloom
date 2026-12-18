@@ -50,29 +50,11 @@ impl Controller {
     pub fn desktop_action(&self, action: &str, request: Value) -> Result<Value> {
         match action {
             "profile" => self.desktop_profile(),
-            "corp-rules-read" => {
-                #[cfg(not(windows))]
-                {
-                    let _lock = self.lock()?;
-                    self.initialize_corp_document()
-                }
-                #[cfg(windows)]
-                {
-                    Ok(serde_json::from_str(
-                        &self.platform_call("corp-rules-read", &[])?,
-                    )?)
-                }
-            }
+            "corp-rules-read" => self.read_corp_rules(),
             "corp-rules-validate" => Ok(json!(crate::corplink::CorpRules::parse(
                 request.as_str().context("缺少内网规则 JSON")?
             )?)),
-            "corp-rules-save" => {
-                #[cfg(not(windows))]
-                let msg = self.panel_update(&json!({"save_corp_rules":request}).to_string())?;
-                #[cfg(windows)]
-                let msg = self.platform_call("corp-rules-save", &serde_json::to_vec(&request)?)?;
-                Ok(json!(msg))
-            }
+            "corp-rules-save" => Ok(json!(self.submit_corp_rules(&request)?)),
             "status" => self.status(),
             "prepare-refresh" => Ok(serde_json::to_value(
                 self.prepare_refresh(request.as_str().context("缺少订阅来源")?)?,

@@ -8,24 +8,17 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
-	"strings"
 	"time"
 )
 
-var corpRulesTag = regexp.MustCompile(`^internal-rules-v[0-9]+\.[0-9]+\.[0-9]+$`)
+const corpRulesURL = "https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom-rules/stable/corplink-rules.json"
 
 // 下载只产生预览，保存由用户确认后交给配置事务。
-func (s *DesktopService) FetchCorpRules(ctx context.Context, tag, token string, viaCorp bool) (string, error) {
-	if len(tag) > 80 || !corpRulesTag.MatchString(tag) {
-		return "", errors.New("规则标签格式应为 internal-rules-v1.0.0")
-	}
-	const raw = "https://gitlab.xiaoluxue.cn/api/v4/projects/3848/repository/files/corplink-routes.json/raw"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw+"?ref="+url.QueryEscape("refs/tags/"+tag), nil)
+func (s *DesktopService) FetchCorpRules(ctx context.Context, viaCorp bool) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, corpRulesURL, nil)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("PRIVATE-TOKEN", strings.TrimSpace(token))
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	defer transport.CloseIdleConnections()
 	if viaCorp {
@@ -41,7 +34,7 @@ func (s *DesktopService) FetchCorpRules(ctx context.Context, tag, token string, 
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("GitLab 返回 HTTP %d，请检查规则标签和令牌的仓库读取权限", response.StatusCode)
+		return "", fmt.Errorf("下载 GitLab 内网规则失败：HTTP %d", response.StatusCode)
 	}
 	const limit = 256 << 10
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))

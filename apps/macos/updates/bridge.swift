@@ -11,7 +11,8 @@ import Foundation
 
 @MainActor private func stateJSON() -> String? {
     let state: [String: Any] = ["supported": true, "automatic": checker.automatic,
-        "available": checker.available ?? "", "message": checker.message, "checking": checker.checking,
+        "available": checker.available ?? "", "message": checker.message, "checking": checker.phase == .checking,
+        "phase": checker.phase.rawValue,
         "revision": revision]
     guard let data = try? JSONSerialization.data(withJSONObject: state) else { return nil }
     return String(data: data, encoding: .utf8)

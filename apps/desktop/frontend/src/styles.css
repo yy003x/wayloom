@@ -835,6 +835,12 @@ h3 {
   gap: 7px;
   padding: 24px 12px;
 }
+.update-progress {
+  display: block;
+  width: min(100%, 24rem);
+  margin-block: 0 12px;
+  accent-color: var(--accent);
+}
 .setting-row {
   display: flex;
   align-items: center;

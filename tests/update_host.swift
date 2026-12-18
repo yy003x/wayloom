@@ -26,14 +26,15 @@ private func recordUpdate(_ state: UnsafePointer<CChar>) {
       let busy: Int32 = FileManager.default.fileExists(atPath: editing.path) ? 1 : 0
       free(wayloomUpdateObserved("activity", busy, recordUpdate))
       if FileManager.default.fileExists(atPath: check.path) {
-        try! FileManager.default.removeItem(at: check)
-        // 连续点击应读到同一次检查，即使 Sparkle 尚未发出异步回调。
+        let expected = try! String(contentsOf: check, encoding: .utf8)
+        // 连点检查和正在下载时连点，都必须返回原有任务的当前阶段。
         for _ in 0..<2 {
           let reply = wayloomUpdateObserved("check", 0, recordUpdate)!
           defer { free(reply) }
           let state = try! JSONSerialization.jsonObject(with: Data(String(cString: reply).utf8)) as! [String: Any]
-          precondition(state["checking"] as? Bool == true, "点击检查应立即返回进行中状态")
+          precondition(state["phase"] as? String == (expected.isEmpty ? "checking" : expected))
         }
+        try! FileManager.default.removeItem(at: check)
       }
     }
     try String(ProcessInfo.processInfo.processIdentifier).write(to: directory.appendingPathComponent("pid-" + build), atomically: true, encoding: .utf8)

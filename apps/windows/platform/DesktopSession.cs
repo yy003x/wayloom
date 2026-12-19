@@ -21,6 +21,7 @@ namespace Wayloom {
         static readonly string PipeName = "Wayloom."+User.Value+"."+Process.GetCurrentProcess().SessionId;
         const int Limit=42*1024*1024;
         [ThreadStatic] static NamedPipeServerStream progressPipe;
+        [ThreadStatic] static bool dispatching;
         static volatile bool shuttingDown;
 
         [DllImport("kernel32.dll",SetLastError=true)]
@@ -35,7 +36,7 @@ namespace Wayloom {
             if(progressPipe!=null) Write(progressPipe,Runtime.Json.Serialize(new {phase=message}));
         }
         internal static bool WaitForCommand(Process process,int timeout) {
-            if(progressPipe==null) return process.WaitForExit(timeout);
+            if(!dispatching) return process.WaitForExit(timeout);
             var elapsed=Stopwatch.StartNew();
             while(!process.WaitForExit(150)) {
                 try { CheckCancellation(); }
@@ -99,13 +100,14 @@ namespace Wayloom {
                                 var request=Runtime.Json.Deserialize<Dictionary<string,string>>(Read(pipe));
                                 string result=null,error=null;
                                 try {
+                                    dispatching=true;
                                     progressPipe=request.ContainsKey("progress") ? pipe : null;
                                     CheckCancellation();
                                     runtime.CheckExit();result=Dispatch(runtime,request["action"],request["input"]);
                                 }
                                 catch(Runtime.StopRequiredException ex){error=Runtime.Json.Serialize(new {code="stop_required",message=ex.Message});}
                                 catch(Exception ex){error=ex.Message;}
-                                finally { progressPipe=null; }
+                                finally { progressPipe=null; dispatching=false; }
                                 Write(pipe,Runtime.Json.Serialize(new {result=result,error=error}));
                             } catch(IOException ex) { if(ended.WaitOne(0)) return; Console.Error.WriteLine(ex.Message); }
                             catch(ArgumentException ex) { Console.Error.WriteLine(ex.Message); }

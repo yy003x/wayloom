@@ -3,7 +3,7 @@ mod lookup;
 mod rule_lists;
 mod services;
 pub use rule_lists::RuleLists;
-pub(crate) use services::SERVICES;
+pub(crate) use services::service_label;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::IpAddr;
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 pub const DEFAULT_PROFILE: &str = include_str!("../../config/sing-box/profile.default.json");
 #[cfg(test)]
 pub(crate) const PUBLISHED_SERVICE_RULES: &str =
-    include_str!("../../config/sing-box/system_rules.json");
+    include_str!("../../config/sing-box/system-rules.json");
 pub(crate) const TUN_V4: &str = "172.30.254.1";
 pub(crate) const TUN_V6: &str = "fd12:3456:789a::1";
 pub(crate) const SELECTOR_DNS: &str = "wayloom:selector:";
@@ -52,7 +52,7 @@ pub struct Profile {
     pub nodes: Vec<Node>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<Group>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "services::read_pins", skip_serializing_if = "Option::is_none")]
     pub service_groups: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_rules: Option<Vec<Rule>>,
@@ -673,7 +673,7 @@ impl Snapshot {
     ) -> Result<Value> {
         ensure!(
             !self.profile.mode.is_rule() || !self.profile.pending_service_migration(),
-            "旧版内置服务规则需要迁移。请在「分流规则 → 系统服务」确认出口后再应用配置"
+            "请先在「分流规则 → 系统服务」确认服务规则，再应用配置"
         );
         ensure!(
             (32..=128).contains(&self.secret.len())

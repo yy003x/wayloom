@@ -4,6 +4,7 @@ set -euo pipefail
 if [[ ${CORPLINK_DATA_DIR:-} == "$HOME/.config/wayloom/corplink" ]]; then unset CORPLINK_DATA_DIR; fi
 source "$(dirname "$0")/common.sh"
 source "$root/scripts/colima.sh"
+remember_start
 
 case "$1" in
     recover) locked "$0" tick ;;
@@ -14,6 +15,7 @@ case "$1" in
             fi
             exit 0
         fi
+        guard_start
         if [[ $(profile_state) != Running ]]; then start_colima; fi
         desired || exit 0
         dc info >/dev/null
@@ -27,6 +29,7 @@ case "$1" in
         n=0
         if [[ -f $control/misses ]]; then read -r n <"$control/misses"; fi
         if (( n+1 >= 5 )); then
+            check_start
             rm -f "$control/misses"
             dc restart "$id" >/dev/null
         else

@@ -32,9 +32,13 @@ type sessionOwner struct {
 	err     error
 }
 
-func (s *sessionOwner) Close() error {
-	s.once.Do(func() { s.err = errors.Join(s.input.Close(), s.process.Wait()) })
+func (s *sessionOwner) signalStop() error {
+	s.once.Do(func() { s.err = s.input.Close() })
 	return s.err
+}
+
+func (s *sessionOwner) Close() error {
+	return errors.Join(s.signalStop(), s.process.Wait())
 }
 
 func configureDesktopCommand(cmd *exec.Cmd) {
@@ -63,20 +67,9 @@ func (s *DesktopService) stopForQuit() {
 	if !ok {
 		return
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if err := owner.Close(); err != nil {
-			application.Get().Logger.Error("关闭桌面会话失败", "error", err)
-		}
-	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		// 控制进程释放句柄后，虚拟机 Job 和通过标准输入持有的系统代理租约都会被回收。
-		if err := owner.process.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			application.Get().Logger.Error("结束桌面会话失败", "error", err)
-		}
+	// EOF 通知会话中断当前命令，持锁事务仍有机会恢复文件，然后在 finally 中释放网络。
+	if err := owner.signalStop(); err != nil {
+		application.Get().Logger.Error("通知桌面会话停止失败", "error", err)
 	}
 }
 

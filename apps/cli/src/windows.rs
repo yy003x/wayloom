@@ -77,6 +77,13 @@ fn run() -> Result<()> {
         Controller::open()?;
         return Ok(());
     }
+    if args == ["init-system-rules"] {
+        return Controller::open()?.initialize_system_files();
+    }
+    if args == ["complete-profile"] {
+        print!("{}", Controller::open()?.profile_text()?);
+        return Ok(());
+    }
     if args == ["proxy-sequence"] {
         use std::io::{BufRead, Write};
         let mut input = io::stdin().lock();
@@ -138,6 +145,7 @@ fn run() -> Result<()> {
         .read_to_string(&mut input)?;
     ensure!(input.len() <= 42 << 20, "输入过大");
     match args.as_slice() {
+        ["persist-profile"] => Controller::open()?.persist_complete_profile(&input),
         ["corp-rules-prepare", profile, dir] => Controller {
             profile_path: PathBuf::from(profile),
         }
@@ -171,7 +179,7 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
-        ["edit", profile, target] | ["credential", profile, target] => Controller {
+        ["edit" | "credential" | "restore-import", profile, target] => Controller {
             profile_path: PathBuf::from(profile),
         }
         .write_edit_candidate(args[0], &input, Path::new(target)),

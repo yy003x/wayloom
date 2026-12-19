@@ -75,7 +75,7 @@ impl Controller {
         self.platform_call("apply-import", &serde_json::to_vec(&request)?)
     }
 
-    pub fn profile_text(&self) -> Result<String> {
+    pub(crate) fn personal_text(&self) -> Result<String> {
         Ok(fs::read_to_string(&self.profile_path)?
             .trim_start_matches('\u{feff}')
             .to_owned())
@@ -111,16 +111,23 @@ impl Controller {
             PanelEdit::SaveCorpRules(change) => self.submit_corp_rules(&change),
             PanelEdit::Dns(_)
             | PanelEdit::ImportSystemRules(_)
+            | PanelEdit::SaveSystemRules { .. }
             | PanelEdit::ConfirmServiceMigration { .. } => {
                 self.platform_call("apply-routing-edit", input.as_bytes())
             }
             PanelEdit::Changes {
                 tun: None,
                 system_proxy: None,
+                mode,
+                selected,
                 service_selections,
                 group_selections,
                 ..
-            } if !service_selections.is_empty() || !group_selections.is_empty() => {
+            } if mode.is_some()
+                || selected.is_some()
+                || !service_selections.is_empty()
+                || !group_selections.is_empty() =>
+            {
                 self.platform_call("apply-routing-edit", input.as_bytes())
             }
             _ => self.platform_call("edit", input.as_bytes()),
@@ -185,6 +192,14 @@ impl Controller {
                 value.password.as_deref(),
             )?;
             p
+        } else if op == "restore-import" {
+            let request: serde_json::Value = serde_json::from_str(input)?;
+            anyhow::ensure!(request["base"] == crate::profile_revision(&current),
+                "本地配置已变化，请重新预览");
+            crate::edit::PanelEdit::Replace {
+                base: current,
+                text: request["text"].as_str().context("缺少配置草稿")?.to_owned(),
+            }.merge_document(self, true)?
         } else {
             serde_json::from_str::<crate::edit::PanelEdit>(input)?.merge_personal(self)?
         };
@@ -201,7 +216,7 @@ impl Controller {
         let personal = if update_profile {
             Self::separate_profile_bytes(&profile)?
         } else {
-            fs::read(self.profile_location())?
+            self.profile_text()?.into_bytes()
         };
         private_write(&dir.join("profile.json"), &personal)?;
         private_write(&dir.join("corplink-rules.json"), text.as_bytes())

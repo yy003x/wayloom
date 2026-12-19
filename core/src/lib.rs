@@ -11,6 +11,7 @@ pub use speedtest::{PanelExitTest, validate_latency_url};
 pub mod imports;
 mod protocol;
 mod rule_data;
+mod service_file;
 pub use config::{Profile, Snapshot};
 
 #[cfg(not(windows))]
@@ -67,15 +68,15 @@ impl Controller {
         let rule_entries = local_rules.split_off(effective.routes.personal.len() + effective.routes.internal.len());
         let mut service_entries = Vec::new();
         if let Some(pins) = &p.service_groups {
-            for name in config::SERVICES {
+            for name in p.service_names() {
                 let rules: Vec<_> = p
                     .service_rules
                     .iter()
                     .flatten()
-                    .filter(|r| r.outbound == name)
+                    .filter(|r| r.service_id() == name)
                     .collect();
                 service_entries.push(json!({
-                    "name": name, "tag": aliases[name], "node": pins.get(name), "rules": rules,
+                    "name": name, "label": config::service_label(name), "tag": aliases[name], "node": pins.get(name), "rules": rules,
                     "default_outlet": p.service_default(name),
                 }));
             }
@@ -88,6 +89,8 @@ impl Controller {
         }))).collect();
         Ok(json!({
             "version":env!("CARGO_PKG_VERSION"), "mode":p.mode, "mixed_port":p.mixed_port,
+            "profile_path":self.profile_location().to_string_lossy(),
+            "system_rules_path":self.system_path(),
             "tun":p.tun, "system_proxy":p.system_proxy, "nodes":nodes?, "revision":profile_revision(&text),
             "selected":p.default_selection(), "group_entries":p.groups, "service_entries":service_entries,
             "overseas_groups":p.overseas_groups(),
@@ -96,7 +99,7 @@ impl Controller {
             "pending_service_migration":p.pending_service_migration(),
             "fallback":effective.fallback,"dns":p.dns,"tun_checks":p.tun_checks,"api_port":p.api_port,
             "rule_entries":rule_entries, "ordinary_rule_count":effective.routes.ordinary.len(),
-            "service_names":config::SERVICES, "local_rules":local_rules,
+            "service_names":p.service_names(), "local_rules":local_rules,
             "rule_revision":p.rule_revision()?, "personal_rule_count":effective.routes.personal.len(), "subscription":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|json!({"id":s.id,"updated":s.updated})),
             "platform":std::env::consts::OS,
             "groups":p.groups.len(), "rules":effective.routes.ordered().count(),

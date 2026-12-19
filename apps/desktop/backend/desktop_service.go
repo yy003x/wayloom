@@ -108,7 +108,7 @@ func (s *DesktopService) readStatus(ctx context.Context) (json.RawMessage, strin
 }
 
 func (s *DesktopService) ServiceShutdown() error {
-	if s.owner != nil {
+	if s.owner != nil && !s.quitting.Load() {
 		return s.owner.Close()
 	}
 	return nil

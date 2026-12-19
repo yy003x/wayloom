@@ -56,9 +56,10 @@ stop_colima() {
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     set -euo pipefail
     source "$(dirname "$0")/corplink/common.sh"
+    if [[ $1 == start || ${2:-} == start ]]; then remember_start; fi
     if [[ ${1:-} != --locked ]]; then locked "$0" --locked "$@"; exit; fi
     case "$2" in
-        start) start_colima; rm -f "$settings/colima-paused" ;;
+        start) guard_start; start_colima; check_start; rm -f "$settings/colima-paused" ;;
         stop)
             touch "$settings/colima-paused"
             if [[ $(profile_state) == Running ]]; then stop_managed_if_running; fi

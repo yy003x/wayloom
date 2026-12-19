@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Select } from '@mz-gui/ui-kit'
+import { ImmediateOutletSelect } from '../components/ImmediateOutletSelect'
 import { action, call, describe, endpoints, modes, ruleCriteria, type Profile } from '../api'
-import { ConfirmAction, SectionTitle, useDesk } from '../components/Workspace'
+import { ConfirmAction, SectionTitle, useDesk, useDraft } from '../components/Workspace'
 
 interface LiveSelection {
   target?: string
@@ -58,15 +58,43 @@ function ServiceProbe({ name, live }: { name: string; live: LiveSelection }) {
     </div>
   )
 }
-export default function ServiceRules({ profile: p, ready }: { profile: Profile; ready: boolean }) {
-  const { busy, perform } = useDesk()
-  const [migration, setMigration] = useState<'import' | 'skip'>()
-  const importRules = () => perform(() => call('ImportSystemSettings'), true)
+interface RulesDocument { base: string; text: string }
+const readRules = () => action<RulesDocument>('system-rules-read')
+
+export default function ServiceRules({ profile: p, ready, active }: { profile: Profile; ready: boolean; active: boolean }) {
+  const { busy, perform, status } = useDesk()
+  const [skip, setSkip] = useState(false)
+  const [doc, setDoc] = useState<RulesDocument>()
+  const [text, setText] = useState('')
+  const [incoming, setIncoming] = useState<string>()
+  const dirty = !!doc && (text !== doc.text || incoming !== undefined)
+  useDraft('system-rules', dirty)
+  function load(next: RulesDocument) { setDoc(next); setText(next.text); setIncoming(undefined) }
+  const open = () => perform(async () => { if (!doc) load(await readRules()) })
+  const fetchRules = () => perform(async () => {
+    const base = doc || await readRules()
+    const value: unknown = JSON.parse(await call<string>('FetchSystemRules'))
+    if (!Array.isArray(value) || !value.length) throw new Error('下载的服务分类必须是非空规则数组')
+    if (!doc) load(base)
+    setIncoming(JSON.stringify(value, null, 2))
+  })
+  const save = () => perform(async () => {
+    if (!doc) return
+    const rules: unknown = JSON.parse(incoming ?? text)
+    if (!Array.isArray(rules)) throw new Error('系统服务规则必须是 JSON 数组')
+    const message = await action<string>('edit', { save_system_rules: { base: doc.base, rules } })
+    setDoc(undefined)
+    setIncoming(undefined)
+    return message
+  }, true)
   const [live, setLive] = useState<Record<string, LiveSelection>>()
   const [error, setError] = useState('')
-  const configured = p.mode === 'rule' && p.service_entries.some((service) => service.node || service.default_outlet)
+  const runningMode = ready ? status?.mode : undefined
+  const configured = runningMode === 'rule' && p.service_entries.some((service) => service.node || service.default_outlet)
   useEffect(() => {
-    if (!ready || !configured) return
+    setLive(undefined)
+    setError('')
+    if (!active || !ready || !configured) return
     let cancelled = false
     let timer: number
     async function read() {
@@ -90,7 +118,8 @@ export default function ServiceRules({ profile: p, ready }: { profile: Profile; 
       cancelled = true
       clearTimeout(timer)
     }
-  }, [ready, configured, p.revision])
+  }, [active, ready, configured, p.revision])
+  if (!active) return null
   const labels = new Map(endpoints(p).map((entry) => [entry.value, entry.label]))
   const options = [
     { value: 'direct', label: '直连' },
@@ -106,30 +135,43 @@ export default function ServiceRules({ profile: p, ready }: { profile: Profile; 
         icon="signpost-split"
         tone="mint"
       >
-        <button disabled={busy} onClick={() => p.pending_service_migration ? setMigration('import') : importRules()}>
+        <button disabled={busy} onClick={fetchRules}>
           从 GitLab 导入服务规则
         </button>
+        {p.pending_service_migration && (
+          <button disabled={busy} onClick={() => setSkip(true)}>继续使用现有规则</button>
+        )}
         {imported && !p.service_entries.length && (
           <button disabled={busy} onClick={() => perform(
             () => action('edit', { changes: { enable_service_groups: true } }), true
           )}>启用已导入的服务规则</button>
         )}
       </SectionTitle>
-      {p.pending_service_migration && (
-        <div role="alert">
-          <p>旧版使用安装包内的分类。导入新版分类会保留已指定的服务出口，并按新规则重新匹配。跳过导入时，原内置分类停止生效，流量按其余规则和兜底出口「{p.fallback}」转发。</p>
-          <button disabled={busy} onClick={() => setMigration('skip')}>继续使用现有规则</button>
+      <div className="row rule-profile"><span>系统配置文件</span>
+        <button className="link mono" disabled={busy} onClick={open}>{p.system_rules_path}</button>
+      </div>
+      {doc && <fieldset className="editor-fields" disabled={busy}>
+        <label className="field">{incoming === undefined ? '系统服务规则 JSON' : '从 GitLab 导入的规则草稿'}
+          <textarea rows={16} spellCheck={false} value={incoming ?? text}
+            onChange={e => incoming === undefined ? setText(e.target.value) : setIncoming(e.target.value)} />
+        </label>
+        <div className="actions">
+          <button className="primary" disabled={!dirty} onClick={save}>保存并应用</button>
+          {incoming !== undefined && <button onClick={() => setIncoming(undefined)}>取消导入</button>}
+          <button onClick={() => perform(async () => load(await readRules()))}>放弃草稿并重新读取</button>
+          {!dirty && <button onClick={() => setDoc(undefined)}>关闭编辑器</button>}
         </div>
-      )}
+      </fieldset>}
       <ConfirmAction
-        title={migration === 'import' ? '确认使用 GitLab 新版服务分类？' : '确认停用旧版内置分类并按现有规则转发？'}
-        label={migration === 'import' ? '确认并导入' : '确认切换'}
-        open={migration != null} dismiss={() => setMigration(undefined)}
-        confirm={() => migration === 'import' ? importRules() : perform(
+        title="跳过导入并按现有规则分流？" label="确认切换"
+        open={skip} dismiss={() => setSkip(false)}
+        confirm={() => perform(
           () => action('edit', { confirm_service_migration: { revision: p.revision } }), true
         )}
       />
-      {p.mode !== 'rule' && <p role="status">当前为{modes[p.mode]}模式，服务分类在规则分流模式下生效。</p>}
+      {services.length > 0 && runningMode && runningMode !== 'rule' && <p role="status">
+        当前运行「{modes[runningMode]}」，服务出口将在进入规则分流后使用。
+      </p>}
       {error && <p role="alert">{error}</p>}
       {services.map((service) => {
         const current = live?.[service.name]
@@ -140,17 +182,17 @@ export default function ServiceRules({ profile: p, ready }: { profile: Profile; 
         return (
           <div className="service-choice" key={service.tag}>
             <div>
-              <strong>{service.name}</strong>
+              <strong>{service.label}</strong>
               {service.rules.length ? <details>
                 <summary>{service.rules.length} 条分类规则</summary>
                 <ul>
                   {service.rules.map((rule, index) => (
-                    <li key={index}>{[String(rule.label || service.name), ruleCriteria(rule)].filter(Boolean).join(' · ')}</li>
+                    <li key={index}>{[String(rule.label || service.label), ruleCriteria(rule)].filter(Boolean).join(' · ')}</li>
                   ))}
                 </ul>
               </details> : <small>没有系统分类，个人规则仍可引用此出口。</small>}
               {!target && <small>未选出口，匹配时将继续检查后续规则。</small>}
-              {target && ready && p.mode === 'rule' && (
+              {target && runningMode === 'rule' && (
                 <small>当前出口 · {node ? labels.get(node) || node : current?.error || '等待读取'}</small>
               )}
               {ready && configured && current?.target === target && current?.chain?.length && (
@@ -158,20 +200,18 @@ export default function ServiceRules({ profile: p, ready }: { profile: Profile; 
                   name={service.name} live={current} />
               )}
             </div>
-            <Select
-              label={service.name + ' 的出口'}
+            <ImmediateOutletSelect
+              field="service_selections"
+              name={service.name}
+              label={service.label + '的出口'}
               value={service.node ?? ''}
               options={[
-                { value: '', label: defaultLabel ? '默认 · ' + defaultLabel : '待选择出口' },
+                { value: '', label: defaultLabel ? '默认 · ' + defaultLabel : '不指定出口，继续匹配' },
                 ...options,
                 ...(service.name === 'Overseas'
                   ? p.overseas_groups.map((tag) => ({ value: tag, label: '出口组 · ' + (labels.get(tag) || tag) }))
                   : [])
               ]}
-              disabled={busy}
-              onChange={(value) => perform(
-                () => action('edit', { changes: { service_selections: { [service.name]: value } } }), true
-              )}
             />
           </div>
         )

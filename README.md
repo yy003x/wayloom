@@ -12,7 +12,7 @@ GitLab 提供当前正式版本及两个平台的 SHA-256 校验值。[GitLab �
 
 1. 安装对应平台的桌面包。macOS 用户按「首次打开」说明校验并启动 Wayloom，Windows 用户完整解压后打开 `Wayloom.exe`。[macOS 首次打开](RELEASES.md#macos-首次打开)
 2. 打开「订阅节点」，导入订阅或手动添加节点。在「当前配置 → 个人出口组」选择手动组的成员，或查看自动测速组。
-3. 在「代理策略」选择运行模式。全局代理在此选择出口。规则分流可在「分流规则 → 系统服务」导入分类，并为服务选择出口。
+3. 在「代理策略」选择模式和策略出口，点击「应用策略」后一起生效。代理已停止时，下次启动生效。「订阅节点」的手动组成员和「分流规则 → 系统服务」的单项出口选择后立即保存，服务出口在规则分流时使用。
 4. 在「本地代理」启动服务。默认在 `127.0.0.1:2080` 同时提供 HTTP 和 SOCKS5。需要 macOS 应用跟随时开启「系统代理」，需要接管普通 TCP/UDP 应用时开启「TUN 虚拟网卡」。首次安装 TUN 后台需要本机管理员批准。
 5. 在「分流规则」输入域名并选择 TCP 或 UDP，查看按配置应命中的规则和出口。点击「查看该地址的活动连接」，访问目标网站后即可对照内核报告的规则与出口链。
 
@@ -54,30 +54,30 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:2080 \
 | --- | --- |
 | `rules` | 个人添加的规则和普通导入规则共用这个数组。新版配置中，个人规则默认省略 `source`，普通导入规则标记为 `"source": "import"`。刷新订阅保留个人规则。 |
 | `system_rules` | 基础分流和国内直连等模板生成的规则。 |
-| `service_rules` | 从 GitLab 导入的服务分类。再次导入替换分类清单，保留服务出口选择。 |
+| `service_groups` | 各服务组选定的出口，随个人配置保存。 |
+| `service_rules_file` | 引用同目录的 `system-rules.json`，其中的 JSON 数组保存系统服务分类。 |
 
-飞连清单保存在同目录的 `corplink-rules.json`。首次打开「飞连内网」时，Wayloom 将旧 `internal_rules` 或带 `corplink_rules_tag` 的 `local_rules` 等价迁入独立文件。其余个人和普通导入规则保持原有优先级。
+升级后，Wayloom 把旧 `profile.json` 已有的 `service_rules` 数组迁入 `system-rules.json`，保留分类顺序和个人出口。已使用独立文件 `system_rules.json` 的配置会自动改名并更新引用。若两份分类内容不同，会保留两个文件并提示核对。导出可分享配置时会重新内嵌服务分类，方便在其他电脑上导入。
+
+飞连清单保存在同目录的 `corplink-rules.json`。首次打开「飞连内网」时，Wayloom 将旧 `internal_rules` 或带 `corplink_rules_tag` 的 `local_rules` 等价迁入独立文件。
+
+规则模式按 **个人规则 → 飞连内网 → 普通导入规则 → 模板规则 → 系统服务分类 → 兜底** 匹配，同层按列表顺序。三份文件可以包含重叠域名。比如飞连接管公司域名，个人规则只给其中一台主机指定 TCP 直连，该主机的 UDP 仍按飞连规则拒绝。删除个人例外后，TCP 恢复走飞连。
 
 「代理策略」在全局模式显示「全局代理出口」。规则或兜底引用 `selected` 时，规则模式会显示同一设置，称为「规则共用出口」。「订阅节点」管理节点、个人出口组和订阅来源。「分流规则 → 规则总览」按匹配顺序展示各层规则和兜底出口，展开可看原始序号和匹配条件。查询地址可查看首条命中、需要运行时确认的候选以及后续匹配。
 
 | 服务组 | 转发范围 |
 | --- | --- |
 | Anthropic | Claude、Claude Code、Anthropic API 和专用登录、下载域名 |
-| Models | Google（搜索、Gmail、Gemini、YouTube 等）、OpenAI（ChatGPT、Codex 等）、X、xAI、Grok、Cursor、Meta AI、百炼、Hugging Face |
-| General | GitHub、Microsoft、Apple、Telegram、Reddit、Cloudflare Tunnel，以及 npm、Yarn、PyPI、Docker、Maven Central、Go、Rust、Homebrew |
-| Leisure | TikTok、HBO / Max、Netflix、Disney+、Battle.net、PlayStation、Nintendo |
-| Checks | Cloudflare 验证与测速、Speedtest、FAST、ipify |
-| Mainland | 已识别的中国大陆域名和已分配的大陆 IPv4 / IPv6 地址，默认直连 |
-| Overseas | 已收录的海外服务域名和已分配的海外 IPv4 / IPv6 地址。在本服务行选择个人出口组、节点或直连。默认按配置顺序选首个纯个人出口组，其次选首个非飞连节点，均无则直连 |
-| Other | 以上分类未覆盖的公网地址，默认沿用配置的分流兜底出口 |
+| AI 模型 | OpenAI、ChatGPT、Codex、Google、Gemini、Antigravity、Grok、xAI 和 Cursor。Clash Verge 的 Apple、GitHub、Google、YouTube 验证主页也走本组，包括对应的裸域名和 `www` 主机 |
+| 大陆网站 | 已识别的中国大陆域名和已分配的大陆 IPv4 / IPv6 地址，默认直连 |
+| 海外网站 | 已收录的海外域名和已分配的海外 IPv4 / IPv6 地址。可选个人出口组、节点或直连，默认使用首个纯个人出口组，其次是首个非飞连节点，均无则直连 |
+| 其他 | 以上规则未覆盖的公网地址，默认沿用配置的分流兜底出口 |
 
-在「分流规则 → 系统服务」点击「从 GitLab 导入服务规则」，将 `system_rules.json` 保存到个人配置的 `service_rules`。八组清单在规则分流模式下生效，个人、飞连、订阅和已有模板规则优先。公网先匹配产品，再匹配地区域名、地区 IP，最后使用 Other。地区 IP 按注册地识别，地区规则不会为识别未知域名额外发起 DNS 查询。[下载 2.0.1 系统服务规则](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom-rules/2.0.1/system_rules.json)
+在「分流规则 → 系统服务」点击文件路径可编辑本地分类，点击「从 GitLab 导入服务规则」可预览远端草稿。点击「保存并应用」后才写入独立文件。打开草稿期间若有人改了同一份分类，保存时会提示重新读取并合并。系统服务和飞连内网都从 GitLab 的 `wayloom-rules/stable/` 下载。系统服务依次匹配产品与验证网站、地区域名、地区 IP，最后使用「其他」。地区 IP 按注册地识别。[系统服务规则源文件](config/sing-box/system-rules.json)
 
-`service_groups` 保存各服务的出口，例如 `{"Models":"direct","General":"hk-01","Overseas":"个人组"}`。八组清单中，未选出口的产品使用配置的分流兜底出口，改变 Other 只影响未识别的地址。启动规则分流后，每组均可通过实际出口测 HTTP 延迟和查询公网 IP。个人拒绝或转发例外在「分流规则 → 个人规则」配置，飞连规则在「飞连内网」维护。
+`service_groups` 支持中文组名和原英文标识，例如 `{"AI 模型":"hk-01","大陆网站":"direct","海外网站":"个人组"}`。导入五组清单会保留这五组已有的出口选择。个人或订阅规则显式引用已移除的组时，会保留原先使用的出口。每组都可以通过实际出口测 HTTP 延迟和查询公网 IP。
 
 首次安装并以「沿用原规则」导入纯节点订阅时，规则模式使用局域网直连，其余流量走选中的个人出口。桌面和 macOS CLI 只在已导入服务分类且启用服务分组时默认使用服务分流模板。CLI 的 `sing-box import-file` 和 `sing-box import-url` 可用 `--original` 沿用作者规则。
-
-升级或恢复依赖旧版内置分类的配置时，Wayloom 会保留各组已选的出口。你可以先刷新订阅节点，再到「分流规则 → 系统服务」确认导入新分类，或确认停用旧分类、按其余规则和兜底出口转发。确认后才应用新的规则分流。
 
 | 内容 | 支持范围 |
 | --- | --- |
@@ -173,7 +173,7 @@ macOS 上的密码保存在本机 Colima 虚拟机内的 root 专用文件中，
 
 | 目录 | 读取 | 写入 |
 | --- | --- | --- |
-| `config/` | 个人节点、密码或 UUID、出口组、订阅和面板偏好 | 保存 `profile.json`、`preferences.json` |
+| `config/` | 个人配置、系统服务分类、飞连内网清单和面板偏好 | `profile.json`、`system-rules.json`、`corplink-rules.json`、`preferences.json` |
 | `config/service/` | 启动配置、内置规则、服务恢复记录 | 运行配置、控制锁、已应用的状态；Windows 系统代理恢复记录 |
 | `cache/`、`cache/sing-box/` | 面板重试时间、规则缓存、数据库与日志 | `panel-state.json`、规则缓存、内核数据库与日志 |
 | `corplink/data/` | 企业配置、CA、设备身份和会话 | 保存企业配置和登录数据；Windows 按企业哈希分目录，来宾会话保存在对应数据盘 |

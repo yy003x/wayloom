@@ -45,6 +45,7 @@ namespace Wayloom {
         }
         internal static void Init() {
             Run(Helper,new[]{"init-storage"},timeout: System.Threading.Timeout.Infinite);
+            using(ProfileLock()) Run(Helper,new[]{"init-system-rules"});
         }
         // ProcessStartInfo 在 .NET Framework 中接收单个命令行，按 Windows argv 规则转义每个参数。
         private static string Quote(string value) {
@@ -124,37 +125,40 @@ namespace Wayloom {
                     Run(Helper,new[]{"corp-rules-prepare",Profile,dir},input);
                     string candidate=Path.Combine(dir,"profile.json"), rules=Path.Combine(dir,"corplink-rules.json");
                     Render(candidate,Path.Combine(dir,"check.json"),Guid.NewGuid().ToString("N"),rules);
-                    string previous=File.ReadAllText(Profile);
+                    string previous=Run(Helper,new[]{"complete-profile"});
                     string updated=File.ReadAllText(candidate);
                     string oldRules=File.Exists(CorpRules)?File.ReadAllText(CorpRules):null;
                     bool running=Running;
                     Write(CorpRules,File.ReadAllText(rules));
                     try {
-                        if(updated!=previous) Write(Profile,updated);
+                        if(updated!=previous) PersistProfile(updated);
                         if(running) StartLocked(true);
                     } catch {
                         if(oldRules==null) File.Delete(CorpRules); else Write(CorpRules,oldRules);
-                        if(updated!=previous) Write(Profile,previous);
+                        if(updated!=previous) PersistProfile(previous);
                         throw;
                     }
                     return running?"内网规则已应用":"内网规则已保存，启动后生效";
                 } finally { Directory.Delete(dir,true); }
             }
         }
-        internal void Save(string text) {
+        internal void Save(string text,string baseline,string importBase=null) {
             using(ProfileLock()) {
-                if(File.Exists(CorpRules)) {
-                    string request=Json.Serialize(new { replace=new { @base=File.ReadAllText(Profile),text=text } });
-                    text=Candidate("edit",request);
+                if(importBase!=null) {
+                    SaveLocked(Candidate("restore-import",Json.Serialize(new { @base=importBase,text=text })));
+                } else {
+                    SaveLocked(Candidate("edit",Json.Serialize(new { replace=new { @base=baseline,text=text } })));
                 }
-                SaveLocked(text);
             }
+        }
+        static void PersistProfile(string text) {
+            Run(Helper,new[]{"persist-profile"},text);
         }
         internal string ApplyDesktopImport(string request) {
             // 版本核对、内核校验和替换在同一锁内，防止其他会话覆盖已预览的配置。
             using(ProfileLock()) {
                 bool deferred=SaveLocked(Candidate("import",request),importCheck:true);
-                return deferred?"配置已保存，确认旧版服务分流后应用":"配置已保存，启动后生效";
+                return deferred?"配置已保存，确认服务规则后生效":"配置已保存，启动后生效";
             }
         }
         internal string ApplyRoutingEdit(string request) {
@@ -172,11 +176,11 @@ namespace Wayloom {
                 string result=Render(candidate,check,Guid.NewGuid().ToString("N"),CorpRules,importCheck:importCheck);
                 bool deferred=importCheck && Boolean.Parse(result);
                 if (Running && !restart && !deferred) throw new StopRequiredException();
-                string previous=restart?File.ReadAllText(Profile):null;
-                File.Replace(candidate,Profile,null);
+                string previous=restart?Run(Helper,new[]{"complete-profile"}):null;
+                PersistProfile(text);
                 if(restart) {
                     try { StartLocked(true); }
-                    catch { Write(Profile,previous); throw; }
+                    catch { PersistProfile(previous); throw; }
                 }
                 return deferred;
             } finally { File.Delete(candidate); File.Delete(check); }
@@ -189,7 +193,7 @@ namespace Wayloom {
         internal void ApplyEdit(string operation,string request) {
             using(ProfileLock()) {
                 if (operation=="credential") {
-                    Write(Profile,Candidate(operation,request));
+                    PersistProfile(Candidate(operation,request));
                 } else SaveLocked(Candidate(operation,request));
             }
         }

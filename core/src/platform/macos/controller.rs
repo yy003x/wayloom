@@ -2,7 +2,7 @@ use super::{
     macos as os, manager,
     release::{self, NetworkRelease},
     service,
-    storage::{self, Record, private_temp, private_write},
+    storage::{self, Record, private_write},
     tun,
 };
 use crate::{Profile, Snapshot, desktop, edit::PanelEdit, imports, proxy};
@@ -89,6 +89,17 @@ impl Change {
 }
 
 impl Controller {
+    pub(super) fn protect_config_transaction() -> Result<()> {
+        // 调用者已持有配置锁。候选文件发布前离开宿主可强杀的进程组，
+        // 验收或回滚完成后才释放锁；独立的停止命令随后取得同一把锁。
+        if std::env::var_os("WAYLOOM_DESKTOP_MANAGED").is_some()
+            && unsafe { libc::getpgrp() != libc::getpid() && libc::setpgid(0, 0) != 0 }
+        {
+            return Err(std::io::Error::last_os_error()).context("保护配置事务失败");
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn in_directory(dir: &Path) -> Self {
         Self {
@@ -128,7 +139,7 @@ impl Controller {
         }
         Ok(())
     }
-    pub fn profile_text(&self) -> Result<String> {
+    pub(crate) fn personal_text(&self) -> Result<String> {
         self.require_profile()?;
         let path = self.profile_location();
         fs::read_to_string(path).with_context(|| format!("无法读取配置文件 {}", path.display()))
@@ -148,26 +159,19 @@ impl Controller {
             return work();
         };
         self.require_profile()?;
-        let path = self.profile_location();
-        let previous = fs::read(path)?;
-        let candidate = serde_json::to_vec_pretty(profile)?;
+        let previous = self.stored_files()?;
+        let candidate = self.files_for(profile, &previous)?;
         if previous == candidate {
             return work();
         }
-        // 持锁时先完成目标文件的原子替换；启动或校验失败则还原原文。
-        let backup = private_temp(path, &previous).context("无法准备原配置的回滚副本")?;
-        private_write(path, &candidate).context("无法原子保存配置")?;
+        Self::protect_config_transaction()?;
+        self.replace_files(&previous, &candidate)?;
         match work() {
             Ok(value) => Ok(value),
             // 服务已接纳候选配置，后续打开时会补齐尚未发布的生效记录。
             Err(e) if e.is::<storage::Accepted>() => Err(e),
             Err(e) => {
-                ensure!(
-                    fs::read(path)? == candidate,
-                    "操作失败（{e:#}），配置文件已被外部修改，请核对当前配置"
-                );
-                backup
-                    .persist(path)
+                self.replace_files(&candidate, &previous)
                     .with_context(|| format!("操作失败（{e:#}），还原配置文件也失败"))?;
                 Err(e)
             }
@@ -213,7 +217,7 @@ impl Controller {
     }
     /// 只校验候选配置，不写入 profile.json，也不更改正在运行的服务。
     pub fn validate(&self, text: &str) -> Result<()> {
-        let profile: Profile = serde_json::from_str(text)?;
+        let profile: Profile = serde_json::from_str(&self.resolve_service_file(text.to_owned())?)?;
         self.check_snapshot(&self.snapshot(profile)?)
     }
     pub(crate) fn api(&self, s: &Snapshot, endpoint: &str) -> Result<Value> {
@@ -579,7 +583,11 @@ impl Controller {
             "force-stop" => {
                 // 管理器串行执行请求。等待已提交的启动完成，再检查网卡并释放接管。
                 let barrier = manager::is_installed().and_then(|installed| {
-                    if installed { manager::ready() } else { Ok(()) }
+                    if installed {
+                        manager::wait_for_pending_changes()
+                    } else {
+                        Ok(())
+                    }
                 });
                 let result = self.stop_service(true)?;
                 barrier?;
@@ -600,7 +608,7 @@ impl Controller {
                 base: self.profile_text()?,
                 text: text.into(),
             }
-            .merge_personal(self)?
+            .merge_document(self, op == "apply")?
         } else {
             self.profile()?
         };
@@ -957,13 +965,14 @@ mod tests {
     fn personal_profile_is_private_and_independent_of_service_state() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let c = storage::open(dir.path())?;
-        assert_eq!(c.profile_text()?, config::DEFAULT_PROFILE);
+        let original = c.personal_text()?;
+        assert_eq!(serde_json::from_str::<Value>(&c.profile_text()?)?, serde_json::from_str::<Value>(config::DEFAULT_PROFILE)?);
         assert_eq!(fs::metadata(c.profile_location())?.mode() & 0o777, 0o600);
         let mut p = c.profile()?;
         p.mixed_port += 1;
         let candidate = c.with_saved_profile(Some(&p), || -> Result<()> { bail!("取消候选") });
         assert!(candidate.is_err());
-        assert_eq!(c.profile_text()?, config::DEFAULT_PROFILE);
+        assert_eq!(c.personal_text()?, original);
         c.with_saved_profile(Some(&p), || Ok(()))?;
         assert_eq!(
             storage::open(dir.path())?.profile()?.mixed_port,
@@ -976,6 +985,7 @@ mod tests {
     fn invalid_restart_preserves_the_enabled_service_and_accepted_snapshot() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let c = storage::open(dir.path())?;
+        let original = c.personal_text()?;
         let accepted = c.snapshot(c.profile()?)?;
         let applied = c.applied_bytes(&accepted)?;
         c.with_records(
@@ -995,7 +1005,7 @@ mod tests {
         assert!(format!("{err:#}").contains("密码"), "{err:#}");
         assert!(c.is_enabled()?);
         assert_eq!(fs::read(c.path("applied.json"))?, applied);
-        assert_eq!(c.profile_text()?, config::DEFAULT_PROFILE);
+        assert_eq!(c.personal_text()?, original);
         Ok(())
     }
 
@@ -1026,6 +1036,7 @@ mod tests {
     fn activation_records_are_published_only_after_acceptance() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let c = storage::open(tmp.path())?;
+        let original = c.personal_text()?;
         let applied = c.path("applied.json");
         let enabled = c.path("enabled");
         let cleanup = c.path("stop-network.json");
@@ -1056,7 +1067,7 @@ mod tests {
             })
         });
         assert!(result.is_err());
-        assert_eq!(c.profile_text()?, config::DEFAULT_PROFILE);
+        assert_eq!(c.personal_text()?, original);
         assert_eq!(fs::read(&applied)?, b"old");
         assert_eq!(fs::read(&cleanup)?, b"pending");
         assert!(!enabled.exists());
@@ -1359,6 +1370,44 @@ mod tests {
             assert!(format!("{error:#}").contains(reason));
             assert_eq!(controller.profile_text()?, original);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn single_outlet_edits_survive_a_later_policy_apply() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let c = storage::open(dir.path())?;
+        let mut document = serde_json::to_value(c.profile()?)?;
+        document["mode"] = json!("global");
+        document["selected"] = json!("direct");
+        document["nodes"] = json!([{"tag":"office","server":"192.0.2.1","port":1080}]);
+        document["groups"] = json!([{"tag":"work","outbounds":["direct","office"],"selected":"direct"}]);
+        c.with_saved_profile(Some(&serde_json::from_value(document)?), || Ok(()))?;
+
+        let save = |changes: Value| -> Result<Profile> {
+            let edit: PanelEdit = serde_json::from_value(json!({ "changes": changes }))?;
+            let candidate = edit.merge_personal(&c)?;
+            candidate.validate()?;
+            c.with_saved_profile(Some(&candidate), || Ok(()))?;
+            c.profile()
+        };
+        for changes in [
+            json!({"service_selections": {"Models":"office"}}),
+            json!({"group_selections": {"work":"office"}}),
+        ] {
+            let saved = save(changes)?;
+            assert!(saved.mode == config::RoutingMode::Global);
+            assert_eq!(saved.default_selection(), "direct");
+        }
+        let previous = c.personal_text()?;
+        assert!(save(json!({"mode":"rule", "selected":"missing"})).is_err());
+        assert_eq!(c.personal_text()?, previous);
+
+        let applied = save(json!({"mode":"rule", "selected":"work"}))?;
+        assert!(applied.mode == config::RoutingMode::Rule);
+        assert_eq!(applied.default_selection(), "work");
+        assert_eq!(applied.groups[0].selected, "office");
+        assert_eq!(applied.service_groups.unwrap()["Models"], "office");
         Ok(())
     }
 

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Select, Tabs } from '@mz-gui/ui-kit'
 import { action, describe, type DnsUpstream } from '../api'
 import { DnsFields } from './DnsFields'
-import { ConfirmAction, SectionTitle, useDesk, useDraft, type Collection, type NodeEditorTarget } from '../components/Workspace'
+import { ConfirmAction, SectionTitle, useDesk, useDraft, type Collection, type EditorMode, type NodeEditorTarget } from '../components/Workspace'
 
 type Row = Record<string, unknown>
 interface Editable {
@@ -32,9 +32,11 @@ function parseDraft(text: string): Editable | undefined {
   } catch {}
 }
 
-export default function ProfileEditor({ active, collection: editorCollection, nodeTarget, onClose }: {
+export default function ProfileEditor({ active, collection: editorCollection, mode, setMode, nodeTarget, onClose }: {
   active: boolean
   collection: Collection
+  mode: EditorMode
+  setMode: (mode: EditorMode) => void
   nodeTarget?: NodeEditorTarget
   onClose: () => void
 }) {
@@ -42,8 +44,7 @@ export default function ProfileEditor({ active, collection: editorCollection, no
   const { busy, perform, profile } = useDesk()
   const [base, setBase] = useState<string | null>(null),
     [initialText, setInitialText] = useState(''),
-    [text, setText] = useState(''),
-    [mode, setMode] = useState<'form' | 'json'>('form')
+    [text, setText] = useState('')
   const [discarding, setDiscarding] = useState(false)
   const [issue, setIssue] = useState('')
   const [retry, setRetry] = useState(0)
@@ -116,7 +117,7 @@ export default function ProfileEditor({ active, collection: editorCollection, no
     return () => {
       current = false
     }
-  }, [active, profile?.revision, editorCollection, nodeTarget, retry])
+  }, [active, profile?.revision, editorCollection, nodeTarget, retry, setMode])
   if (!active) return null
   const obj = parseDraft(text)
   const collection = obj?.[kind] || []
@@ -204,7 +205,7 @@ export default function ProfileEditor({ active, collection: editorCollection, no
     [...new Set([...values, ...(current ? [current] : [])])].map((value) => ({
       value,
       label: value === 'selected' ? '规则共用出口' :
-        value.startsWith('service:') ? '服务组 · ' + value.slice(8) : value || '不限'
+        value.startsWith('service:') ? '服务组 · ' + (profile?.service_entries.find((s) => s.name === value.slice(8))?.label || value.slice(8)) : value || '不限'
     }))
   const ruleOutlets = ['direct', 'selected', ...personalTags]
   if (obj?.service_groups) {
@@ -229,7 +230,7 @@ export default function ProfileEditor({ active, collection: editorCollection, no
   }
   return (
     <section>
-      <SectionTitle title={rulesOnly ? '编辑个人规则' : '编辑节点与出口组'} icon="sliders" tone="violet" />
+      <SectionTitle title={rulesOnly ? '编辑个人规则' : mode === 'json' ? '编辑配置文件' : '编辑节点与出口组'} icon="sliders" tone="violet" />
       {base === null ? (
         <>
           {issue ? (

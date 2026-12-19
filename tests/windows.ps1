@@ -50,7 +50,11 @@ try {
         $p.Refresh()
     }
     if ($p.MainWindowTitle -ne 'Wayloom · 织路') { throw "未找到 Wayloom 控制面板：$($p.MainWindowTitle)" }
-    if ((Get-FileHash $profilePath).Hash -ne (Get-FileHash "$bundle/profile.default.json").Hash) { throw '首次启动未写入随包初始配置' }
+    $initialText = [IO.File]::ReadAllText($profilePath)
+    $initial = $initialText | ConvertFrom-Json
+    $catalogPath = Join-Path (Split-Path $profilePath) 'system-rules.json'
+    if ($initial.service_rules_file -ne 'system-rules.json' -or $initial.PSObject.Properties['service_rules'] -or
+        ([IO.File]::ReadAllText($catalogPath)).Trim() -ne '[]') { throw '首次启动未拆分个人配置和系统服务分类' }
     Write-Host "首次启动 OK: $($p.MainWindowTitle)"
     $cli = Join-Path $bundle 'wayloom-cli.exe'
     if ($SharedDesktop) {
@@ -102,6 +106,17 @@ try {
             $current = 'null' | & $cli desktop outlets | ConvertFrom-Json
             if ($LASTEXITCODE -or !$current.revision -or $current.revision -eq $previous) { throw '成功重启后未建立新会话' }
             if ($current.selections.target -contains 'corplink') { throw '重启后诊断仍报告上一会话的飞连出口' }
+            foreach ($changes in @(@{mode='global'}, @{selected='direct'}, @{mode='direct'}, @{mode='rule'})) {
+                @{changes=$changes} | ConvertTo-Json -Compress | & $cli desktop edit
+                if ($LASTEXITCODE) { throw '运行中应用代理策略失败' }
+                $status = & $cli desktop status | ConvertFrom-Json
+                $expected = if ($changes.ContainsKey('mode')) { $changes.mode } else { 'global' }
+                if ($LASTEXITCODE -or !$status.ready -or $status.mode -ne $expected) { throw "运行快照未使用预期模式 $expected" }
+                if ($changes.ContainsKey('selected')) {
+                    $savedStrategy = & $cli desktop profile | ConvertFrom-Json
+                    if ($LASTEXITCODE -or $savedStrategy.selected -ne $changes.selected) { throw '单独切换全局出口未保存' }
+                }
+            }
         } finally {
             & $cli desktop stop
             if ($null -ne $originalRules) { [IO.File]::WriteAllText($corpPath,$originalRules) }
@@ -118,7 +133,7 @@ if ($SharedDesktop) {
     foreach ($process in $owner) {
         if (!$process.WaitForExit(20000)) { throw '关闭宿主后控制进程未退出' }
     }
-    Copy-Item "$bundle/profile.default.json" $profilePath -Force
+    [IO.File]::WriteAllText($profilePath, $initialText)
 }
 $base = Get-Content $profilePath -Raw | ConvertFrom-Json
 foreach ($mode in @('mixed','system','tun')) {

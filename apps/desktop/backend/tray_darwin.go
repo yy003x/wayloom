@@ -69,13 +69,18 @@ func runHostCommand(dir string, args []string) (int, bool) {
 	if len(args) != 1 || args[0] != "--stop-for-quit" {
 		return 0, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
+	ctx := context.Background()
 	client := backendClient{cli: filepath.Join(dir, "..", "Helpers", "wayloom"), lifetime: ctx, running: new(sync.RWMutex)}
 	stopped := make(chan error, 2)
 	for _, action := range []string{"force-stop", "corp-force-stop"} {
 		go func() {
-			_, err := client.run(ctx, action, nil)
+			cleanup := ctx
+			if action == "corp-force-stop" {
+				var cancel context.CancelFunc
+				cleanup, cancel = context.WithTimeout(ctx, 45*time.Second)
+				defer cancel()
+			}
+			_, err := client.run(cleanup, action, nil)
 			if err != nil {
 				err = fmt.Errorf("%s: %w", action, err)
 			}

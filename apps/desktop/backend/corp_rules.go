@@ -13,7 +13,8 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-const rulesPackageURL = "https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom-rules/"
+const rulesPackageURL = "https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom-rules/stable/"
+const systemRulesFile = "system-rules.json"
 
 func (s *DesktopService) OpenCorpRules(ctx context.Context) error {
 	data, err := s.run(ctx, "corp-rules-path", nil)
@@ -36,29 +37,24 @@ func (s *DesktopService) OpenCorpRules(ctx context.Context) error {
 
 // 下载只产生预览，保存由用户确认后交给配置事务。
 func (s *DesktopService) FetchCorpRules(ctx context.Context, viaCorp bool) (string, error) {
-	return fetchGitLabRules(ctx, "stable/corplink-rules.json", "内网规则", viaCorp)
+	return fetchGitLabRules(ctx, "corplink-rules.json", "内网规则", viaCorp)
 }
 
-func (s *DesktopService) ImportSystemSettings(ctx context.Context) (json.RawMessage, error) {
-	const file = "2.0.1/system_rules.json"
-	data, err := fetchGitLabRules(ctx, file, "系统规则", false)
+func (s *DesktopService) FetchSystemRules(ctx context.Context) (string, error) {
+	data, err := fetchGitLabRules(ctx, systemRulesFile, "系统规则", false)
 	if err != nil {
 		// 部分网络只有飞连隧道能访问 GitLab。已有隧道就绪时才用它重试下载。
 		var corp struct{ State string }
 		status, statusErr := s.run(ctx, "corp-status", nil)
 		if statusErr != nil || json.Unmarshal(status, &corp) != nil || corp.State != "ready" {
-			return nil, err
+			return "", err
 		}
-		data, err = fetchGitLabRules(ctx, file, "系统规则", true)
+		data, err = fetchGitLabRules(ctx, systemRulesFile, "系统规则", true)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 	}
-	request, err := json.Marshal(map[string]json.RawMessage{"import_system_rules": json.RawMessage(data)})
-	if err != nil {
-		return nil, err
-	}
-	return s.run(ctx, "edit", request)
+	return data, nil
 }
 
 func fetchGitLabRules(ctx context.Context, file, label string, viaCorp bool) (string, error) {
@@ -80,6 +76,10 @@ func fetchGitLabRules(ctx context.Context, file, label string, viaCorp bool) (st
 		return "", fmt.Errorf("下载 GitLab %s失败：%w", label, err)
 	}
 	defer response.Body.Close()
+	// 规则包可以独立于客户端发布。远端尚无新文件名时，沿用同一 stable 包的旧文件。
+	if response.StatusCode == http.StatusNotFound && file == systemRulesFile {
+		return fetchGitLabRules(ctx, "system_rules.json", label, viaCorp)
+	}
 	if response.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("下载 GitLab %s失败：HTTP %d", label, response.StatusCode)
 	}

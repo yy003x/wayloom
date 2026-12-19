@@ -230,7 +230,7 @@ impl Controller {
         let profile = &snapshot.profile;
         let aliases = profile.service_tags();
         let mut rows = serde_json::Map::new();
-        for name in crate::config::SERVICES {
+        for name in profile.service_names() {
             let Some(target) = profile.service_target(name, &aliases) else { continue };
             let entry = match outbound_chain(&proxies, target) {
                 Ok(chain) => json!({"target":target,"chain":chain,"revision":revision}),
@@ -310,7 +310,7 @@ impl Controller {
         let (mut snapshot, state, revision) = self.desktop_selections()?;
         let service_target = input["service"].as_str().and_then(|name| {
             let aliases = snapshot.profile.service_tags();
-            crate::config::SERVICES.contains(&name).then_some(())?;
+            snapshot.profile.service_names().contains(&name).then_some(())?;
             snapshot.profile.service_target(name, &aliases).map(str::to_owned)
         });
         if snapshot.profile.service_groups.is_some() {

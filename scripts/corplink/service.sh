@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
+case "${1:-}" in start|init|reconfigure|rollback) remember_start ;; esac
 if [[ ${1:-} != --locked ]]; then locked "$0" --locked "$@"; exit; fi
 shift
 source "$root/scripts/colima.sh"
@@ -18,6 +19,8 @@ case "$1" in
         image=$(dc image inspect -f '{{.Id}}' local-proxy/corplink:local)
         record_image_selection manual "$image" ;;
     rollback)
+        remember_start
+        guard_start
         desired || fail '代理已停止或暂停，请先执行 make corplink start。'
         switch_image rollback "$(managed_id)" local-proxy/corplink corplink ;;
     stop)
@@ -28,6 +31,8 @@ case "$1" in
         stop_managed_if_running
         echo '飞连代理已停止。' ;;
     start|init|reconfigure)
+        remember_start
+        guard_start
         operation_phase '正在准备飞连配置和登录数据'
         check_legacy_proxy
         [[ ! -f $settings/colima-paused ]] || fail 'Colima 已主动停止，请先执行 make colima start。'
@@ -64,6 +69,7 @@ case "$1" in
             fi
             switch_image up "$id" local-proxy/corplink corplink
         fi
+        check_start
         touch "$settings/enabled"
         rm -f "$settings/stopped" "$control/misses"
         echo '代理已启动。SOCKS5 地址为 127.0.0.1:1080。' ;;

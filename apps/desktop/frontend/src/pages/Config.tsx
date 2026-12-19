@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Dialog, Select, Tabs } from '@mz-gui/ui-kit'
+import { Dialog, Tabs } from '@mz-gui/ui-kit'
+import { ImmediateOutletSelect } from '../components/ImmediateOutletSelect'
 import { action, call, endpoints, type Node } from '../api'
 import { ConfirmAction, EmptyState, Facts, SectionTitle, useDesk, useDraft, type ConfigView } from '../components/Workspace'
 import Import from './Import'
@@ -189,10 +190,10 @@ export default function ConfigPage({ active }: { active: boolean }) {
                   {groups.map((g) => (
                     <div className="item-card" key={g.tag}>
                       <strong>{g.label || g.tag}</strong>
-                      {g.url_test ? <span>内核自动选择 · {g.url_test.url}</span> : <Select
-                        label={(g.label || g.tag) + ' 的组内出口'} value={g.selected} disabled={busy}
+                      {g.url_test ? <span>内核自动选择 · {g.url_test.url}</span> : <ImmediateOutletSelect
+                        field="group_selections" name={g.tag}
+                        label={(g.label || g.tag) + ' 的组内出口'} value={g.selected}
                         options={g.outbounds.map(value => ({ value, label: labels.get(value) || value }))}
-                        onChange={value => perform(() => action('edit', { changes: { group_selections: { [g.tag]: value } } }), true)}
                       />}
                     </div>
                   ))}

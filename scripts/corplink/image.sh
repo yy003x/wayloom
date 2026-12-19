@@ -6,10 +6,12 @@ supports_login() {
 start_client_image() {
     local service=$1 query_state=$2 state deadline
     operation_phase '正在启动飞连容器'
+    check_start || return
     compose up -d --no-build "$service" || return
     operation_phase '等待飞连授权服务就绪'
     deadline=$((SECONDS + 90))
     while (( SECONDS < deadline )); do
+        check_start || return
         state=$("$query_state" "$service") || state=unavailable
         case "$state" in
             ready) return 0 ;;

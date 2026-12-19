@@ -23,7 +23,7 @@ namespace Wayloom {
         readonly Button corpStart;
         readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer {Interval=2000};
         bool busy,quitting,waiting,opened;
-        string saved;
+        string saved,importBase;
         static FlowLayoutPanel Row() { return new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,WrapContents=true,Padding=new Padding(5)}; }
         static Label LabelFor(string s) { return new Label {Text=s,AutoSize=true,Padding=new Padding(2,6,2,0)}; }
         Button ButtonFor(string text, Action action) {
@@ -52,7 +52,8 @@ namespace Wayloom {
                 if(editor.Text!=saved) throw new InvalidOperationException("请先保存或重新载入编辑中的配置。");
                 var obj=Runtime.Json.Deserialize<Dictionary<string,object>>(saved);
                 obj["tun"]=tun.Checked; obj["system_proxy"]=sys.Checked;
-                Job(()=>{runtime.Save(Runtime.Json.Serialize(obj)); return "入口设置已保存，下次启动生效。";},Reload);
+                string baseline=saved;
+                Job(()=>{runtime.Save(Runtime.Json.Serialize(obj),baseline); return "入口设置已保存，下次启动生效。";},Reload);
             })});
             proxy.Controls.Add(flags); proxy.Controls.Add(toolbar);
             var files=Row(); files.Controls.Add(ButtonFor("导入文件",()=>{
@@ -64,7 +65,8 @@ namespace Wayloom {
                 }
             }));
             files.Controls.Add(ButtonFor("保存配置",()=>{
-                string text=editor.Text; Job(()=>{ runtime.Save(text); return "配置已通过内核校验并保存。"; },Reload);
+                string text=editor.Text, baseline=saved, preview=importBase;
+                Job(()=>{ runtime.Save(text,baseline,preview); return "配置已通过内核校验并保存。"; },Reload);
             }));
             files.Controls.Add(ButtonFor("重新载入",()=>{ if(Discard()) Reload(); }));
             var online=Row(); online.Controls.AddRange(new Control[]{LabelFor("HTTPS 订阅"),subscription,
@@ -129,7 +131,7 @@ namespace Wayloom {
             internal PanelFooter() { Dock=DockStyle.Bottom;AutoSize=true; }
         }
         bool Discard() { return editor.Text==saved || MessageBox.Show(this,"放弃尚未保存的编辑？","Wayloom",MessageBoxButtons.YesNo)==DialogResult.Yes; }
-        void Reload() { saved=File.ReadAllText(Runtime.Profile);editor.Text=saved; }
+        void Reload() { importBase=null;saved=File.ReadAllText(Runtime.Profile);editor.Text=saved; }
         void Preview(Func<string> read) {
             if(!Discard())return;
             string result=null;
@@ -138,6 +140,7 @@ namespace Wayloom {
                 if ((bool)draft["empty_refresh"] && MessageBox.Show(this,
                     "订阅返回了空列表。是否预览移除原订阅节点的配置？","Wayloom",
                     MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
+                importBase=(string)draft["base"];
                 editor.Text=(string)draft["text"];
             });
         }

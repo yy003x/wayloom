@@ -21,7 +21,7 @@ mkdir "$stage/services"
         name=$(basename "$snapshot" .srs)
         printf '%s\n' "${name/-non-cn/-!cn}"
     done
-    jq -r '.[].rule_set[]? | select(startswith("geosite-preset-")) | sub("geosite-preset-"; "geosite-")' "$root/config/sing-box/system_rules.json"
+    jq -r '.[].rule_set[]? | select(startswith("geosite-preset-")) | sub("geosite-preset-"; "geosite-")' "$root/config/sing-box/system-rules.json"
 } | sort -u | while read -r name; do
     fetch "$site/$name.srs" "services/${name/-!cn/-non-cn}.srs"
 done

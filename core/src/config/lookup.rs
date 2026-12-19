@@ -306,8 +306,8 @@ mod tests {
         assert_eq!(summary["uses_shared_outlet"], false);
         let lookup = p.lookup("www.disneyplus.com", "tcp")?;
         let row = &summary["rule_entries"][lookup["first"].as_u64().unwrap() as usize - 1];
-        assert_eq!(row["service"], "Leisure");
-        assert_eq!(row["outbound"], "direct");
+        assert_eq!(row["service"], "Overseas");
+        assert_eq!(row["outbound"], "Overseas");
         p.routes.ordinary = serde_json::from_value(json!([{"domain":["example.org"],"outbound":"selected"}]))?;
         save(&p)?;
         let updated = ctl.desktop_profile()?;
@@ -339,6 +339,7 @@ mod tests {
         p.routes.ordinary = serde_json::from_value(json!([{"domain":["import.test"],"outbound":"Models"}]))?;
         std::fs::write(ctl.profile_location(), serde_json::to_vec(&p)?)?;
         let summary = ctl.desktop_profile()?;
+        assert_eq!(summary["profile_path"], json!(ctl.profile_location()));
         for (field, source) in [("local_rules", "personal"), ("rule_entries", "import")] {
             let rules = summary[field].as_array().unwrap();
             assert_eq!(rules.len(), 1);
@@ -349,20 +350,23 @@ mod tests {
     }
 
     #[test]
-    fn eight_services_match_products_regions_and_unclassified_targets() -> Result<()> {
+    fn five_services_match_products_verification_hosts_regions_and_fallback() -> Result<()> {
         let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
         p.service_rules = Some(serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?);
-        for name in crate::config::SERVICES {
+        assert_eq!(p.service_names(), ["Anthropic", "Models", "Mainland", "Overseas", "Other"]);
+        for name in p.service_names() {
             p.select_service(name, "direct".into())?;
         }
         let expanded = p.with_services()?;
         for (host, expected) in [
             ("api.anthropic.com", "Anthropic"), ("bridge.claudeusercontent.com", "Anthropic"),
-            ("gemini.google.com", "Models"), ("mail.google.com", "Models"), ("youtube.com", "Models"),
-            ("x.com", "Models"), ("grok.com", "Models"), ("cursor.com", "Models"), ("chatgpt.com", "Models"),
-            ("github.com", "General"), ("netflix.com", "Leisure"), ("fast.com", "Checks"),
-            ("disneyplus.com", "Leisure"), ("www.disneyplus.com", "Leisure"), ("my.disney.com", "Leisure"),
-            ("disney-plus.net", "Leisure"), ("disney.api.edge.bamgrid.com", "Leisure"), ("dssott.com", "Leisure"),
+            ("gemini.google.com", "Models"), ("mail.google.com", "Models"), ("www.google.co.jp", "Models"), ("antigravity.google","Models"),
+            ("antigravity-pa.googleapis.com","Models"), ("api.x.ai","Models"), ("grok.com", "Models"),
+            ("grok.x.com", "Models"), ("cursor.com", "Models"), ("chatgpt.com", "Models"),
+            ("api.openai.com", "Models"), ("auth.openai.com","Models"), ("codex.openai.com", "Models"),
+            ("www.apple.com","Models"), ("www.github.com","Models"), ("github.com","Models"),
+            ("www.google.com","Models"), ("www.youtube.com","Models"),
+            ("x.com", "Overseas"), ("api.github.com","Overseas"), ("netflix.com", "Overseas"),
             ("www.taobao.com", "Mainland"), ("223.5.5.5", "Mainland"), ("2400:3200::1", "Mainland"),
             ("wikipedia.org", "Overseas"), ("8.8.8.8", "Overseas"), ("2606:4700:4700::1111", "Overseas"),
             ("unlisted-7d31-wayloom.com", "Other"), ("192.0.2.42", "Other"),
@@ -375,7 +379,7 @@ mod tests {
         }
         p.select_service("Models", String::new())?;
         let expanded = p.with_services()?;
-        assert_eq!(expanded.routes.system.iter().find(|r| r.label == "OpenAI").unwrap().outbound, "direct");
+        assert_eq!(expanded.routes.system.iter().find(|r| r.rule_set.contains(&"geosite-preset-openai".into())).unwrap().outbound, "direct");
         let rules = p.service_rules.as_mut().unwrap();
         let last = rules.len() - 1;
         rules.swap(0, last);

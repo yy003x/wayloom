@@ -88,13 +88,17 @@ fn peer_uid(socket: &UnixStream) -> Result<u32> {
 
 impl Request<&Snapshot> {
     pub(super) fn call(&self) -> Result<String> {
+        self.call_with_timeout(Some(Duration::from_secs(240)))
+    }
+
+    fn call_with_timeout(&self, timeout: Option<Duration>) -> Result<String> {
         let bytes = serde_json::to_vec(self)?;
         ensure!(bytes.len() as u64 <= LIMIT, "TUN 配置超过大小限制");
         let mut socket = UnixStream::connect(SOCKET).context("专用后台服务未连接")?;
         ensure!(peer_uid(&socket)? == 0, "后台服务身份异常");
         socket.set_write_timeout(Some(Duration::from_secs(5)))?;
         // 包括候选 TUN 的就绪、最多四条业务探测和原配置恢复。
-        socket.set_read_timeout(Some(Duration::from_secs(240)))?;
+        socket.set_read_timeout(timeout)?;
         socket.write_all(&bytes)?;
         socket.shutdown(Shutdown::Write)?;
         let reply: Result<String, String> = serde_json::from_reader(socket)?;
@@ -206,6 +210,11 @@ pub(crate) fn ensure_installed() -> Result<()> {
 
 pub fn ready() -> Result<()> {
     Request::Build.call().map(|_| ())
+}
+
+pub(super) fn wait_for_pending_changes() -> Result<()> {
+    // 后台串行执行启动、业务探测及回滚。窗口退出后仍须等到这些请求结束，再采集路由。
+    Request::Build.call_with_timeout(None).map(|_| ())
 }
 
 pub(crate) fn prepare_tun() -> Result<()> {

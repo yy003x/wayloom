@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ThemeProvider } from '@mz-gui/ui-kit'
 import { action, call, describe, tunCloseResult, type Preferences, type Profile, type Status } from './api'
-import { Context, type Collection, type ConfigView, type NodeEditorTarget, type RulesView } from './components/Workspace'
+import { Context, type Collection, type ConfigView, type EditorMode, type NodeEditorTarget, type RulesView } from './components/Workspace'
 import { ModePage } from './pages/Profile'
 import { SettingsPage } from './pages/Settings'
 import { ProxyPage, ProxyActions } from './pages/Proxy'
@@ -76,6 +76,7 @@ export default function App() {
   const [lookupNetwork, setLookupNetwork] = useState('tcp')
   const [domainQuery, setDomainQuery] = useState('')
   const [editorCollection, setEditorCollection] = useState<Collection>('nodes')
+  const [editorMode, setEditorMode] = useState<EditorMode>('form')
   const [nodeTarget, setNodeTarget] = useState<NodeEditorTarget>()
   const [collapsed, setCollapsed] = useState(false)
   const visible = useWindowVisible()
@@ -112,7 +113,7 @@ export default function App() {
       call<Profile>('GetProfile')
         .then(setProfile)
         .catch((e) => {
-          setProfile(undefined)
+          if (!drafts.current.size) setProfile(undefined)
           throw e
         }),
       action<Status>('status')
@@ -323,7 +324,8 @@ export default function App() {
             if (collection) setEditorCollection(collection)
             setNodeTarget(node)
             if (node) main.current?.scrollTo({ top: 0 })
-            setConfigView(view)
+            if (view === 'json') setEditorMode('json')
+            setConfigView(view === 'json' ? 'editor' : view)
             select('config')
           }
         }}
@@ -351,46 +353,47 @@ export default function App() {
               </div>
               {page === 'proxy' && <ProxyActions />}
             </header>
-            {profile?.pending_service_migration && !(page === 'rules' && rulesView === 'services') && (
-              <div className="feedback" role="alert">
-                <span>旧版服务分流等待确认。订阅可以刷新节点，规则模式将在确认后应用。</span>
-                <button onClick={() => { setRulesView('services'); select('rules') }}>查看迁移选项</button>
-              </div>
-            )}
-            {operation && (
-              <div className="feedback">
-                <progress className="operation-progress" aria-label="操作进行中" />
-                <span role="status">{error || (operation.stopping ? '正在强制停止并清理' : operation.phase)}</span>
-                <span>已用 {operation.seconds} 秒</span>
-                <button disabled={operation.stopping} onClick={() =>
-                  void call('CancelOperation', operation.id).catch(e => setError(describe(e)))
-                }>强制停止</button>
-              </div>
-            )}
-            {!operation && (error || notice || busy || dirty) && (
-              <div
-                className={'feedback' + (error ? ' error' : '')}
-                role={error ? 'alert' : 'status'}
-              >
-                <Icon name={error ? 'exclamation-triangle' : 'info-circle'} />
-                <span>
-                  {[error || notice || tunCloseProgress || (busy && '操作进行中'), dirty && '有未保存的编辑']
-                    .filter(Boolean)
-                    .join(' · ')}
-                </span>
-                {(error || notice) && (
-                  <button
-                    aria-label="关闭提示"
-                    onClick={() => {
-                      setError('')
-                      setNotice('')
-                    }}
-                  >
-                    <Icon name="x-lg" size={12} />
-                  </button>
-                )}
-              </div>
-            )}
+            <div className="feedback-stack">
+              {profile?.pending_service_migration && !(page === 'rules' && rulesView === 'services') && (
+                <div className="feedback" role="alert">
+                  <button onClick={() => { setRulesView('services'); select('rules') }}>确认服务规则</button>
+                </div>
+              )}
+              {operation && (
+                <div className="feedback">
+                  <progress className="operation-progress" aria-label="操作进行中" />
+                  <span role="status">{operation.stopping ? '正在强制停止并清理' : operation.phase}</span>
+                  <span>已用 {operation.seconds} 秒</span>
+                  <button disabled={operation.stopping} onClick={() =>
+                    void call('CancelOperation', operation.id).catch(e => setError(describe(e)))
+                  }>强制停止</button>
+                </div>
+              )}
+              {(error || (!operation && (notice || busy || dirty))) && (
+                <div
+                  className={'feedback' + (error ? ' error' : '')}
+                  role={error ? 'alert' : 'status'}
+                >
+                  <Icon name={error ? 'exclamation-triangle' : 'info-circle'} />
+                  <span>
+                    {[error || notice || tunCloseProgress || (busy && '操作进行中'), dirty && '有未保存的编辑']
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                  {(error || notice) && (
+                    <button
+                      aria-label="关闭提示"
+                      onClick={() => {
+                        setError('')
+                        setNotice('')
+                      }}
+                    >
+                      <Icon name="x-lg" size={12} />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
             {visited.map((k) => {
               const View = views[k]
               return (
@@ -403,6 +406,8 @@ export default function App() {
               active={visible && ((page === 'config' && configView === 'editor') ||
                 (page === 'rules' && rulesView === 'personal'))}
               collection={page === 'rules' ? 'rules' : editorCollection}
+              mode={editorMode}
+              setMode={setEditorMode}
               nodeTarget={page === 'config' ? nodeTarget : undefined}
               onClose={() => page === 'rules' ? setRulesView('overview') : setConfigView('overview')}
             />

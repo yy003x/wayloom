@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { Select } from '@mz-gui/ui-kit'
-import { action, configuredPath, endpoints, modes, type Mode } from '../api'
+import { action, configuredPath, describe, endpoints, modes, type Mode } from '../api'
 import { Facts, SectionTitle, useDesk, useDraft } from '../components/Workspace'
 import { Icon, IconTile } from '../components/Icon'
 
 export function ModePage() {
-  const { profile: p, status, busy, perform } = useDesk()
+  const { profile: p, status, busy, perform, reload } = useDesk()
   const [pendingMode, setPendingMode] = useState<Mode>()
   const [pendingOutlet, setPendingOutlet] = useState<string>()
   const mode = pendingMode ?? p?.mode
@@ -17,7 +17,8 @@ export function ModePage() {
   useDraft('routing-policy', changed)
   if (!p) return null
   const outlets = endpoints(p)
-  const missingOutlet = showOutlet && !outlets.some((o) => o.value === selected)
+  const selectedOption = outlets.find((option) => option.value === selected)
+  const missingOutlet = showOutlet && !selectedOption
   function reset() {
     setPendingMode(undefined)
     setPendingOutlet(undefined)
@@ -31,15 +32,18 @@ export function ModePage() {
     void perform(async () => {
       const message = await action<string>('edit', { changes })
       reset()
-      return message
-    }, true)
+      const current = await reload().catch((error) => {
+        throw new Error(`${message}，刷新状态失败：${describe(error)}`)
+      })
+      return current.state === 'stopped' ? '策略已保存，下次启动生效' : message
+    })
   }
   return (
     <>
       <section>
         <SectionTitle
           title="路由策略"
-          subtitle="选择模式和出口后，点击「应用策略」生效。"
+          subtitle="模式和出口可一起调整。点击「应用策略」后生效，代理已停止时将在下次启动生效。"
           icon="signpost-split"
           tone="violet"
         />
@@ -81,11 +85,17 @@ export function ModePage() {
         </div>
         <Facts
           items={{
-            当前运行模式: status?.ready && status.mode ? modes[status.mode] : '—',
-            ...(p.mode === 'rule' ? { 分流未命中出口: configuredPath(p, p.fallback) } : {})
+            当前运行: status?.ready && status.mode ? modes[status.mode] :
+              status?.state === 'stopped' ? '代理已停止' : '待确认',
+            ...(!status?.ready && { 已保存模式: modes[p.mode] }),
+            ...(p.mode === 'rule' && { 已保存的兜底出口: configuredPath(p, p.fallback) }),
+            ...(outletChanged && { 已保存的策略出口: outlets.find((o) => o.value === p.selected)?.label ?? p.selected }),
+            ...(modeChanged && pendingMode && { 待应用模式: modes[pendingMode] }),
+            ...(changed && showOutlet && { 待应用出口: selectedOption?.label ?? selected ?? '待选择' })
           }}
         />
         {showOutlet && <Select
+          id="policy-outlet"
           label={mode === 'global' ? '全局代理出口' : '规则共用出口'}
           value={selected ?? p.selected}
           options={outlets}

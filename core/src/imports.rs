@@ -213,7 +213,7 @@ impl Controller {
         current.stabilize_service_rules();
         let mut issues = Vec::new();
         if current.pending_service_migration() && !req.refresh {
-            issues.push("请先在「分流规则 → 系统服务」确认旧版服务分流，再导入新配置".into());
+            issues.push("请先在「分流规则 → 系统服务」确认服务规则，再导入新配置".into());
         }
         let doc: Value =
             serde_yaml_ng::from_str(req.data.trim_start_matches('\u{feff}')).map_err(|e| {
@@ -242,7 +242,9 @@ impl Controller {
             req.template
         };
         let mut p = if native {
-            serde_json::from_value::<Profile>(doc)
+            // 导入磁盘上的个人文件时，固定引用沿用本机的系统分类；分享文件自带完整分类。
+            let input = self.resolve_service_file(serde_json::to_string(&doc)?)?;
+            serde_json::from_str::<Profile>(&input)
                 .map_err(|_| anyhow::anyhow!("Wayloom 配置字段无效"))?
         } else {
             let mut p = clash::convert(&doc, policy == Template::Original, &mut issues)?;
@@ -288,15 +290,16 @@ impl Controller {
             policy == Template::Original && was_nodes_only && p.mode.is_rule();
         let has_service_routes = current.service_groups.as_ref().is_some_and(|pins| {
             current.service_rules.iter().flatten().any(|r| {
-                current.service_default(&r.outbound).is_some()
-                    || pins.get(&r.outbound).is_some_and(|tag| {
-                        p.is_service_outlet(&r.outbound, tag)
+                let service = r.service_id();
+                current.service_default(service).is_some()
+                    || pins.get(service).is_some_and(|tag| {
+                        p.is_service_outlet(service, tag)
                             || (req.refresh
                                 && current
                                     .subscription
                                     .as_ref()
                                     .is_some_and(|s| !s.nodes.contains(tag) && !s.groups.contains(tag))
-                                && current.is_service_outlet(&r.outbound, tag))
+                                && current.is_service_outlet(service, tag))
                     })
             })
         });
@@ -664,7 +667,7 @@ impl Controller {
         crate::private_write(
             path,
             &serde_json::to_vec(&json!({
-                "text": serde_json::to_string_pretty(&c.profile)?, "empty_refresh": c.empty_refresh
+                "text": serde_json::to_string_pretty(&c.profile)?, "empty_refresh": c.empty_refresh, "base": c.base
             }))?,
         )
     }
@@ -677,7 +680,7 @@ impl Controller {
             Self::overlay_corp(&mut check, &self.corp_path())?;
             self.check_import_candidate(&check)?;
             return self.with_saved_profile(Some(&profile), || {
-                Ok("配置已保存，确认旧版服务分流后应用".into())
+                Ok("配置已保存，确认服务规则后生效".into())
             });
         }
         self.apply_profile(
@@ -789,7 +792,7 @@ mod tests {
                     .routes
                     .system
                     .iter()
-                    .any(|r| r.label == "OpenAI" && r.outbound == base_final)
+                    .any(|r| r.domain_suffix.iter().any(|domain| domain == "openai.com") && r.outbound == base_final)
             );
             if other.is_empty() {
                 assert_eq!(resolved.effective_fallback(), "selected");
@@ -797,7 +800,7 @@ mod tests {
                 assert_eq!(preview["selection_default"], "west");
             } else {
                 assert_eq!(resolved.effective_fallback(), "wayloom-Other-1");
-                assert_eq!(preview["fallback"], "Other");
+                assert_eq!(preview["fallback"], "其他");
                 assert!(
                     preview["selection_default"].is_null() && preview["selection_live"].is_null()
                 );
@@ -1082,9 +1085,9 @@ mod tests {
         );
         imported.select_service("Models", "east".into())?;
         imported.select_service("Overseas", "Home".into())?;
-        assert!(imported.select_service("Checks", "Home".into()).is_err());
-        imported.select_service("Checks", "west".into())?;
-        imported.select_service("Checks", "direct".into())?;
+        assert!(imported.select_service("大陆网站", "Home".into()).is_err());
+        imported.select_service("大陆网站", "west".into())?;
+        imported.select_service("大陆网站", "direct".into())?;
         private_write(c.profile_location(), &serde_json::to_vec(&imported)?)?;
         let shown = c.desktop_profile()?;
         assert_eq!(shown["service_entries"][1]["node"], "east");
@@ -1096,7 +1099,7 @@ mod tests {
         assert!(candidate.issues.is_empty(), "{:?}", candidate.issues);
         assert_eq!(
             candidate.profile.service_groups.as_ref().unwrap(),
-            &BTreeMap::from([("Checks".into(), "direct".into()), ("Overseas".into(), "Home".into())])
+            &BTreeMap::from([("Mainland".into(), "direct".into()), ("Overseas".into(), "Home".into())])
         );
         assert_eq!(candidate.profile.default_selection(), "Home");
         c.check_import_profile(&candidate.profile)

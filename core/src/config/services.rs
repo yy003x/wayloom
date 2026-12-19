@@ -5,16 +5,57 @@ use std::{
     collections::{BTreeMap, HashSet},
 };
 
-pub(crate) const SERVICES: [&str; 8] = [
-    "Anthropic",
-    "Models",
-    "General",
-    "Leisure",
-    "Checks",
-    "Mainland",
-    "Overseas",
-    "Other",
+const SERVICES: [(&str, &str); 5] = [
+    ("Anthropic", "Anthropic"),
+    ("Models", "AI 模型"),
+    ("Mainland", "大陆网站"),
+    ("Overseas", "海外网站"),
+    ("Other", "其他"),
 ];
+const RETIRED: [(&str, &str); 3] = [
+    ("General", "通用服务"),
+    ("Leisure", "休闲娱乐"),
+    ("Checks", "网络验证"),
+];
+
+fn service_info(name: &str) -> Option<(&'static str, &'static str)> {
+    SERVICES
+        .into_iter()
+        .chain(RETIRED)
+        .find(|&(id, label)| name == id || name == label)
+}
+
+pub(crate) fn service_label(name: &str) -> &str {
+    service_info(name).map_or(name, |(_, label)| label)
+}
+
+fn service_id(name: &str) -> &str {
+    service_info(name).map_or(name, |(id, _)| id)
+}
+
+pub(super) fn read_pins<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<BTreeMap<String, String>>, D::Error> {
+    use serde::Deserialize;
+    let Some(raw) = Option::<BTreeMap<String, String>>::deserialize(de)? else {
+        return Ok(None);
+    };
+    let mut pins = BTreeMap::new();
+    for (name, target) in raw {
+        if pins.insert(service_id(&name).to_owned(), target).is_some() {
+            return Err(serde::de::Error::custom(format!(
+                "服务组 {name} 重复指定出口"
+            )));
+        }
+    }
+    Ok(Some(pins))
+}
+
+impl Rule {
+    pub(crate) fn service_id(&self) -> &str {
+        service_id(&self.outbound)
+    }
+}
 
 fn free_tag(used: &mut HashSet<String>, name: &str) -> String {
     if used.insert(name.into()) {
@@ -30,6 +71,89 @@ fn free_tag(used: &mut HashSet<String>, name: &str) -> String {
 }
 
 impl Profile {
+    pub(crate) fn service_names(&self) -> Vec<&'static str> {
+        SERVICES
+            .into_iter()
+            .chain(RETIRED.into_iter().filter(|(id, _)| {
+                self.service_groups
+                    .as_ref()
+                    .is_some_and(|pins| pins.contains_key(*id))
+                    || self
+                        .service_rules
+                        .iter()
+                        .flatten()
+                        .any(|r| r.service_id() == *id)
+            }))
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    pub(crate) fn import_service_rules(&mut self, rules: Vec<Rule>) {
+        self.enable_service_groups();
+        let tags = self.service_tags();
+        let removed: Vec<_> = RETIRED
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| !rules.iter().any(|rule| rule.service_id() == *id))
+            .collect();
+        // 旧选择器也可能是个人出口组成员或兜底。仅替换旧配置实际生成的标签，以免改写同名节点。
+        let pinned: BTreeMap<_, _> = removed
+            .iter()
+            .filter_map(|&id| {
+                Some((
+                    tags[id].as_str(),
+                    self.service_groups.as_ref()?.get(id)?.clone(),
+                ))
+            })
+            .collect();
+        if let Some(node) = pinned.get(self.fallback.as_str()) {
+            self.fallback.clone_from(node);
+        }
+        for group in &mut self.groups {
+            if let Some(node) = pinned.get(group.selected.as_str()) {
+                group.selected.clone_from(node);
+            }
+            if group
+                .outbounds
+                .iter()
+                .any(|tag| pinned.contains_key(tag.as_str()))
+            {
+                let mut seen = HashSet::new();
+                group.outbounds.retain_mut(|tag| {
+                    if let Some(node) = pinned.get(tag.as_str()) {
+                        tag.clone_from(node);
+                    }
+                    seen.insert(tag.clone())
+                });
+            }
+        }
+        for id in removed {
+            let target = pinned
+                .get(tags[id].as_str())
+                .cloned()
+                .or_else(|| self.service_default(id).map(str::to_owned))
+                .or_else(|| {
+                    rules
+                        .last()
+                        .filter(|r| r.service_id() == "Other")
+                        .map(|_| self.fallback.clone())
+                });
+            if let Some(target) = target {
+                for rule in self.routes.ordered_mut() {
+                    if rule.outbound == tags[id]
+                        || rule.outbound.strip_prefix("service:").map(service_id) == Some(id)
+                    {
+                        rule.outbound.clone_from(&target);
+                    }
+                }
+            }
+            if let Some(pins) = &mut self.service_groups {
+                pins.remove(id);
+            }
+        }
+        self.service_rules = Some(rules);
+    }
+
     pub fn has_service_rules(&self) -> bool {
         self.service_rules
             .as_ref()
@@ -61,7 +185,8 @@ impl Profile {
             .collect();
         SERVICES
             .into_iter()
-            .map(|name| (name, free_tag(&mut used, name)))
+            .chain(RETIRED)
+            .map(|(name, _)| (name, free_tag(&mut used, name)))
             .collect()
     }
 
@@ -125,7 +250,7 @@ impl Profile {
         self.service_rules
             .as_ref()?
             .last()
-            .filter(|r| r.outbound == "Other")?;
+            .filter(|r| r.service_id() == "Other")?;
         Some(match name {
             "Mainland" => "direct",
             "Overseas" => self
@@ -168,19 +293,19 @@ impl Profile {
             let mut regional = false;
             for (i, rule) in rules.iter().enumerate() {
                 ensure!(
-                    SERVICES.contains(&rule.outbound.as_str())
+                    service_info(&rule.outbound).is_some()
                         && matches!(rule.action.as_deref(), None | Some("route"))
                         && rule.corplink_rules_tag.is_none(),
                     "第 {} 条必须指定服务名称，直连在服务出口中设置，拒绝在个人规则中设置",
                     i + 1
                 );
-                match rule.outbound.as_str() {
+                match rule.service_id() {
                     "Other" => {
                         ensure!(
                             i + 1 == rules.len()
                                 && !rule.has_conditions()
                                 && rule.no_resolve.is_none(),
-                            "Other 必须是分类文件末尾唯一一条无条件的兜底规则"
+                            "「其他」必须是分类文件末尾唯一一条无条件的兜底规则"
                         );
                         continue;
                     }
@@ -196,8 +321,8 @@ impl Profile {
                 }
             }
             ensure!(
-                !regional || rules.last().is_some_and(|r| r.outbound == "Other"),
-                "地区分类需要末尾的 Other 规则"
+                !regional || rules.last().is_some_and(|r| r.service_id() == "Other"),
+                "地区分类需要末尾的「其他」规则"
             );
         }
         let Some(pins) = &self.service_groups else {
@@ -205,9 +330,9 @@ impl Profile {
         };
         ensure!(
             pins.iter()
-                .all(|(name, outlet)| SERVICES.contains(&name.as_str())
+                .all(|(name, outlet)| service_info(name).is_some()
                     && self.is_service_outlet(name, outlet)),
-            "服务出口必须是直连或非飞连节点，Overseas 也可使用个人出口组"
+            "服务出口必须是直连或非飞连节点，海外网站也可使用个人出口组"
         );
         let mut p = self.clone();
         p.service_groups = None;
@@ -243,7 +368,7 @@ impl Profile {
         for (name, outlet) in pins {
             p.groups.push(Group {
                 tag: aliases[name.as_str()].clone(),
-                label: name.clone(),
+                label: service_label(name).to_owned(),
                 outbounds: vec![outlet.clone()],
                 selected: outlet.clone(),
                 url_test: None,
@@ -256,7 +381,7 @@ impl Profile {
         for (index, rule) in p.routes.ordered_mut().enumerate() {
             if let Some(name) = rule.outbound.strip_prefix("service:") {
                 let tag = aliases
-                    .get(name)
+                    .get(service_id(name))
                     .ok_or_else(|| anyhow::anyhow!("未知服务组 {name}"))?;
                 rule.outbound.clone_from(tag);
             }
@@ -293,10 +418,10 @@ impl Profile {
             index += 1;
         }
         for (rule, target) in self.service_routes(&aliases) {
-            if rule.outbound == "Other" {
+            if rule.service_id() == "Other" {
                 p.fallback = target.into();
             } else {
-                record_service(index, &rule.outbound, true);
+                record_service(index, rule.service_id(), true);
                 index += 1;
                 p.routes.system.push(Rule {
                     outbound: target.into(),
@@ -312,14 +437,15 @@ impl Profile {
         aliases: &'a BTreeMap<&str, String>,
     ) -> impl DoubleEndedIterator<Item = (&'a Rule, &'a str)> {
         self.service_rules.iter().flatten().filter_map(move |rule| {
-            self.service_target(&rule.outbound, aliases)
+            self.service_target(rule.service_id(), aliases)
                 .map(|target| (rule, target))
         })
     }
 
     pub(crate) fn select_service(&mut self, service: &str, node: String) -> Result<()> {
+        let service = service_id(service);
         ensure!(
-            SERVICES.contains(&service) && self.service_groups.is_some(),
+            self.service_names().contains(&service) && self.service_groups.is_some(),
             "未知服务组"
         );
         ensure!(

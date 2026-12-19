@@ -180,9 +180,6 @@ export default function Import() {
               <p>运行时出口 · {pending.preview.selection_live || pending.preview.selection_note}</p>
             )}
             {applyError && <p role="alert">{applyError}</p>}
-            {pending.preview.pending_service_migration && (
-              <p role="status">这份配置使用旧版服务分类。可以先保存配置，在「分流规则 → 系统服务」确认后应用。</p>
-            )}
             {pending.preview.empty_refresh && (
               <p role="alert">订阅返回了空列表。继续将移除该订阅的已有节点。</p>
             )}
@@ -221,7 +218,7 @@ export default function Import() {
                 disabled={busy || !!applyError || pending.preview.issues.length > 0}
                 onClick={() => perform(apply, true)}
               >
-                {pending.preview.empty_refresh ? '确认移除订阅节点' : '应用配置'}
+                {pending.preview.empty_refresh ? '确认移除订阅节点' : pending.preview.pending_service_migration ? '保存配置' : '应用配置'}
               </button>
             </div>
           </>

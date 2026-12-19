@@ -31,6 +31,33 @@ umask 077
 
 fail() { echo "$*" >&2; exit 1; }
 docker_context=colima
+bounded_command() { /usr/bin/perl "$root/scripts/corplink/bounded-command.pl" 3 "$@"; }
+
+# 首次进入启动命令时记住停止代次，等待锁、导入镜像及嵌套脚本都沿用同一次请求。
+generation_file="${CORPLINK_STATE_DIR:-$docker_root}/force-stop-generation"
+stop_generation() {
+    if [[ -f $generation_file ]]; then cat "$generation_file"; else printf '0'; fi
+}
+remember_start() {
+    if [[ -z ${WAYLOOM_START_GENERATION:-} ]]; then
+        WAYLOOM_START_GENERATION=$(stop_generation) || return
+        export WAYLOOM_START_GENERATION
+    fi
+}
+check_start() {
+    local current
+    [[ -n ${WAYLOOM_START_GENERATION:-} ]] || return 0
+    current=$(stop_generation) || return
+    [[ $current == "$WAYLOOM_START_GENERATION" ]] || { echo '启动期间已请求强制停止。' >&2; return 1; }
+}
+guard_start() {
+    check_start || return 1
+    if [[ -z ${WAYLOOM_START_GUARDED:-} ]]; then
+        export WAYLOOM_START_GUARDED=1
+        # 若停止发生在 compose up 或写 enabled 的瞬间，仍由原持锁者收回副作用。
+        trap 'if ! check_start; then /bin/bash "$root/scripts/corplink/stack.sh" --locked force-stop; exit 1; fi' EXIT
+    fi
+}
 dc() { docker --context "$docker_context" "$@"; }
 compose_file() {
     local file=$1
@@ -102,26 +129,33 @@ password_id() {
         else "" end' "$1"
 }
 
-legacy_colima() {
+legacy_environment() {
     COLIMA_HOME="$HOME/.colima" LIMA_HOME="$HOME/.colima/_lima" COLIMA_CACHE_HOME="$HOME/.cache/colima" \
-        DOCKER_CONFIG="$WAYLOOM_CALLER_DOCKER_CONFIG" colima "$@"
+        DOCKER_CONFIG="$WAYLOOM_CALLER_DOCKER_CONFIG" "$@"
 }
+legacy_colima() { legacy_environment colima "$@"; }
 
 # 升级前仍在旧实例运行的代理占用相同的宿主端口，不能把专用实例的空状态报为已停止。
 check_legacy_proxy() {
     local socket="$HOME/.colima/default/docker.sock" state id mount
     local legacy_data="$HOME/.config/wayloom/corplink"
     local client=(docker --host "unix://$socket")
+    local list=(colima list --json) stop=(stop)
     [[ -S $socket && ! $socket -ef $COLIMA_HOME/default/docker.sock ]] || return 0
-    state=$(legacy_colima list --json | jq -rs 'map(select(.name=="default")) | .[0].status // "Absent"') || return 1
+    if [[ ${1:-} == force-stop ]]; then
+        client=(bounded_command "${client[@]}")
+        list=(bounded_command "${list[@]}")
+        stop=(stop --timeout 0)
+    fi
+    state=$(legacy_environment "${list[@]}" | jq -rs 'map(select(.name=="default")) | .[0].status // "Absent"') || return 1
     [[ $state == Running ]] || return 0
     id=$("${client[@]}" ps -q --filter "name=^/${name}$" \
         --filter label=com.docker.compose.project=local-proxy --filter label=com.docker.compose.service=corplink) || return 1
     [[ -n $id ]] || return 0
-    [[ ${1:-} == stop ]] || fail 'Colima default 实例中的飞连仍在运行。请先执行 make corplink stop 或在启动它的面板中停止飞连。'
+    [[ ${1:-} == stop || ${1:-} == force-stop ]] || fail 'Colima default 实例中的飞连仍在运行。请先执行 make corplink stop 或在启动它的面板中停止飞连。'
     mount=$("${client[@]}" inspect -f '{{range .Mounts}}{{if and (eq .Type "bind") (eq .Destination "/data")}}{{.Source}}{{end}}{{end}}' "$id") || return 1
     [[ $mount -ef $legacy_data || $mount -ef $CORPLINK_DATA_DIR ]] || fail '飞连容器使用其他数据目录，请在启动它的面板中停止。'
-    "${client[@]}" stop "$id" >/dev/null
+    "${client[@]}" "${stop[@]}" "$id" >/dev/null
 }
 
 # 旧虚拟机可能运行其他项目。只从已运行的旧来宾传送当前企业引用的一份凭据。

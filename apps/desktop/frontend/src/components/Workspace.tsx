@@ -5,6 +5,7 @@ import type { Page } from './Navigation'
 import type { Preferences, Profile, Status } from '../api'
 
 export type ConfigView = 'overview' | 'editor' | 'import'
+export type EditorMode = 'form' | 'json'
 export type Collection = 'nodes' | 'groups' | 'rules'
 export type NodeEditorTarget = { tag: string } | { add: true }
 export type RulesView = 'overview' | 'services' | 'personal'
@@ -16,7 +17,7 @@ export interface Workspace {
   configView: ConfigView
   rulesView: RulesView
   setRulesView: (view: RulesView) => void
-  openConfig: (view: ConfigView, collection?: Collection, node?: NodeEditorTarget) => void
+  openConfig: (view: ConfigView | 'json', collection?: Collection, node?: NodeEditorTarget) => void
   profile?: Profile
   status?: Status
   prefs: Preferences

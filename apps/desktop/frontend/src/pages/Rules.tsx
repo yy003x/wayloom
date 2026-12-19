@@ -21,6 +21,7 @@ interface OverviewRow {
   layer: typeof layers[number]
   title: string
   service: string
+  serviceLabel: string
   criteria: string
   outlet: string
   path: string
@@ -51,7 +52,7 @@ function RuleLayer({ name, rows, total, range, searching, result }: {
             <details className="rule-item">
               <summary>
                 <span className="rule-rank">#{r.priority}</span>
-                <span><strong>{r.title}</strong>{r.service && <small>{r.service}</small>}</span>
+                <span><strong>{r.title}</strong>{r.serviceLabel && <small>{r.serviceLabel}</small>}</span>
                 <span className="rule-destination">{r.path}</span>
                 {result && <small className={r.priority === result.first && !result.uncertain ? 'rule-winner' : ''}>{verdict(r.priority)}</small>}
               </summary>
@@ -72,7 +73,7 @@ export default function RulesPage({ active }: { active: boolean }) {
       { value: 'overview', label: '规则总览' }, { value: 'services', label: '系统服务' }, { value: 'personal', label: '个人规则' }
     ]} />
     <RuleOverview active={active && view === 'overview'} />
-    {active && view === 'services' && profile && <ServiceRules key={profile.revision} profile={profile} ready={!!status?.ready} />}
+    {profile && <ServiceRules active={active && view === 'services'} profile={profile} ready={!!status?.ready} />}
   </>
 }
 
@@ -84,6 +85,7 @@ function RuleOverview({ active }: { active: boolean }) {
     setDomainQuery,
     lookupNetwork: network,
     setLookupNetwork: setNetwork,
+    openConfig,
     navigate
   } = useDesk()
   const [group, setGroup] = useState('')
@@ -123,6 +125,8 @@ function RuleOverview({ active }: { active: boolean }) {
   if (!p || !active) return null
   const answer = lookup?.key === key ? lookup : undefined
   const result = answer?.result
+  const serviceLabels = new Map(p.service_entries.map((s) => [s.name, s.label]))
+  const serviceLabel = (id: string) => serviceLabels.get(id) || id
   const matches = new Map(result?.matches.map((m) => [m.priority, m.certain]))
   const outletOptions = new Map<string, string>()
   function outletPath(tag: string) {
@@ -144,7 +148,7 @@ function RuleOverview({ active }: { active: boolean }) {
     else if (service === 'Mainland' || service === 'Overseas') layer = '地区分类'
     else layer = '系统产品分类'
     return { priority: i + 1, layer, title: String(r.label || '分流规则'), service,
-      criteria: ruleCriteria(r), outlet, path: outletPath(outlet) }
+      serviceLabel: serviceLabel(service), criteria: ruleCriteria(r), outlet, path: outletPath(outlet) }
   })
   const first = result?.first ? ordered[result.first - 1] : undefined
   const preceding = result?.matches.filter((hit) => !hit.certain &&
@@ -154,7 +158,7 @@ function RuleOverview({ active }: { active: boolean }) {
   const otherPin = p.service_entries.find((s) => s.name === 'Other' && s.tag === p.fallback)?.node
   const fallbackTag = otherPin || p.fallback
   const fallbackPath = outletPath(fallbackTag)
-  const fallbackName = other ? 'Other · 兜底出口' : '兜底出口'
+  const fallbackName = other ? serviceLabel('Other') + ' · 兜底出口' : '兜底出口'
   const service = first?.service || p.service_entries.find((s) => s.tag === result?.outlet)?.name ||
     (!first && result?.mode === 'rule' && other ? 'Other' : '')
   const facts: Record<string, string> = {}
@@ -163,10 +167,10 @@ function RuleOverview({ active }: { active: boolean }) {
     facts['匹配规则'] = first ? '#' + first.priority + ' ' + first.title
       : result.mode === 'rule' ? '使用兜底出口' : modes[result.mode]
     if (first) facts['规则来源'] = first.layer
-    if (service) facts['服务组'] = service
+    if (service) facts['服务组'] = serviceLabel(service)
     const path = result.outlet ? configuredPath(p, result.outlet) : '拒绝连接'
     facts['配置转发路径'] = service && result.outlet && p.service_entries.find((s) => s.name === service)?.tag !== result.outlet
-      ? service + ' → ' + path : path
+      ? serviceLabel(service) + ' → ' + path : path
   }
   const services = new Set(ordered.map((r) => r.service).filter(Boolean))
   if (other) services.add('Other')
@@ -174,7 +178,7 @@ function RuleOverview({ active }: { active: boolean }) {
   const visible = ordered.filter((r) =>
     (!ruleQuery || matches.has(r.priority)) &&
     (!group || group === 'outlet:' + r.outlet || group === 'service:' + r.service) &&
-    (!needle || [r.title, r.service, r.criteria, r.outlet, r.path, r.layer, '#' + r.priority]
+    (!needle || [r.title, r.serviceLabel, r.service, r.criteria, r.outlet, r.path, r.layer, '#' + r.priority]
       .some((s) => s.toLowerCase().includes(needle)))
   )
   const showFallback = p.mode === 'rule' && (!ruleQuery || (!!result && !first)) &&
@@ -222,8 +226,14 @@ function RuleOverview({ active }: { active: boolean }) {
 
       <section>
         <SectionTitle title="规则优先级" icon="card-list"
-          subtitle={p.mode === 'rule' ? '从上往下匹配，首条命中决定出口。展开来源查看规则和条件。'
+          subtitle={p.mode === 'rule' ? '个人规则 → 飞连内网 → 普通导入 → 模板 → 系统服务。按顺序匹配，首条命中决定出口。'
             : modes[p.mode] + '模式已跳过以下规则。'} />
+        <div className="row rule-profile">
+          <span>个人配置文件</span>
+          <button type="button" className="link mono" title="在 JSON 编辑器中打开" onClick={() => openConfig('json')}>
+            {p.profile_path}
+          </button>
+        </div>
         <div className="row rule-filters">
           <label className="field">
             筛选规则
@@ -232,7 +242,7 @@ function RuleOverview({ active }: { active: boolean }) {
           </label>
           <Select label="按服务或出口筛选" value={group} onChange={setGroup}
             options={[{ value: '', label: '全部服务与出口' },
-              ...[...services].map((s) => ({ value: 'service:' + s, label: '服务 · ' + s })),
+              ...[...services].map((s) => ({ value: 'service:' + s, label: '服务 · ' + serviceLabel(s) })),
               ...Array.from(outletOptions, ([tag, path]) => ({ value: 'outlet:' + tag, label: '出口 · ' + path }))]} />
         </div>
         {layers.map((layer) => {

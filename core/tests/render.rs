@@ -44,14 +44,14 @@ fn imported_service_rules_use_only_assigned_nodes_or_direct() {
     assert!(fresh["route"]["rule_set"].is_null());
     check_kernel(&fresh);
     doc["service_rules"] =
-        serde_json::from_str(include_str!("../../config/sing-box/system_rules.json")).unwrap();
+        serde_json::from_str(include_str!("../../config/sing-box/system-rules.json")).unwrap();
     doc["nodes"] = json!([
         {"tag":"office","server":"192.0.2.1","port":1080},
         {"tag":"travel","server":"192.0.2.2","port":1080}
     ]);
     doc["groups"] = json!([{"tag":"Home","outbounds":["office","travel"],"selected":"travel"}]);
     doc["service_groups"] =
-        json!({"Anthropic":"office","Models":"direct","General":"travel","Checks":"direct","Other":"travel"});
+        json!({"Anthropic":"office","AI 模型":"direct","大陆网站":"direct","海外网站":"travel","其他":"travel"});
     s.profile = serde_json::from_value(doc.clone()).unwrap();
     let config = s.render_in(dir.path()).unwrap();
     check_kernel(&config);
@@ -61,8 +61,8 @@ fn imported_service_rules_use_only_assigned_nodes_or_direct() {
     for (tag, member) in [
         ("Anthropic", "office"),
         ("Models", "direct"),
-        ("General", "travel"),
-        ("Checks", "direct"),
+        ("Overseas", "travel"),
+        ("Mainland", "direct"),
         ("Other", "travel"),
         ("Home", "travel"),
     ] {
@@ -80,9 +80,9 @@ fn imported_service_rules_use_only_assigned_nodes_or_direct() {
         ("downloads.claude.ai", "Anthropic"),
         ("fuck-claude.vercel.app", "Anthropic"),
         ("grok.x.com", "Models"),
-        ("x.com", "Models"),
-        ("youtube.googleapis.com", "Models"),
-        ("fast.com", "Checks"),
+        ("api.x.ai", "Models"),
+        ("www.youtube.com", "Models"),
+        ("www.github.com", "Models"),
     ] {
         let found = routes.iter().find(|r| {
             r["outbound"].is_string()
@@ -108,7 +108,7 @@ fn imported_service_rules_use_only_assigned_nodes_or_direct() {
         .find(|o| o["tag"] == "wayloom-Models-1")
         .unwrap();
     assert_eq!(derived["default"], "direct");
-    doc["service_groups"]["Checks"] = json!("Models");
+    doc["service_groups"]["大陆网站"] = json!("Models");
     assert!(
         serde_json::from_value::<Profile>(doc)
             .unwrap()

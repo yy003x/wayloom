@@ -57,7 +57,7 @@ function RuntimeResult({ live, profile, network, uncertain }: {
     }
   }
   const labels = new Map(endpoints(profile).map((e) => [e.value, e.label]))
-  for (const group of profile.service_entries) labels.set(group.tag, group.name)
+  for (const group of profile.service_entries) labels.set(group.tag, group.label)
   labels.set('selected', '共用出口')
   const label = (tag: string) => live.error ? tag : labels.get(tag) || tag
   const observed = live.connection

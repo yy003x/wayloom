@@ -89,10 +89,7 @@ impl Controller {
                 doc["pending_migration"] = json!(true);
                 return Ok(doc);
             }
-            crate::private_write(
-                self.profile_location(),
-                &Self::separate_profile_bytes(&profile)?,
-            )?;
+            self.persist_complete_profile(std::str::from_utf8(&Self::separate_profile_bytes(&profile)?)?)?;
         }
         Ok(doc)
     }

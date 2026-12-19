@@ -28,6 +28,8 @@ export interface Group {
   url_test?: { url: string }
 }
 export interface Profile {
+  profile_path: string
+  system_rules_path: string
   rule_revision: string
   version: string
   revision: string
@@ -50,7 +52,7 @@ export interface Profile {
   uses_shared_outlet: boolean
   imported_service_rule_count: number | null
   pending_service_migration: boolean
-  service_entries: { name: string; tag: string; node: string | null; default_outlet: string | null; rules: Record<string, unknown>[] }[]
+  service_entries: { name: string; label: string; tag: string; node: string | null; default_outlet: string | null; rules: Record<string, unknown>[] }[]
   rule_entries: Record<string, unknown>[]
   local_rules: Record<string, unknown>[]
   dns: DnsUpstream | null
@@ -196,7 +198,7 @@ export function configuredPath(p: Profile, tag: string): string {
       continue
     }
     const service = p.service_entries.find((s) => s.tag === tag)
-    path.push(service?.name || labels.get(tag) || (tag === 'reject' ? '拒绝' : tag))
+    path.push(service?.label || labels.get(tag) || (tag === 'reject' ? '拒绝' : tag))
     if (service) {
       const target = service.node ?? service.default_outlet
       if (!target) return [...path, '待选择出口'].join(' → ')

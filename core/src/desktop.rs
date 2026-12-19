@@ -50,6 +50,7 @@ impl Controller {
     pub fn desktop_action(&self, action: &str, request: Value) -> Result<Value> {
         match action {
             "profile" => self.desktop_profile(),
+            "system-rules-read" => self.system_document(),
             "corp-rules-read" => self.read_corp_rules(),
             "corp-rules-path" => Ok(json!(self.corp_path())),
             "corp-rules-validate" => Ok(json!(crate::corplink::CorpRules::parse(
@@ -65,13 +66,17 @@ impl Controller {
             )?)),
             "raw-profile" => Ok(json!(self.profile_text()?)),
             "editor-profile" => {
-                let base = self.profile_text()?;
+                let base = self.personal_text()?;
+                let separate = Self::references_system_file(&base);
+                let complete = self.resolve_service_file(base.clone())?;
                 // 旧配置的原文用于并发校验；无法解析的草稿仍可在 JSON 编辑器中修正。
-                let draft = match serde_json::from_str::<crate::Profile>(&base) {
-                    Ok(profile) if self.corp_path().try_exists()? => {
-                        String::from_utf8(Self::separate_profile_bytes(&profile)?)?
+                let draft = match serde_json::from_str::<crate::Profile>(&complete) {
+                    Ok(mut profile) => {
+                        if separate { profile.service_rules = None; }
+                        if self.corp_path().try_exists()? {
+                            String::from_utf8(Self::separate_profile_bytes(&profile)?)?
+                        } else { serde_json::to_string_pretty(&profile)? }
                     }
-                    Ok(profile) => serde_json::to_string_pretty(&profile)?,
                     Err(_) => base.clone(),
                 };
                 Ok(json!({"base":base,"text":draft}))
@@ -107,10 +112,13 @@ impl Controller {
                 Ok(json!("凭据已保存，在应用配置或下次启动时生效"))
             }
             "template" => {
-                let mut p =
+                let mut p: crate::Profile =
                     serde_json::from_str(request["text"].as_str().context("缺少编辑草稿")?)?;
+                let separate = Self::references_system_file(&self.personal_text()?);
+                if separate { p.service_rules = self.profile()?.service_rules; }
                 let t: Template = serde_json::from_value(request["template"].clone())?;
                 template_draft(&mut p, t)?;
+                if separate { p.service_rules = None; }
                 Ok(json!(serde_json::to_string_pretty(&p)?))
             }
             "start" | "stop" | "restart" => {

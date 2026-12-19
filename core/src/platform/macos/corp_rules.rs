@@ -37,6 +37,7 @@ impl Controller {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
+        Self::protect_config_transaction()?;
         private_write(&path, text.as_bytes())?;
         // 只有确认采用独立清单的事务可以移除仍保存在个人配置里的旧副本。
         let personal = changed_profile.cloned().map(|mut p| {
@@ -66,6 +67,67 @@ mod tests {
     use super::*;
     use crate::edit::PanelEdit;
     use anyhow::bail;
+
+    #[test]
+    fn forced_quit_preserves_the_running_rule_transaction() -> Result<()> {
+        use std::io::{Read, Write};
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        const TRIAL: &str = "WAYLOOM_TEST_RULE_TRANSACTION";
+        if let Some(home) = std::env::var_os(TRIAL) {
+            let c = storage::open(home.as_ref())?;
+            let _lock = c.lock()?;
+            let mut profile = c.profile()?;
+            profile.mixed_port += 1;
+            let changed = c.with_saved_corp_rules("{}", Some(&profile), || -> Result<()> {
+                fs::write(c.state_dir.join("candidate-written"), [])?;
+                std::io::stdin().read_exact(&mut [0])?;
+                fs::File::open(c.state_dir.join("missing-candidate"))?;
+                Ok(())
+            });
+            ensure!(changed.is_err(), "未触发文件恢复");
+            return Ok(());
+        }
+        let home = tempfile::tempdir()?;
+        let c = storage::open(home.path())?;
+        let personal = c.profile_text()?;
+        let rules = r#"{"domain":["original.test"]}"#;
+        private_write(&c.corp_path(), rules.as_bytes())?;
+        let mut group = Command::new("/bin/sleep")
+            .arg("10")
+            .process_group(0)
+            .spawn()?;
+        let mut worker = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "platform::corp_rules::tests::forced_quit_preserves_the_running_rule_transaction",
+            ])
+            .env(TRIAL, home.path())
+            .env("WAYLOOM_DESKTOP_MANAGED", "1")
+            .process_group(group.id() as i32)
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !c.state_dir.join("candidate-written").exists() {
+            ensure!(
+                Instant::now() < deadline && worker.try_wait()?.is_none(),
+                "候选配置未写入"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // 只向测试创建的宿主进程组发送与托盘强退相同的信号。
+        assert_eq!(
+            unsafe { libc::kill(-(group.id() as i32), libc::SIGKILL) },
+            0
+        );
+        group.wait()?;
+        worker.stdin.take().unwrap().write_all(&[1])?;
+        ensure!(worker.wait()?.success(), "持锁事务被宿主中断");
+        assert_eq!(fs::read_to_string(c.corp_path())?, rules);
+        assert_eq!(c.profile_text()?, personal);
+        Ok(())
+    }
 
     #[test]
     fn personal_saves_preserve_conflicting_corp_rules_until_confirmed() -> Result<()> {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -93,8 +94,12 @@ func (s *DesktopService) runOperation(ctx context.Context, action string, input 
 		if strings.HasPrefix(action, "corp-") {
 			stop = "corp-force-stop"
 		}
-		cleanup, finish := context.WithTimeout(s.lifetime, 30*time.Second)
-		defer finish()
+		cleanup := s.lifetime
+		if stop == "corp-force-stop" || runtime.GOOS == "windows" {
+			var finish context.CancelFunc
+			cleanup, finish = context.WithTimeout(cleanup, 30*time.Second)
+			defer finish()
+		}
 		if _, err := s.run(cleanup, stop, nil); err != nil {
 			return nil, fmt.Errorf("操作已中断，停止服务失败：%w", err)
 		}

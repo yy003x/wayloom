@@ -217,7 +217,7 @@ export function ProxyPage({ active }: { active: boolean }) {
     s.state === 'cleanup_required' ||
     s.state === 'unhealthy'
   return (
-    <>
+    <div className="proxy-page">
       <StatusHero />
       {p?.nodes.length === 0 && (
         <section className="onboarding">
@@ -295,15 +295,14 @@ export function ProxyPage({ active }: { active: boolean }) {
           {p?.platform === 'windows' && (
             <p className="hint">修改入口前请停止代理。启用 TUN 需要管理员权限。</p>
           )}
-          <div className="key-value separated">
-            <span>代理模式</span>
+          <footer className="dashboard-footer">
             <span className="chip" data-tone="violet">
-              {currentMode}
+              {mode ? currentMode : '模式未知'}
             </span>
-            <button className="link" onClick={() => navigate('mode')}>
-              调整
+            <button onClick={() => navigate('mode')}>
+              调整代理模式
             </button>
-          </div>
+          </footer>
         </section>
         <section>
           <SectionTitle
@@ -330,12 +329,14 @@ export function ProxyPage({ active }: { active: boolean }) {
                   : '—'}
             </b>
           </div>
-          <button onClick={() => navigate('diagnostics')}>查看网络诊断</button>
           {[s?.tun_error, s?.system_proxy_error].filter(Boolean).map((msg, i) => (
             <p role="alert" key={i}>
               {msg}
             </p>
           ))}
+          <footer className="dashboard-footer">
+            <button onClick={() => navigate('diagnostics')}>查看网络诊断</button>
+          </footer>
         </section>
         <section>
           <SectionTitle
@@ -360,19 +361,21 @@ export function ProxyPage({ active }: { active: boolean }) {
             <span>控制端口</span>
             <b className="mono">{p?.api_port ?? '—'}</b>
           </div>
-          <button className="primary" onClick={() => openConfig('overview')}>
-            查看与编辑
-          </button>
+          <footer className="dashboard-footer">
+            <button onClick={() => openConfig('overview')}>查看与编辑</button>
+          </footer>
         </section>
         <section>
-          <SectionTitle title="软件更新" subtitle="版本与更新设置" icon="download" />
-          <div className="key-value">
-            <span>当前版本</span>
-            <b>{p?.version || '—'}</b>
-          </div>
-          <button onClick={() => navigate('settings')}>打开设置</button>
+          <SectionTitle title="软件更新" subtitle="版本与更新设置" icon="download" tone="amber" />
+          <dl className="dashboard-version">
+            <dt>当前版本</dt>
+            <dd>{p?.version || '—'}</dd>
+          </dl>
+          <footer className="dashboard-footer">
+            <button onClick={() => navigate('settings')}>打开设置</button>
+          </footer>
         </section>
       </div>
-    </>
+    </div>
   )
 }

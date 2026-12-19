@@ -173,7 +173,7 @@ pub(crate) fn open(home: &Path) -> Result<crate::Controller> {
         if !ctl.profile_path.try_exists()? {
             private_write(&ctl.profile_path, crate::config::DEFAULT_PROFILE.as_bytes())?;
         }
-        Ok(())
+        ctl.initialize_system_files()
     };
     ctl.profile_issue = prepare().err().map(|e| format!("{e:#}"));
     Ok(ctl)

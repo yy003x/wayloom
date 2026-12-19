@@ -133,6 +133,32 @@ HOME="$sandbox/home" /bin/bash -eu <<'CHECK_INTENT'
     /bin/bash scripts/corplink/watchdog.sh recover
     test ! -e "$control/enabled"
 CHECK_INTENT
+# 停止请求可能正好落在启动任务最后一次检查与写 enabled 之间。
+HOME="$sandbox/home" CORPLINK_STATE_DIR="$sandbox/force-stop" /bin/bash -eu <<'CHECK_FORCE_STOP'
+    source scripts/corplink/common.sh
+    mkdir -p "$settings"
+    remember_start
+    /usr/bin/lockf -k "$settings/service.lock" /bin/bash -ec '
+        source scripts/corplink/common.sh
+        guard_start
+        touch "$settings/starting"
+        until [[ -f $settings/stopped ]]; do
+            (( SECONDS < 10 )) || exit 2
+            sleep 0.05
+        done
+        touch "$settings/enabled"
+        rm "$settings/stopped"
+    ' &
+    worker=$!
+    until [[ -f $settings/starting ]]; do
+        (( SECONDS < 10 )) || exit 2
+        sleep 0.05
+    done
+    /bin/bash scripts/corplink/stack.sh force-stop
+    if wait "$worker"; then exit 1; else [[ $? == 1 ]]; fi
+    if check_start; then exit 1; fi
+    [[ -f $settings/stopped && -f $settings/colima-paused && ! -e $settings/enabled ]]
+CHECK_FORCE_STOP
 # 登录守护在独立进程中继承旧 plist。只替换曾自动写入的默认路径。
 for data_dir in "$sandbox/home/.config/wayloom/corplink" "$sandbox/custom-data"; do
     expected=$data_dir

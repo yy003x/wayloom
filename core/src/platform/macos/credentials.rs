@@ -81,10 +81,7 @@ impl Controller {
         let _lock = self.lock()?;
         let mut profile = self.profile()?;
         crate::edit::change_password(&mut profile, tag, expected, value)?;
-        private_write(
-            self.profile_location(),
-            &serde_json::to_vec_pretty(&profile)?,
-        )
+        self.with_saved_profile(Some(&profile), || Ok(()))
     }
 
     pub(crate) fn load_profile_passwords(

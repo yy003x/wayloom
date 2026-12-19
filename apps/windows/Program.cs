@@ -22,8 +22,7 @@ namespace Wayloom {
                         if(args.Length!=0) throw new InvalidOperationException("请先退出已打开的 Wayloom 托盘。");
                         MessageBox.Show("Wayloom 已在运行，请从通知区域打开。");return 0;
                     }
-                    Runtime.Init();
-                    ProxySettings.Recover();
+                    Runtime.Init(recoverProxy:true);
                     if((args.Length==2 || args.Length==3) && args[0]=="--check-corplink") {
                         try {
                             Console.WriteLine(CorpLink.Start(args[1]));

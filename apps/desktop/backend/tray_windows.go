@@ -92,6 +92,10 @@ func startOwner(_ context.Context, cli string) (io.Closer, error) {
 	ready, err := bufio.NewReader(output).ReadString('\n')
 	if err != nil || (ready != "READY\r\n" && ready != "READY\n") {
 		owner.Close()
+		var failure struct{ Error string }
+		if json.Unmarshal([]byte(ready), &failure) == nil && failure.Error != "" {
+			return nil, errors.New(failure.Error)
+		}
 		return nil, errors.New("无法启动当前用户的 Wayloom 控制进程，请先退出已打开的旧托盘")
 	}
 	return owner, nil

@@ -30,6 +30,17 @@ try {
     if ($LASTEXITCODE -or (Get-FileHash "$dest/config/profile.json").Hash -ne (Get-FileHash "$bundle/profile.default.json").Hash) {
         throw '再次启动覆盖了新位置的配置'
     }
+    # 分类冲突可以阻止启动，代理恢复记录仍应被处理。记录不指向测试账户当前的代理。
+    $journal = "$dest/config/service/system-proxy.json"
+    [IO.File]::WriteAllText($journal,'{"Before":{"Flags":1},"Server":"127.0.0.1:19179"}')
+    [IO.File]::WriteAllText("$dest/config/system_rules.json",'[]')
+    [IO.File]::WriteAllText("$dest/config/system-rules.json",'[{"outbound":"Other"}]')
+    [IO.File]::WriteAllText("$fixture/input",'')
+    $rejected = Start-Process "$bundle/Wayloom.Platform.exe" '--desktop-session' -Wait -PassThru -NoNewWindow `
+        -RedirectStandardInput "$fixture/input" -RedirectStandardOutput "$fixture/output" -RedirectStandardError "$fixture/error"
+    if (!$rejected.ExitCode -or (Test-Path $journal) -or [IO.File]::ReadAllText("$fixture/error") -notmatch '内容不同') {
+        throw '分类冲突时未先恢复系统代理并报告迁移错误'
+    }
 } finally {
     $env:USERPROFILE = $realHome
     $env:LOCALAPPDATA = $realLocal

@@ -49,14 +49,24 @@ namespace Wayloom {
             return true;
         }
 
+        internal static string ReadCommandLine(Process process,int timeout) {
+            var line=process.StandardOutput.ReadLineAsync();
+            var elapsed=Stopwatch.StartNew();
+            while(!line.Wait(150)) {
+                CheckCancellation();
+                if(elapsed.ElapsedMilliseconds>=timeout) throw new TimeoutException("等待后台响应超时");
+            }
+            return line.GetAwaiter().GetResult();
+        }
+
         internal static int MainAction(string[] args) {
             if(args.Length==1 && args[0]=="--desktop-session") {
                 bool first;
                 using(var shared=new Mutex(false,SharedOwnerName))
                 using(var owner=new Mutex(true,MutexName,out first)) {
                     if(!first) throw new IOException("当前用户的 Wayloom 托盘已在运行。");
-                    Runtime.Init();
-                    ProxySettings.Recover();
+                    try { Runtime.Init(recoverProxy:true); }
+                    catch(Exception ex) { Console.WriteLine(Runtime.Json.Serialize(new {error=ex.Message})); throw; }
                     Serve(new Runtime());
                 }
                 return 0;
@@ -78,7 +88,21 @@ namespace Wayloom {
         }
         static void Serve(Runtime runtime) {
             using(var ended=new ManualResetEvent(false)) {
-                var monitor=new Thread(()=>{ try { while(Console.In.Read()!=-1){} } finally { shuttingDown=true; ended.Set(); } }) { IsBackground=true };
+                var monitor=new Thread(()=>{
+                    try { while(Console.In.Read()!=-1){} }
+                    catch(IOException ex) { Console.Error.WriteLine(ex.Message); }
+                    finally { shuttingDown=true; ended.Set(); }
+                    // 窗口已经退出。会话若卡在管道或来宾操作，只在没有持锁保存或回滚时兜底退出。
+                    Thread.Sleep(30000);
+                    for(;;) {
+                        try { using(Runtime.ProfileLock()) Environment.Exit(1); }
+                        catch(IOException ex) {
+                            int code=ex.HResult & 0xffff;
+                            if(code!=32 && code!=33) { Console.Error.WriteLine(ex.Message); return; }
+                        }
+                        Thread.Sleep(250);
+                    }
+                }) { IsBackground=true };
                 monitor.Start();
                 bool announced=false;
                 try {

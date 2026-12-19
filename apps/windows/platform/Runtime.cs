@@ -43,8 +43,9 @@ namespace Wayloom {
                 if (File.Exists(path)) File.Replace(tmp,path,null); else File.Move(tmp,path);
             } finally { if (File.Exists(tmp)) File.Delete(tmp); }
         }
-        internal static void Init() {
+        internal static void Init(bool recoverProxy=false) {
             Run(Helper,new[]{"init-storage"},timeout: System.Threading.Timeout.Infinite);
+            if(recoverProxy) ProxySettings.Recover();
             using(ProfileLock()) Run(Helper,new[]{"init-system-rules"});
         }
         // ProcessStartInfo 在 .NET Framework 中接收单个命令行，按 Windows argv 规则转义每个参数。
@@ -103,7 +104,7 @@ namespace Wayloom {
             Run(Kernel,new[]{"check","-c",runtime});
             return context;
         }
-        static FileStream ProfileLock() {
+        internal static FileStream ProfileLock() {
             return new FileStream(Path.Combine(Service,"profile.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
         }
         internal static string ReadCorpRules() {
@@ -249,7 +250,7 @@ namespace Wayloom {
                     sequence.StandardInput.BaseStream.Write(snapshot,0,snapshot.Length);
                     sequence.StandardInput.BaseStream.Flush();
                     string line;
-                    while ((line=sequence.StandardOutput.ReadLine())!=null) {
+                    while ((line=DesktopSession.ReadCommandLine(sequence,90000))!=null) {
                         DesktopSession.CheckCancellation();
                         object result=null;
                         string detail=null;
@@ -277,12 +278,12 @@ namespace Wayloom {
                         sequence.StandardInput.BaseStream.Write(reply,0,reply.Length);
                         sequence.StandardInput.BaseStream.Flush();
                     }
-                    sequence.WaitForExit();
+                    if(!DesktopSession.WaitForCommand(sequence,90000)) throw new TimeoutException("等待启动流程结束超时");
                     if(sequence.ExitCode!=0) throw new IOException(error.GetAwaiter().GetResult().Trim());
                     active=p;
                     sessionRevision=Guid.NewGuid().ToString("N");
                 } catch {
-                    try { sequence.StandardInput.Close(); } finally { Stop(); }
+                    try { sequence.StandardInput.Close(); if(!sequence.HasExited) sequence.Kill(); } finally { Stop(); }
                     throw;
                 }
             }
@@ -291,7 +292,8 @@ namespace Wayloom {
                 foreach(string url in checks) Probe(url,false);
                 if (Convert.ToBoolean(p["system_proxy"])) {
                     guard=Spawn(System.Windows.Forms.Application.ExecutablePath,new[]{"--proxy-guard",p["mixed_port"].ToString()});
-                    if (guard.StandardOutput.ReadLine()!="READY") throw new InvalidOperationException("系统代理启动失败。 "+guard.StandardError.ReadToEnd());
+                    if (DesktopSession.ReadCommandLine(guard,15000)!="READY")
+                        throw new InvalidOperationException("系统代理启动失败。 "+(guard.HasExited?guard.StandardError.ReadToEnd():"守护程序未就绪"));
                 }
         }
         internal static string Probe(string url,bool company) {
@@ -356,19 +358,23 @@ namespace Wayloom {
             if(Convert.ToBoolean(p["tun"])) Probe(url,false);
             return "HTTP "+code;
         }
-        private static void Close(ref Process child) {
+        private static void Close(ref Process child,bool proxyGuard=false) {
             if(child==null) return;
             if(!child.HasExited) {
                 child.StandardInput.Close();
-                if(!child.WaitForExit(12000)) throw new TimeoutException("等待后台释放网络设置超时。");
+                if(!child.WaitForExit(12000)) {
+                    child.Kill();
+                    if(!child.WaitForExit(3000)) throw new TimeoutException("等待后台退出超时。");
+                }
             }
             int code=child.ExitCode;
             string err=child.StandardError.ReadToEnd().Trim();
             child.Dispose(); child=null;
+            if(proxyGuard) ProxySettings.Recover();
             if(code!=0) throw new IOException(err.Length==0?"后台异常退出 "+code:err);
         }
         internal void Stop() {
-            try { Close(ref guard); } finally { Close(ref host); active=null; activeDns=null; }
+            try { Close(ref guard,true); } finally { Close(ref host); active=null; activeDns=null; }
         }
         internal void CheckExit() {
             if ((host!=null && host.HasExited) || (guard!=null && guard.HasExited)) Stop();

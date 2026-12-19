@@ -88,17 +88,21 @@ fn peer_uid(socket: &UnixStream) -> Result<u32> {
 
 impl Request<&Snapshot> {
     pub(super) fn call(&self) -> Result<String> {
-        self.call_with_timeout(Some(Duration::from_secs(240)))
+        self.call_with_timeout(Duration::from_secs(240))
     }
 
-    fn call_with_timeout(&self, timeout: Option<Duration>) -> Result<String> {
+    fn call_with_timeout(&self, timeout: Duration) -> Result<String> {
+        let socket = UnixStream::connect(SOCKET).context("专用后台服务未连接")?;
+        ensure!(peer_uid(&socket)? == 0, "后台服务身份异常");
+        self.send(socket, timeout)
+    }
+
+    fn send(&self, mut socket: UnixStream, timeout: Duration) -> Result<String> {
         let bytes = serde_json::to_vec(self)?;
         ensure!(bytes.len() as u64 <= LIMIT, "TUN 配置超过大小限制");
-        let mut socket = UnixStream::connect(SOCKET).context("专用后台服务未连接")?;
-        ensure!(peer_uid(&socket)? == 0, "后台服务身份异常");
         socket.set_write_timeout(Some(Duration::from_secs(5)))?;
         // 包括候选 TUN 的就绪、最多四条业务探测和原配置恢复。
-        socket.set_read_timeout(timeout)?;
+        socket.set_read_timeout(Some(timeout))?;
         socket.write_all(&bytes)?;
         socket.shutdown(Shutdown::Write)?;
         let reply: Result<String, String> = serde_json::from_reader(socket)?;
@@ -212,9 +216,27 @@ pub fn ready() -> Result<()> {
     Request::Build.call().map(|_| ())
 }
 
-pub(super) fn wait_for_pending_changes() -> Result<()> {
-    // 后台串行执行启动、业务探测及回滚。窗口退出后仍须等到这些请求结束，再采集路由。
-    Request::Build.call_with_timeout(None).map(|_| ())
+pub(super) fn needs_queued_stop() -> Result<bool> {
+    // Build 与启动请求串行。未能及时确认空闲时，直接在同一队列提交停止请求。
+    Ok(is_installed()?
+        && Request::Build
+            .call_with_timeout(Duration::from_secs(2))
+            .is_err())
+}
+
+pub(super) fn stop_pending_tun() -> Result<()> {
+    Request::Stop
+        .call()
+        .context("等待 TUN 后台结束先前操作并停止失败")?;
+    // 排队期间才创建的网卡不会出现在停止前的快照里，由后台按停止时记录的归属清理。
+    if !release::owned_routes()?.is_empty() {
+        repair_routes()?;
+        ensure!(
+            release::owned_routes()?.is_empty(),
+            "停止后仍有 TUN 路由待清理"
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn prepare_tun() -> Result<()> {
@@ -896,6 +918,28 @@ pub fn serve() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silent_manager_cannot_hold_the_stop_caller_after_receiving_its_request() -> Result<()> {
+        let (client, mut server) = UnixStream::pair()?;
+        let start = Instant::now();
+        let error = Request::Stop
+            .send(client, Duration::from_millis(80))
+            .unwrap_err();
+        let error = error
+            .downcast_ref::<serde_json::Error>()
+            .unwrap()
+            .io_error_kind();
+        assert!(matches!(
+            error,
+            Some(std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+        ));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let mut request = String::new();
+        server.read_to_string(&mut request)?;
+        assert_eq!(request, r#""stop""#);
+        Ok(())
+    }
 
     #[test]
     fn accepted_tun_runtime_distinguishes_password_rotation_from_subscription_time() -> Result<()> {

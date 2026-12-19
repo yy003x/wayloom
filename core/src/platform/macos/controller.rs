@@ -451,6 +451,10 @@ impl Controller {
         if tun::registered()? {
             manager::set_system_proxy(false)?;
         }
+        self.release_mixed_proxy(active)
+    }
+
+    fn release_mixed_proxy(&self, active: Option<&Snapshot>) -> Result<()> {
         if let Some(s) = active
             && self.is_enabled()?
         {
@@ -580,19 +584,7 @@ impl Controller {
     }
     fn apply_action(&self, op: &str, edit: Option<&str>) -> Result<String> {
         match op {
-            "force-stop" => {
-                // 管理器串行执行请求。等待已提交的启动完成，再检查网卡并释放接管。
-                let barrier = manager::is_installed().and_then(|installed| {
-                    if installed {
-                        manager::wait_for_pending_changes()
-                    } else {
-                        Ok(())
-                    }
-                });
-                let result = self.stop_service(true)?;
-                barrier?;
-                return Ok(result);
-            }
+            "force-stop" => return self.stop_service_pending(true, manager::needs_queued_stop()?),
             "stop" => return self.stop_service(true),
             "panel-sync-helper" | "panel-install-helper" => {
                 return self.sync_installed_helper(op == "panel-install-helper");
@@ -648,23 +640,39 @@ impl Controller {
     }
 
     fn stop_service(&self, clear_enabled: bool) -> Result<String> {
+        self.stop_service_pending(clear_enabled, false)
+    }
+
+    fn stop_service_pending(&self, clear_enabled: bool, queued: bool) -> Result<String> {
         let record_path = self.path("stop-network.json");
         let saved = self.stop_record()?;
         let retry = saved.is_some();
-        self.release_listener_proxy(self.last()?.as_ref())?;
+        let active = self.last()?;
+        if !queued {
+            self.release_listener_proxy(active.as_ref())?;
+        }
         let record = match saved {
             Some(record) => record,
             None => {
                 let loaded_tun = tun::loaded()?;
                 let record =
-                    NetworkRelease::capture(loaded_tun, None, loaded_tun || tun::registered()?)?;
+                    NetworkRelease::capture(loaded_tun, None, queued || loaded_tun || tun::registered()?)?;
                 // 先保存本次接管的范围，App 退出或命令中断后仍能继续清理。
                 private_write(&record_path, &serde_json::to_vec(&record)?)?;
                 record
             }
         };
-        tun::stop()?;
-        self.stop_mixed()?;
+        if queued {
+            let proxy = self.release_mixed_proxy(active.as_ref().filter(|s| !s.profile.tun));
+            let mixed = self.stop_mixed();
+            // 即使本地租约清理失败，已提交的慢启动也必须收到停止请求。
+            manager::stop_pending_tun()?;
+            proxy?;
+            mixed?;
+        } else {
+            tun::stop()?;
+            self.stop_mixed()?;
+        }
         if clear_enabled && self.path("enabled").try_exists()? {
             fs::remove_file(self.path("enabled"))?;
         }

@@ -64,11 +64,8 @@ impl Controller {
         if now.saturating_sub(status["updated"].as_u64().context("订阅时间无效")?) < 86400 {
             return Ok(Value::Null);
         }
-        let cache = directory
-            .parent()
-            .context("缺少用户数据目录")?
-            .join("cache");
-        with_values(&cache.join("panel-state.json"), |v| {
+        let run = directory.parent().context("缺少用户数据目录")?.join("run");
+        with_values(&run.join("panel-state.json"), |v| {
             let key = format!("subscriptionAttempt.{id}");
             if now.saturating_sub(v[&key].as_f64().unwrap_or(0.) as u64) <= 3600 {
                 return Ok(Value::Null);

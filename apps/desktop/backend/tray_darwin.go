@@ -43,8 +43,8 @@ func (s *DesktopService) stopForQuit() {
 		cmd := exec.Command(exe, "--stop-for-quit")
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		cmd.Stderr = os.Stderr
-		if home, e := os.UserHomeDir(); e == nil {
-			if log, e := os.OpenFile(filepath.Join(home, ".wayloom", "quit.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600); e == nil {
+		if run, e := userRunDir(); e == nil {
+			if log, e := os.OpenFile(filepath.Join(run, "quit.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600); e == nil {
 				defer log.Close()
 				cmd.Stderr = log
 			}

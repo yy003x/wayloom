@@ -145,7 +145,7 @@ impl Controller {
     pub fn logs(&self) -> Result<String> {
         use std::io::{Read, Seek, SeekFrom};
         let mut f = match fs::File::open(
-            crate::layout::home()?.join(".wayloom/cache/sing-box/sing-box.log"),
+            crate::layout::home()?.join(".wayloom/run/sing-box/sing-box.log"),
         ) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok("暂无服务日志".into()),

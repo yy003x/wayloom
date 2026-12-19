@@ -230,7 +230,7 @@ pub(crate) fn loaded() -> Result<bool> {
 pub(crate) fn mixed_job() -> Result<String> {
     Ok(service()?.1)
 }
-pub(crate) fn mixed_uses_launcher(config: &Path) -> Result<bool> {
+pub(crate) fn mixed_uses_launcher(config: &Path, work: &Path) -> Result<bool> {
     let (_, _, plist) = service()?;
     if !plist.try_exists()? {
         return Ok(false);
@@ -242,7 +242,8 @@ pub(crate) fn mixed_uses_launcher(config: &Path) -> Result<bool> {
     )?;
     let job: serde_json::Value = serde_json::from_str(&json)?;
     Ok(job["ProgramArguments"][1] == "service-mixed-run"
-        && job["ProgramArguments"][3].as_str().map(Path::new) == Some(config))
+        && job["ProgramArguments"][3].as_str().map(Path::new) == Some(config)
+        && job["ProgramArguments"][4].as_str().map(Path::new) == Some(work))
 }
 
 pub(crate) fn job_loaded(label: &str) -> Result<bool> {
@@ -260,9 +261,9 @@ pub(crate) fn job_loaded(label: &str) -> Result<bool> {
     );
     Ok(false)
 }
-fn mixed_plist(dir: &Path, cache: &Path) -> Result<String> {
+fn mixed_plist(dir: &Path, work: &Path) -> Result<String> {
     let cfg = dir.join("runtime.json");
-    let value = serde_json::json!({"Label":LABEL,"ProgramArguments":[std::env::current_exe()?,"service-mixed-run",kernel()?,cfg,cache],
+    let value = serde_json::json!({"Label":LABEL,"ProgramArguments":[std::env::current_exe()?,"service-mixed-run",kernel()?,cfg,work],
        "RunAtLoad":true,"KeepAlive":{"SuccessfulExit":false},"ThrottleInterval":8,
        "WorkingDirectory":dir,"Umask":63});
     input(
@@ -270,9 +271,9 @@ fn mixed_plist(dir: &Path, cache: &Path) -> Result<String> {
         &serde_json::to_vec(&value)?,
     )
 }
-pub(crate) fn start_mixed(dir: &Path, cache: &Path) -> Result<()> {
+pub(crate) fn start_mixed(dir: &Path, work: &Path) -> Result<()> {
     let (domain, _, plist) = service()?;
-    let xml = mixed_plist(dir, cache)?;
+    let xml = mixed_plist(dir, work)?;
     fs::create_dir_all(plist.parent().unwrap())?;
     private_write(&plist, xml.as_bytes())?;
     if let Err(e) = output(

@@ -225,16 +225,16 @@ fn measure(mut curl: Command, mut connect: impl FnMut(&File) -> Result<()>) -> R
 #[cfg(not(windows))]
 fn via_outbound(cfg: Value, tag: &str, url: &str) -> Result<Transfer> {
     let address = dial_address(url)?;
-    // 使用短路径的私有 Unix 套接字，避免系统 TMPDIR 超过 sockaddr_un 的长度。
+    // 子进程需要按路径连接套接字，放在缓存外的运行目录。
     let dir = tempfile::Builder::new()
         .prefix("d-")
         .permissions(Permissions::from_mode(0o700))
-        .tempdir_in(crate::layout::temp_dir()?)?;
+        .tempdir_in(crate::layout::work_dir(&crate::layout::home()?)?)?;
     let mut config = crate::layout::tempfile()?;
     serde_json::to_writer(&config, &cfg)?;
     config.rewind()?;
-    // Darwin 对套接字路径有长度限制。长家目录只借用一个短链接，套接字仍在用户数据目录。
     let mut socket = dir.path().join("http");
+    // 超出 Darwin 的地址长度时只借用一个短链接，套接字本身仍留在 run。
     let _alias = if socket.as_os_str().as_encoded_bytes().len() >= 104 {
         let alias = tempfile::Builder::new()
             .prefix("wl-")

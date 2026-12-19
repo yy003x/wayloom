@@ -854,7 +854,7 @@ impl Controller {
         // 复用判断读取实际生效的配置。TUN 的只读比对在后台完成，密码不离开特权目录。
         let current_build = match old.as_ref().filter(|_| on) {
             Some(s) if s.profile.tun => tun::current_build()? && manager::current_protocol()?,
-            Some(_) => os::mixed_uses_launcher(&self.path("runtime.json"))?,
+            Some(_) => os::mixed_uses_launcher(&self.path("runtime.json"), &self.dir)?,
             None => true,
         };
         let same_runtime = match old.as_ref().filter(|_| on && current_build) {
@@ -1030,6 +1030,11 @@ mod tests {
     fn mixed_launch_inputs_survive_deleting_the_user_cache() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let home = tmp.path();
+        let cache = home.join(".wayloom/cache");
+        fs::create_dir_all(cache.join("sing-box"))?;
+        fs::write(cache.join("sing-box/enabled"), b"1")?;
+        fs::write(cache.join("sing-box/last-start-mode"), b"mixed")?;
+        fs::write(cache.join("panel-state.json"), b"{}")?;
         let c = storage::open(home)?;
         let snapshot = c.snapshot(c.profile()?)?;
         let runtime = snapshot.render_in(&c.state_dir)?;
@@ -1040,8 +1045,11 @@ mod tests {
         let migrated = storage::open(home)?;
         assert!(!legacy.exists());
         assert!(migrated.stop_record()?.unwrap().refresh_dns);
-        fs::remove_dir_all(home.join(".wayloom/cache"))?;
+        fs::remove_dir_all(cache)?;
         let reopened = storage::open(home)?;
+        assert_eq!(fs::read(reopened.path("enabled"))?, b"1");
+        assert_eq!(fs::read(reopened.path("last-start-mode"))?, b"mixed");
+        assert_eq!(fs::read(home.join(".wayloom/run/panel-state.json"))?, b"{}");
         assert_eq!(fs::read_to_string(reopened.path("token"))?, snapshot.secret);
         assert!(reopened.last()?.is_some());
         assert!(reopened.mixed_runtime_matches(&snapshot)?);

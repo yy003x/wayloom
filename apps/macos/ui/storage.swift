@@ -11,17 +11,17 @@ enum WayloomFiles {
     guard helper.terminationStatus == 0 else { throw CocoaError(.fileReadUnknown) }
   }
   static let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".wayloom/config")
-  static let cache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".wayloom/cache")
+  static let run = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".wayloom/run")
 }
 
-// 订阅偏好需要随个人配置保留，自动操作的重试时间则可以随缓存清除。
+// 与共享桌面使用同一份偏好和订阅重试记录。
 enum PanelFile {
   case preferences, activity
 
   private var url: URL {
     switch self {
     case .preferences: WayloomFiles.config.appendingPathComponent("preferences.json")
-    case .activity: WayloomFiles.cache.appendingPathComponent("panel-state.json")
+    case .activity: WayloomFiles.run.appendingPathComponent("panel-state.json")
     }
   }
 

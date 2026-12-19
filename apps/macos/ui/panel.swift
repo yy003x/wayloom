@@ -1649,7 +1649,7 @@ struct SettingsPage: View {
 
   private var profileURL: URL { m.profileURL }
   private var supportURL: URL {
-    WayloomFiles.cache
+    WayloomFiles.run
   }
 
   var body: some View {
@@ -1711,7 +1711,7 @@ struct SettingsPage: View {
             action: {
               NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: supportURL.path)
             })
-          Text("运行数据包含日志和缓存。已验收的启动配置与控制令牌保存在个人配置目录。")
+          Text("运行数据包含已应用的配置、服务状态和内核日志。")
             .font(.caption)
             .foregroundStyle(.secondary)
         }

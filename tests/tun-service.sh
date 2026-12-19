@@ -127,25 +127,40 @@ fi
 grep -q '控制端口未就绪' "$tmp/rejected"
 test ! -e "$plist" && test ! -e "$dir/runtime.json"
 if launchctl print "$domain/$label" > /dev/null 2>&1; then fail "回滚后测试服务仍然存在"; fi
-# 使用独立的回环端口和登录任务，验证清缓存后 launchd 直接从已验收配置拉起 mixed。
-mkdir -p "$tmp/mixed-state" "$tmp/mixed-cache"
-cp "$tmp/config.json" "$tmp/mixed-state/runtime.json"
-python3 - "$plist" "$label" "$controller" "$kernel" "$tmp/mixed-state" "$tmp/mixed-cache" <<'PY'
+# 模拟升级前安装的启动项。运行中删除测试账户缓存，核对同一个内核继续转发本机 HTTP。
+test_home="$tmp/mixed-user"
+state="$test_home/.wayloom/config/service"
+cache="$test_home/.wayloom/cache"
+mkdir -p "$state" "$cache/sing-box"
+proxy_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+jq --argjson port "$proxy_port" '.inbounds[0].listen_port=$port | .experimental.cache_file.enabled=true' "$tmp/config.json" >"$state/runtime.json"
+python3 - "$plist" "$label" "$controller" "$kernel" "$state" "$cache" "$test_home" <<'PY'
 import pathlib, plistlib, sys
-plist, label, cli, kernel, state, cache = sys.argv[1:]
-job = {"Label": label, "ProgramArguments": [cli, "service-mixed-run", kernel, state + "/runtime.json", cache],
+plist, label, cli, kernel, state, cache, home = sys.argv[1:]
+job = {"Label": label, "ProgramArguments": [cli, "service-mixed-run", kernel, state + "/runtime.json", cache + "/sing-box"],
+       "EnvironmentVariables": {"HOME": home},
        "WorkingDirectory": state, "RunAtLoad": True}
 pathlib.Path(plist).write_bytes(plistlib.dumps(job))
 PY
+kernel_pid() {
+    launchctl print "$domain/$label" | awk '!found && $1 == "pid" && $2 == "=" && $3 ~ /^[1-9][0-9]*$/ {print $3; found=1}'
+}
 for launch in 1 2; do
-    if [[ $launch == 2 ]]; then rm -r "$tmp/mixed-cache"; fi
     launchctl bootstrap "$domain" "$plist"
     for ((i=0; i<50; i++)); do
-        if "$controller" service-ready "$domain/$label" "$tmp/mixed-state/runtime.json" >/dev/null 2>&1; then break; fi
+        if "$controller" service-ready "$domain/$label" "$state/runtime.json" >/dev/null 2>&1; then break; fi
         sleep 0.1
     done
-    "$controller" service-ready "$domain/$label" "$tmp/mixed-state/runtime.json"
-    test -d "$tmp/mixed-cache"
+    "$controller" service-ready "$domain/$label" "$state/runtime.json"
+    mkdir -p "$cache/tmp"
+    pid=$(kernel_pid)
+    test -n "$pid" || fail "未取得清缓存前的内核 PID"
+    rm -r "$cache"
+    curl -fsS --max-time 5 --noproxy '' --proxy "http://127.0.0.1:$proxy_port" "$ok" | cmp - "$tmp/config.json"
+    kill -0 "$pid"
+    current_pid=$(kernel_pid)
+    test "$current_pid" = "$pid" || fail "清缓存后内核 PID 改变"
+    test -f "$test_home/.wayloom/run/sing-box/cache.db"
     launchctl bootout "$domain/$label"
 done
 echo '隔离 launchd 验收通过，覆盖内核就绪、失败恢复和清缓存后重启 mixed。'

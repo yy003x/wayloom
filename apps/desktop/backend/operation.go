@@ -55,8 +55,21 @@ func (s *DesktopService) CancelOperation(id string) error {
 	return nil
 }
 
+func userRunDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(home, ".wayloom", "run")
+	return dir, os.MkdirAll(dir, 0700)
+}
+
 func (s *DesktopService) runOperation(ctx context.Context, action string, input json.RawMessage) (json.RawMessage, error) {
-	dir, err := os.MkdirTemp("", "wayloom-action-")
+	run, err := userRunDir()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(run, "wayloom-action-")
 	if err != nil {
 		return nil, err
 	}

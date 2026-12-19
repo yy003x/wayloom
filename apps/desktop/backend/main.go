@@ -34,8 +34,9 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		windows.WebviewUserDataPath = filepath.Join(home, ".wayloom", "cache", "webview")
 		cli = filepath.Join(dir, "wayloom-cli.exe")
+		// ServiceStartup 在 WebView 启动前等待会话取得用户互斥锁并完成 Runtime.Init。
+		windows.WebviewUserDataPath = filepath.Join(home, ".wayloom", "run", "webview")
 	}
 	frontend, err := fs.Sub(assets, "frontend/dist")
 	if err != nil {

@@ -1,4 +1,6 @@
-use anyhow::{Context, Result};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::Result;
 use serde_json::{Value, json};
 #[cfg(not(windows))]
 use std::path::PathBuf;
@@ -78,9 +80,7 @@ pub(crate) fn definition(tag: &str, cache_root: Option<&Path>) -> Result<Value> 
     } else if unsafe { libc::geteuid() } == 0 {
         PathBuf::from("/private/var/db/io.localproxy.manager")
     } else {
-        crate::platform::storage::runtime_dir(Path::new(
-            &std::env::var_os("HOME").context("无法定位本机规则目录")?,
-        ))
+        crate::layout::home()?.join(".wayloom/run")
     };
     let dir = base.join(if tag.starts_with("geosite-preset-") {
         "rules/services-2e7430fc"

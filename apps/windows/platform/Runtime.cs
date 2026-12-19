@@ -17,9 +17,10 @@ namespace Wayloom {
         internal static readonly string Base = AppDomain.CurrentDomain.BaseDirectory;
         internal static readonly string Root = Path.Combine(Environment.GetEnvironmentVariable("USERPROFILE"),".wayloom");
         internal static readonly string Data = Path.Combine(Root,"config");
-        internal static readonly string Service = Path.Combine(Data,"service");
-        internal static readonly string Cache = Path.Combine(Root,"cache","sing-box");
-        internal static readonly string Temp = Path.Combine(Root,"tmp");
+        internal static readonly string RunDirectory = Path.Combine(Root,"run");
+        internal static readonly string Service = Path.Combine(RunDirectory,"service");
+        internal static readonly string KernelDirectory = Path.Combine(RunDirectory,"sing-box");
+        internal static string Temp { get { return Directory.CreateDirectory(Path.Combine(RunDirectory,"work")).FullName; } }
         internal static readonly string Profile = Path.Combine(Data,"profile.json");
         internal static readonly string CorpRules = Path.Combine(Data,"corplink-rules.json");
         internal static JavaScriptSerializer Json { get { return new JavaScriptSerializer { MaxJsonLength=42*1024*1024 }; } }
@@ -61,7 +62,7 @@ namespace Wayloom {
         }
         internal static Process Spawn(string exe,string[] args, IDictionary<string,string> env=null) {
             var info=new ProcessStartInfo(exe,String.Join(" ",args.Select(Quote))) {
-                UseShellExecute=false, CreateNoWindow=true, WorkingDirectory=Directory.CreateDirectory(Cache).FullName,
+                UseShellExecute=false, CreateNoWindow=true, WorkingDirectory=Directory.CreateDirectory(RunDirectory).FullName,
                 RedirectStandardInput=true, RedirectStandardOutput=true, RedirectStandardError=true,
                 StandardOutputEncoding=Utf8, StandardErrorEncoding=Utf8
             };

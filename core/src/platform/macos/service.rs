@@ -21,14 +21,21 @@ use std::{
     time::Duration,
 };
 
-pub fn run_mixed(kernel: &Path, config: &Path, cache: &Path) -> Result<()> {
+pub fn run_mixed(kernel: &Path, config: &Path, work: &Path) -> Result<()> {
     ensure!(
         unsafe { libc::geteuid() } != 0,
         "mixed 应由用户登录会话启动"
     );
-    // launchd 从持久目录启动，缓存即使被整目录清空，也可重新创建日志和数据库。
-    super::storage::private_dir(cache)?;
-    std::env::set_current_dir(cache)?;
+    // 已安装的旧 launchd 项可能仍传入缓存路径，重启时也使用持久工作目录。
+    let home = crate::layout::home()?;
+    let work = if work == home.join(".wayloom/cache/sing-box") {
+        let root = crate::layout::open(&home)?;
+        crate::layout::kernel_dir(&root)?
+    } else {
+        work.to_owned()
+    };
+    super::storage::private_dir(&work)?;
+    std::env::set_current_dir(&work)?;
     run(kernel, config)
 }
 

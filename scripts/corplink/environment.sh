@@ -7,7 +7,7 @@ use_colima_environment() {
     export LIMA_HOME="$COLIMA_HOME/_lima"
     export COLIMA_CACHE_HOME="$docker_root/cache"
     export DOCKER_CONFIG="$docker_root/client"
-    (umask 077 && mkdir -p "$COLIMA_HOME" "$COLIMA_CACHE_HOME" "$DOCKER_CONFIG" "${2:-$HOME/.wayloom/tmp}")
+    (umask 077 && mkdir -p "$COLIMA_HOME" "$COLIMA_CACHE_HOME" "$DOCKER_CONFIG" ${2:+"$2"})
 }
 
 operation_phase() {

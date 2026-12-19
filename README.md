@@ -18,7 +18,7 @@ GitLab 提供当前正式版本及两个平台的 SHA-256 校验值。[GitLab �
 
 首次安装 TUN 或启动飞连时，窗口会显示当前阶段和已用时间。macOS 导入随包飞连镜像时还会显示已传送的百分比。点击「强制停止」可中断当前操作并清理对应服务。
 
-右键点击状态栏或系统托盘图标，选择「退出 Wayloom（强制停止所有任务）」可直接退出，包括正在安装或有未保存草稿时。未保存的编辑会丢失。macOS 在独立进程中释放 Wayloom 接管的网络和飞连环境，清理错误记录在 `~/.wayloom/quit.log`。
+右键点击状态栏或系统托盘图标，选择「退出 Wayloom（强制停止所有任务）」可直接退出，包括正在安装或有未保存草稿时。未保存的编辑会丢失。macOS 在独立进程中释放 Wayloom 接管的网络和飞连环境，清理错误记录在 `~/.wayloom/run/quit.log`。
 
 只使用安装包时，无需准备 Rust、Homebrew 或源码。下面的命令可独立验证本地 SOCKS5 监听及一次 HTTPS 请求。
 
@@ -173,23 +173,27 @@ macOS 上的密码保存在本机 Colima 虚拟机内的 root 专用文件中，
 
 | 目录 | 读取 | 写入 |
 | --- | --- | --- |
-| `config/` | 个人配置、系统服务分类、飞连内网清单和面板偏好 | `profile.json`、`system-rules.json`、`corplink-rules.json`、`preferences.json` |
-| `config/service/` | 启动配置、内置规则、服务恢复记录 | 运行配置、控制锁、已应用的状态；Windows 系统代理恢复记录 |
-| `cache/`、`cache/sing-box/` | 面板重试时间、规则缓存、数据库与日志 | `panel-state.json`、规则缓存、内核数据库与日志 |
+| `config/` | 个人配置、系统服务分类、飞连内网清单、面板偏好和目录迁移完成标记 | `profile.json`、`system-rules.json`、`corplink-rules.json`、`preferences.json`、`.storage-v2` |
+| `run/` | 桌面操作进度、取消标记、订阅重试时间和目录迁移锁 | 任务目录、`panel-state.json`、`storage.lock` 和 macOS 退出清理日志 `quit.log` |
+| `run/service/` | 启动配置、内置规则和服务恢复记录 | 运行配置、控制锁、已应用的状态和 Windows 系统代理恢复记录 |
+| `run/sing-box/` | 用户态内核的工作目录 | 服务标记、规则集、内核数据库与日志 |
+| `run/work/` | 跨进程工作文件 | macOS 测速套接字、Windows 校验文件和飞连虚拟机挂载的引导盘 |
+| `run/webview/` | Windows 共享桌面的 WebView2 用户数据 | 窗口使用的浏览器配置和缓存 |
 | `corplink/data/` | 企业配置、CA、设备身份和会话 | 保存企业配置和登录数据；Windows 按企业哈希分目录，来宾会话保存在对应数据盘 |
 | `corplink/state/` | 企业选择、启停意图、探测设置、待清理记录 | 更新状态和企业设置；Windows 在 `companies/<hash>/login.dpapi` 保存当前用户加密的凭据 |
 | `corplink/cache/` | 守护探测计数或 Windows 企业虚拟机日志 | 刷新计数或写入 `<hash>/vm.log` |
-| `cache/webview/` | Windows 共享桌面的 WebView2 配置和浏览器缓存 | WebView2 用户数据 |
 | `docker/` | macOS 的锁、镜像选择和飞连目录标识 | 协调服务操作、记录所用镜像和挂载目录 |
 | `docker/colima/`、`docker/client/`、`docker/cache/` | macOS 飞连专用实例、Docker context 和 Colima 镜像缓存 | VM 系统盘和数据盘、客户端配置、下载缓存 |
 | `docker/qemu/<hash>/` | Windows 企业数据盘 | QEMU 持久化 `portable.ext4` |
-| `tmp/` | 当前操作的输入、临时配置或引导数据 | 测速、导入和诊断用的临时文件，操作结束后清理 |
+| `cache/tmp/` | macOS 测速和诊断使用的匿名临时文件 | 创建后通过文件句柄读写，可在运行中删除整个用户数据根目录下的 `cache/` |
 | `backups/` | 回退时读取备份 | 保存迁移前的独立副本 |
 | `bin/` | 源码模式调用独立 CLI | 本机源码构建更新可执行文件；发行包从安装位置读取随包工具 |
 | `dist/<版本>/` | 已正式发行的安装包和校验值 | 发布者按版本归档 |
 | `release/` | 发布工具读取 GitLab 令牌、Sparkle 私钥和显式指定的签名材料 | 由发布者配置 |
 
-macOS 的 launchd 注册、`/private/var/db/io.localproxy.manager/`、`/private/var/db/io.localproxy.singbox-tun/`、系统代理设置和系统框架的缓存按平台要求保存。家目录超过 Unix 套接字路径长度限制时，测速会在系统临时目录创建短链接，套接字仍在 `tmp/`。Windows 的系统代理注册表和内核设备由平台管理。
+`run/` 由应用管理，其中的恢复记录需要跨重启保留。用户数据根目录下的 `cache/` 可在运行中清空，后续操作会按需重建。macOS 升级时，原有 `config/service` 会改为指向 `run/service` 的链接，使已注册的启动项仍能找到运行配置。
+
+macOS 的 launchd 注册、`/private/var/db/io.localproxy.manager/`、`/private/var/db/io.localproxy.singbox-tun/`、系统代理设置和系统框架的缓存按平台要求保存。家目录较长时，测速通过短路径链接访问 `run/work/` 中的套接字。Windows 的系统代理注册表和内核设备由平台管理。
 
 Wayloom 直接从个人 JSON 读取节点密码、UUID 和订阅地址。供内核运行的配置也包含连接所需的凭据。配置目录权限为 `0700`，个人配置和已验收的服务配置为 `0600`。需要分享节点与规则时，运行 `make sing-box profile > wayloom-share.json`，导出会省略节点密码及订阅信息。接收者可在导入预览中按具体端点补录凭据。
 

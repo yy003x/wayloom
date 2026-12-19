@@ -42,7 +42,7 @@ namespace Wayloom {
             toolbar.Controls.Add(ButtonFor("停止代理",()=>Job(()=>{ runtime.Stop(); return "本地代理已停止"; })));
             toolbar.Controls.Add(ButtonFor("活动连接",()=>ShowText("活动连接",runtime.Connections())));
             toolbar.Controls.Add(ButtonFor("运行日志",()=> {
-                string log=Path.Combine(Runtime.Cache,"sing-box.log");
+                string log=Path.Combine(Runtime.KernelDirectory,"sing-box.log");
                 if(!File.Exists(log)) throw new FileNotFoundException("尚无运行日志。");
                 Process.Start(Path.Combine(Environment.SystemDirectory,"notepad.exe"),"\""+log+"\"");
             }));

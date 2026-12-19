@@ -8,7 +8,7 @@ if (!$Isolated) {
     return
 }
 $profilePath = "$state/config/profile.json"
-$fixture = Join-Path $state ("tmp/migration-" + [guid]::NewGuid())
+$fixture = Join-Path $env:TEMP ("migration-" + [guid]::NewGuid())
 $realHome = $env:USERPROFILE
 $realLocal = $env:LOCALAPPDATA
 try {
@@ -24,21 +24,33 @@ try {
     $reported = & "$bundle/wayloom-cli.exe" profile-path
     if ($LASTEXITCODE -or [IO.Path]::GetFullPath($reported) -ne [IO.Path]::GetFullPath("$dest/config/profile.json")) { throw 'Windows CLI 使用了不同的配置位置' }
     if ((Get-FileHash "$old/profile.json").Hash -ne (Get-FileHash "$dest/config/profile.json").Hash -or
-        (Get-Content "$dest/config/service/system-proxy.json") -ne $oldState) { throw '旧配置或系统代理恢复记录未迁移' }
+        (Get-Content "$dest/run/service/system-proxy.json") -ne $oldState) { throw '旧配置或系统代理恢复记录未迁移' }
     Set-Content -Encoding ascii "$old/profile.json" '{}'
     & "$bundle/wayloom-cli.exe" init-storage
     if ($LASTEXITCODE -or (Get-FileHash "$dest/config/profile.json").Hash -ne (Get-FileHash "$bundle/profile.default.json").Hash) {
         throw '再次启动覆盖了新位置的配置'
     }
+    # 回退到旧版后，它会在旧服务目录重新写入接管记录。
+    New-Item -ItemType Directory -Force "$dest/config/service" | Out-Null
+    $legacyJournal = "$dest/config/service/system-proxy.json"
+    $journal = "$dest/run/service/system-proxy.json"
+    $rolledBack = '{"Before":{"Flags":1},"Server":"127.0.0.1:19179"}'
+    [IO.File]::WriteAllText($legacyJournal,$rolledBack)
+    $conflict = Start-Process "$bundle/wayloom-cli.exe" 'init-storage' -NoNewWindow -Wait -PassThru -RedirectStandardError "$fixture/conflict"
+    if (!$conflict.ExitCode -or !(Test-Path $legacyJournal) -or (Get-Content $journal) -ne $oldState) {
+        throw '新旧代理记录冲突时未保留两份记录'
+    }
+    Remove-Item -LiteralPath $journal
+    & "$bundle/wayloom-cli.exe" init-storage
+    if ($LASTEXITCODE -or (Test-Path $legacyJournal) -or [IO.File]::ReadAllText($journal) -ne $rolledBack) {
+        throw '未从旧服务目录找回代理恢复记录'
+    }
     # 分类冲突可以阻止启动，代理恢复记录仍应被处理。记录不指向测试账户当前的代理。
-    $journal = "$dest/config/service/system-proxy.json"
-    [IO.File]::WriteAllText($journal,'{"Before":{"Flags":1},"Server":"127.0.0.1:19179"}')
-    [IO.File]::WriteAllText("$dest/config/system_rules.json",'[]')
     [IO.File]::WriteAllText("$dest/config/system-rules.json",'[{"outbound":"Other"}]')
     [IO.File]::WriteAllText("$fixture/input",'')
     $rejected = Start-Process "$bundle/Wayloom.Platform.exe" '--desktop-session' -Wait -PassThru -NoNewWindow `
         -RedirectStandardInput "$fixture/input" -RedirectStandardOutput "$fixture/output" -RedirectStandardError "$fixture/error"
-    if (!$rejected.ExitCode -or (Test-Path $journal) -or [IO.File]::ReadAllText("$fixture/error") -notmatch '内容不同') {
+    if (!$rejected.ExitCode -or (Test-Path $journal) -or [IO.File]::ReadAllText("$fixture/error") -notmatch '旧分类不同') {
         throw '分类冲突时未先恢复系统代理并报告迁移错误'
     }
 } finally {
@@ -69,6 +81,25 @@ try {
     Write-Host "首次启动 OK: $($p.MainWindowTitle)"
     $cli = Join-Path $bundle 'wayloom-cli.exe'
     if ($SharedDesktop) {
+        # 使用同一桌面会话和另一套旧数据，确保第二个 EXE 在单实例转交前没有迁移副作用。
+        $secondHome = Join-Path $env:TEMP ("wayloom-second-" + [guid]::NewGuid())
+        try {
+            $env:USERPROFILE = $secondHome
+            $env:LOCALAPPDATA = "$secondHome/local"
+            $oldService = New-Item -ItemType Directory -Force "$secondHome/.wayloom/config/service"
+            New-Item -ItemType Directory -Force "$secondHome/.wayloom/cache/webview" | Out-Null
+            [IO.File]::WriteAllText("$oldService/system-proxy.json",$rolledBack)
+            Copy-Item "$bundle/Wayloom.exe","$bundle/wayloom-cli.exe" -Destination $secondHome
+            $second = Start-Process "$secondHome/Wayloom.exe" -PassThru
+            if (!$second.WaitForExit(15000)) { $second.Kill(); throw '第二个共享桌面没有退出' }
+            if ($second.ExitCode -or !(Test-Path "$oldService/system-proxy.json") -or (Test-Path "$secondHome/.wayloom/run/service")) {
+                throw '已有桌面会话运行时第二个 EXE 修改了旧服务数据'
+            }
+        } finally {
+            $env:USERPROFILE = $realHome
+            $env:LOCALAPPDATA = $realLocal
+            Remove-Item -LiteralPath $secondHome -Recurse -Force
+        }
         [IO.File]::WriteAllText($catalogPath,'[broken')
         $broken = & $cli desktop system-rules-read | ConvertFrom-Json
         if ($LASTEXITCODE -or $broken.text -ne '[broken' -or !$broken.issue -or !$broken.base) { throw '无法打开损坏的分类原文' }
@@ -103,6 +134,11 @@ try {
             [IO.File]::WriteAllText($corpPath, '{"domain_suffix":["corp.test"],"ip_cidr":[]}')
             & $cli desktop start
             if ($LASTEXITCODE) { throw '共享会话启动 mixed 失败' }
+            # WebView2 和内核都在运行时，当前账户的缓存目录仍可整项删除。
+            $null = New-Item -ItemType Directory -Force "$state/cache/tmp"
+            Remove-Item -LiteralPath "$state/cache" -Recurse -Force
+            $status = & $cli desktop status | ConvertFrom-Json
+            if ($LASTEXITCODE -or !$status.ready) { throw '清空缓存后 mixed 不再就绪' }
             [IO.File]::WriteAllText($corpPath, '{"domain_suffix":[],"ip_cidr":[]}')
             $active = 'null' | & $cli desktop outlets | ConvertFrom-Json
             if ($LASTEXITCODE -or $active.selections.target -notcontains 'corplink') { throw '活动出口未保留启动时使用的飞连规则' }
@@ -162,7 +198,7 @@ foreach ($mode in @('mixed','system','tun')) {
     $p = Start-Process "$bundle/Wayloom.exe" -ArgumentList '--check','https://example.com/' -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
     if (!$p.WaitForExit(90000)) { $p.Kill(); throw "$mode 超时" }
     if ($p.ExitCode -ne 0) {
-        if (Test-Path "$state/cache/sing-box/sing-box.log") { Get-Content "$state/cache/sing-box/sing-box.log" -Tail 20 }
+        if (Test-Path "$state/run/sing-box/sing-box.log") { Get-Content "$state/run/sing-box/sing-box.log" -Tail 20 }
         throw "$mode 失败：$(Get-Content $err -Raw)"
     }
     if ((Get-Content $out -Raw) -notmatch 'HTTP [23][0-9]{2}') { throw "$mode 缺少成功 HTTP 响应" }

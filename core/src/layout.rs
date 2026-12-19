@@ -11,7 +11,7 @@ pub fn home() -> Result<PathBuf> {
     Ok(path)
 }
 
-fn directory(path: &Path) -> Result<()> {
+fn directory(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -25,14 +25,36 @@ fn directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn temp_dir() -> Result<PathBuf> {
-    let path = home()?.join(".wayloom/tmp");
-    directory(&path)?;
-    Ok(path)
+pub(crate) fn work_dir(home: &Path) -> Result<PathBuf> {
+    let dir = home.join(".wayloom/run/work");
+    directory(&dir)?;
+    Ok(dir)
 }
 
 pub(crate) fn tempfile() -> Result<fs::File> {
-    Ok(tempfile::tempfile_in(temp_dir()?)?)
+    let home = home()?;
+    #[cfg(unix)]
+    {
+        cache_tempfile(&home)
+    }
+    // Windows 的临时文件在句柄关闭前会阻止删除其父目录。
+    #[cfg(windows)]
+    {
+        Ok(tempfile::tempfile_in(work_dir(&home)?)?)
+    }
+}
+
+#[cfg(unix)]
+fn cache_tempfile(home: &Path) -> Result<fs::File> {
+    let dir = home.join(".wayloom/cache/tmp");
+    // 打开后立即解除目录项；清理若恰好发生在创建期间，改在运行目录分配句柄。
+    match directory(&dir).and_then(|()| tempfile::tempfile_in(&dir)) {
+        Ok(file) => Ok(file),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(tempfile::tempfile_in(work_dir(home)?)?)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
@@ -49,6 +71,92 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
         anyhow::bail!("请先检查旧数据中的链接或正在使用的文件：{}", src.display());
     }
     Ok(())
+}
+
+// 临时副本与最终目标位于同一卷，只有整项复制成功后才发布。
+fn publish_copy(src: &Path, dst: &Path) -> Result<()> {
+    let stage = tempfile::tempdir_in(dst.parent().context("缺少迁移目标目录")?)?;
+    let incoming = stage.path().join("incoming");
+    copy_tree(src, &incoming)?;
+    fs::rename(incoming, dst)?;
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn recover_proxy_record(root: &Path) -> Result<()> {
+    let old = root.join("config/service/system-proxy.json");
+    let new = root.join("run/service/system-proxy.json");
+    if !old.try_exists()? {
+        return Ok(());
+    }
+    if new.try_exists()? {
+        if old.canonicalize()? == new.canonicalize()? {
+            return Ok(());
+        }
+        let a = fs::read(&old)?;
+        let b = fs::read(&new)?;
+        ensure!(
+            a == b
+                || serde_json::from_slice::<serde_json::Value>(&a).is_ok_and(|v| {
+                    serde_json::from_slice::<serde_json::Value>(&b).is_ok_and(|w| v == w)
+                }),
+            "系统代理恢复记录冲突，已保留 {} 和 {}",
+            old.display(),
+            new.display()
+        );
+    } else {
+        match fs::rename(&old, &new) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => publish_copy(&old, &new)?,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    // 必须移走旧记录，否则 Windows 恢复系统代理后下一次启动还会重复导入。
+    fs::remove_file(old)?;
+    Ok(())
+}
+
+pub(crate) fn kernel_dir(root: &Path) -> Result<PathBuf> {
+    let dir = root.join("run/sing-box");
+    #[cfg(target_os = "macos")]
+    if !dir.try_exists()? && root.join("cache/sing-box").try_exists()? {
+        return Ok(root.join("cache/sing-box"));
+    }
+    Ok(dir)
+}
+
+#[cfg(target_os = "macos")]
+fn migrate_kernel_when_idle(root: &Path, src: &Path, dst: &Path) -> Result<()> {
+    let service = root.join("run/service");
+    directory(&service)?;
+    let control = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(service.join("control.lock"))?;
+    // 与新旧控制器共用配置锁。当前启动者也可能正在等待本进程就绪，不能阻塞取锁。
+    match control.try_lock() {
+        Ok(()) => (),
+        Err(fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+    }
+    let result = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-t", "+D"])
+        .arg(src.canonicalize()?)
+        .output()?;
+    if !result.stdout.is_empty() {
+        return Ok(());
+    }
+    if result.status.code() != Some(1) || !result.stderr.is_empty() {
+        eprintln!(
+            "无法确认 {} 已停止使用，暂缓跨卷迁移：{}",
+            src.display(),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return Ok(());
+    }
+    publish_copy(src, dst)
 }
 
 // 先归档目标中已有的独立副本，整项复制完成后再替换目标，源目录可用于恢复。
@@ -167,33 +275,118 @@ fn migrate(_: &Path, root: &Path) -> Result<()> {
 
 pub fn open(home: &Path) -> Result<PathBuf> {
     let root = home.join(".wayloom");
-    let marker = root.join(".storage-v2");
-    if !marker.try_exists()? {
-        directory(&root)?;
+    let marker = root.join("config/.storage-v2");
+    let old_marker = root.join(".storage-v2");
+    let old_lock_path = root.join("storage.lock");
+    let moves = [
+        ("config/service", "run/service"),
+        ("cache/sing-box", "run/sing-box"),
+        ("cache/panel-state.json", "run/panel-state.json"),
+        ("quit.log", "run/quit.log"),
+        #[cfg(windows)]
+        ("cache/webview", "run/webview"),
+    ];
+    let mut pending = !marker.try_exists()? || old_marker.try_exists()? || old_lock_path.try_exists()?;
+    #[cfg(windows)]
+    {
+        pending |= root.join("config/service/system-proxy.json").try_exists()?;
+    }
+    for (old, new) in moves {
+        pending |= !root.join(new).try_exists()? && root.join(old).try_exists()?;
+    }
+    #[cfg(unix)]
+    let link = root.join("config/.service-link");
+    #[cfg(unix)]
+    {
+        pending |= link.is_symlink();
+    }
+    if pending {
+        directory(&root.join("run"))?;
         let lock = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(root.join("storage.lock"))?;
+            .open(root.join("run/storage.lock"))?;
         lock.lock()?;
+        // 升级时先等旧版完成正在进行的迁移，再判断它是否已发布完成标记。
+        let old_lock = if old_lock_path.try_exists()? {
+            let file = fs::File::options().read(true).write(true).open(&old_lock_path)?;
+            file.lock()?;
+            Some(file)
+        } else {
+            None
+        };
+        #[cfg(unix)]
+        if link.is_symlink() {
+            ensure!(
+                fs::read_link(&link)? == Path::new("../run/service"),
+                "旧服务路径迁移记录无效"
+            );
+        }
         if !marker.try_exists()? {
-            migrate(home, &root)?;
-            fs::File::create(marker)?;
+            directory(&root.join("config"))?;
+            if !old_marker.try_exists()? {
+                migrate(home, &root)?;
+            }
+            fs::File::create_new(&marker)?;
             let progress = root.join(".storage-v2-progress");
             if progress.try_exists()? {
                 fs::remove_dir_all(progress)?;
             }
         }
+        // 在创建新工作目录前整项改名，保留数据库、服务记录以及运行中的 Unix 文件句柄。
+        for (old, new) in moves {
+            let (src, dst) = (root.join(old), root.join(new));
+            if !dst.try_exists()? && src.try_exists()? {
+                directory(dst.parent().context("缺少数据目录")?)?;
+                // 已注册的 launchd 项和已渲染的规则引用仍可能按原路径重新打开文件。
+                #[cfg(unix)]
+                if old == "config/service" && !link.is_symlink() {
+                    std::os::unix::fs::symlink("../run/service", &link)?;
+                }
+                match fs::rename(&src, &dst) {
+                    Ok(()) => (),
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::CrossesDevices
+                            && old.starts_with("cache/") =>
+                    {
+                        // 跨卷无法保留文件句柄。旧内核运行时仍从原位置管理和停服，退出后再复制。
+                        #[cfg(target_os = "macos")]
+                        if old == "cache/sing-box" {
+                            migrate_kernel_when_idle(&root, &src, &dst)?;
+                            continue;
+                        }
+                        publish_copy(&src, &dst)
+                            .with_context(|| format!("跨卷迁移 {}", src.display()))?;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && !src.try_exists()? => (),
+                    Err(e) => return Err(e).with_context(|| format!("迁移 {}", src.display())),
+                }
+            }
+            #[cfg(unix)]
+            if old == "config/service" && link.is_symlink() {
+                fs::rename(&link, &src)?;
+            }
+        }
+        #[cfg(windows)]
+        recover_proxy_record(&root)?;
+        // 新标记已落盘。中途退出留下两份时，下次只清理旧文件。
+        if old_marker.try_exists()? {
+            fs::remove_file(&old_marker)?;
+        }
+        if old_lock.is_some() {
+            fs::remove_file(&old_lock_path)?;
+        }
     }
+    directory(&kernel_dir(&root)?)?;
     for name in [
-        "config/service",
-        "cache/sing-box",
+        "config",
+        "run/service",
         "corplink/data",
         "corplink/state",
         "corplink/cache",
         "docker",
-        "tmp",
     ] {
         directory(&root.join(name))?;
     }
@@ -203,7 +396,92 @@ pub fn open(home: &Path) -> Result<PathBuf> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::io::{Read, Seek, Write};
     use std::os::unix::fs::symlink;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cross_volume_copy_waits_for_the_controller_and_the_old_kernel() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let src = root.join("cache/sing-box");
+        let dst = root.join("run/sing-box");
+        directory(&src)?;
+        directory(&root.join("run/service"))?;
+        let lock = fs::File::create(root.join("run/service/control.lock"))?;
+        lock.lock()?;
+        migrate_kernel_when_idle(root, &src, &dst)?;
+        assert_eq!(kernel_dir(root)?, src);
+        drop(lock);
+        let mut db = fs::File::create(src.join("cache.db"))?;
+        migrate_kernel_when_idle(root, &src, &dst)?;
+        assert!(!dst.exists());
+        db.write_all(b"last write")?;
+        drop(db);
+        migrate_kernel_when_idle(root, &src, &dst)?;
+        assert_eq!(kernel_dir(root)?, dst);
+        assert_eq!(fs::read(dst.join("cache.db"))?, b"last write");
+        Ok(())
+    }
+
+    #[test]
+    fn proxy_record_from_rollback_is_consumed_once_and_conflicts_preserved() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        directory(&root.join("config/service"))?;
+        directory(&root.join("run/service"))?;
+        let old = root.join("config/service/system-proxy.json");
+        let new = root.join("run/service/system-proxy.json");
+        fs::write(&old, r#"{"Server":"one"}"#)?;
+        fs::write(&new, r#"{"Server":"two"}"#)?;
+        assert!(recover_proxy_record(root).is_err());
+        assert_eq!(fs::read_to_string(&old)?, r#"{"Server":"one"}"#);
+        assert_eq!(fs::read_to_string(&new)?, r#"{"Server":"two"}"#);
+        fs::remove_file(&new)?;
+        recover_proxy_record(root)?;
+        assert!(!old.exists());
+        assert_eq!(fs::read_to_string(&new)?, r#"{"Server":"one"}"#);
+        fs::write(&old, r#"{ "Server": "one" }"#)?;
+        recover_proxy_record(root)?;
+        assert!(!old.exists());
+        fs::remove_file(&new)?;
+        recover_proxy_record(root)?;
+        assert!(!new.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn deleting_cache_preserves_open_files_and_allows_new_operations() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let cache = home.path().join(".wayloom/cache");
+        let scratch = cache.join("tmp");
+        let mut file = cache_tempfile(home.path())?;
+        file.write_all(b"before")?;
+        fs::remove_dir_all(&cache)?;
+        file.write_all(b" after")?;
+        file.rewind()?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        assert_eq!(text, "before after");
+        cache_tempfile(home.path())?.write_all(b"next operation")?;
+        assert!(scratch.is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_service_move_restores_the_old_launcher_path() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path().join(".wayloom");
+        directory(&root.join("config"))?;
+        directory(&root.join("run/service"))?;
+        fs::write(root.join(".storage-v2"), [])?;
+        fs::write(root.join("run/service/runtime.json"), "{}")?;
+        symlink("../run/service", root.join("config/.service-link"))?;
+        open(home.path())?;
+        assert_eq!(fs::read(root.join("config/service/runtime.json"))?, b"{}");
+        assert!(!root.join("config/.service-link").is_symlink());
+        Ok(())
+    }
 
     #[test]
     fn failed_import_resumes_after_published_entries() -> Result<()> {
@@ -233,7 +511,10 @@ mod tests {
             fs::read_to_string(backups[0].path().join("config/profile.json"))?,
             "existing"
         );
-        assert!(root.join(".storage-v2").is_file());
+        assert!(root.join("config/.storage-v2").is_file());
+        assert!(root.join("run/storage.lock").is_file());
+        assert!(!root.join(".storage-v2").exists());
+        assert!(!root.join("storage.lock").exists());
         Ok(())
     }
 }

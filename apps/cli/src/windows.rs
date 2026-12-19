@@ -22,7 +22,7 @@ fn host(runtime: &Path) -> Result<()> {
         .context("缺少程序目录")?
         .to_path_buf();
     let work =
-        wayloom_backend::layout::open(&wayloom_backend::layout::home()?)?.join("cache/sing-box");
+        wayloom_backend::layout::open(&wayloom_backend::layout::home()?)?.join("run/sing-box");
     let log = OpenOptions::new()
         .create(true)
         .append(true)

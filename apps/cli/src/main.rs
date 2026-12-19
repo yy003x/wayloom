@@ -54,8 +54,8 @@ fn run() -> Result<()> {
             return Ok(());
         }
         ["service-run", kernel, config] => return service::run(kernel.as_ref(), config.as_ref()),
-        ["service-mixed-run", kernel, config, cache] => {
-            return service::run_mixed(kernel.as_ref(), config.as_ref(), cache.as_ref());
+        ["service-mixed-run", kernel, config, work] => {
+            return service::run_mixed(kernel.as_ref(), config.as_ref(), work.as_ref());
         }
         ["service-log"] => return service::collect_log(&mut stdin().lock(), ".".as_ref()),
         ["service-log", config] => return service::collect_configured_log(config.as_ref()),

@@ -19,10 +19,6 @@ pub fn private_write(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn runtime_dir(home: &Path) -> PathBuf {
-    home.join(".wayloom/cache/sing-box")
-}
-
 fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
     match fs::read(path) {
         Ok(data) => Ok(Some(data)),
@@ -143,15 +139,14 @@ pub(crate) fn private_dir(path: &Path) -> Result<()> {
 pub(crate) fn open(home: &Path) -> Result<crate::Controller> {
     let root = crate::layout::open(home)?;
     let config = root.join("config");
-    let cache = root.join("cache");
     let mut ctl = crate::Controller {
-        dir: runtime_dir(home),
-        state_dir: config.join("service"),
+        dir: crate::layout::kernel_dir(&root)?,
+        state_dir: root.join("run/service"),
         profile_path: config.join("profile.json"),
         profile_issue: None,
         on_tun_released: None,
     };
-    for path in [&config, &cache, &ctl.dir, &ctl.state_dir] {
+    for path in [&config, &ctl.dir, &ctl.state_dir] {
         private_dir(path)?;
     }
     crate::desktop::operation_phase("正在读取配置，等待配置锁")?;

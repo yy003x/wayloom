@@ -26,19 +26,38 @@ pub(crate) struct ProfileFiles {
     rules: Option<String>,
 }
 
-fn expand_catalog(raw: &str, read: impl FnOnce(&str) -> Result<Vec<Rule>>) -> Result<String> {
+fn uses_system_file(doc: &Value) -> Result<bool> {
+    let Some(reference) = doc.get(REFERENCE) else {
+        return Ok(false);
+    };
+    ensure!(
+        reference == FILE && doc.get("service_rules").is_none(),
+        "个人配置的 service_rules_file 必须为 {FILE}，不能同时包含 service_rules"
+    );
+    Ok(true)
+}
+
+// 只有迁移入口接受历史文件名。事务的两个快照必须指向同一个规则文件。
+fn migration_reference(doc: &Value) -> Result<Option<&'static str>> {
+    if doc[REFERENCE] == OLD_FILE {
+        ensure!(
+            doc.get("service_rules").is_none(),
+            "个人配置不能同时包含 service_rules_file 和 service_rules"
+        );
+        return Ok(Some(OLD_FILE));
+    }
+    Ok(uses_system_file(doc)?.then_some(FILE))
+}
+
+fn expand_catalog(raw: &str, read: impl FnOnce() -> Result<Vec<Rule>>) -> Result<String> {
     let raw = raw.trim_start_matches('\u{feff}');
     let Ok(mut doc) = serde_json::from_str::<Value>(raw) else {
         return Ok(raw.to_owned());
     };
-    let Some(reference) = doc.get(REFERENCE) else {
+    if !uses_system_file(&doc)? {
         return Ok(raw.to_owned());
-    };
-    ensure!(
-        (reference == FILE || reference == OLD_FILE) && doc.get("service_rules").is_none(),
-        "个人配置的 service_rules_file 必须为 {FILE}，不能同时包含 service_rules"
-    );
-    let rules = read(reference.as_str().unwrap())?;
+    }
+    let rules = read()?;
     doc.as_object_mut().unwrap().remove(REFERENCE);
     doc["service_rules"] = json!(rules);
     Ok(serde_json::to_string_pretty(&doc)?)
@@ -46,7 +65,7 @@ fn expand_catalog(raw: &str, read: impl FnOnce(&str) -> Result<Vec<Rule>>) -> Re
 
 impl ProfileFiles {
     pub(crate) fn resolve(&self, raw: &str) -> Result<String> {
-        expand_catalog(raw, |_| {
+        expand_catalog(raw, || {
             let text = self.rules.as_deref().context("找不到 system-rules.json")?;
             serde_json::from_str(text.trim_start_matches('\u{feff}'))
                 .context("无法解析 system-rules.json")
@@ -59,11 +78,7 @@ impl ProfileFiles {
 
     fn catalog(&self) -> Result<(Profile, String, Option<String>)> {
         let mut doc: Value = serde_json::from_str(self.personal.trim_start_matches('\u{feff}'))?;
-        if doc.get(REFERENCE).is_some() {
-            ensure!(
-                doc[REFERENCE] == FILE && doc.get("service_rules").is_none(),
-                "个人配置的服务分类引用无效"
-            );
+        if uses_system_file(&doc)? {
             doc.as_object_mut().unwrap().remove(REFERENCE);
             let mut profile: Profile = serde_json::from_value(doc)?;
             let raw = self.rules.as_deref().context("找不到 system-rules.json")?;
@@ -129,13 +144,8 @@ impl Controller {
     }
 
     pub(crate) fn resolve_service_file(&self, raw: String) -> Result<String> {
-        expand_catalog(&raw, |reference| {
-            let old = self.profile_location().with_file_name(OLD_FILE);
-            let path = if reference == OLD_FILE && old.try_exists()? {
-                old
-            } else {
-                self.system_path()
-            };
+        expand_catalog(&raw, || {
+            let path = self.system_path();
             let text = fs::read_to_string(&path)
                 .with_context(|| format!("无法读取 {}", path.display()))?;
             serde_json::from_str(text.trim_start_matches('\u{feff}'))
@@ -153,17 +163,19 @@ impl Controller {
     pub fn initialize_system_files(&self) -> Result<()> {
         if let Some(text) = optional(&self.journal_path())? {
             let (before, after): (ProfileFiles, ProfileFiles) = serde_json::from_str(&text)?;
-            // 先按事务创建时的文件名完成恢复，再迁移文件及个人配置引用。
-            let old_transaction = [&before, &after].iter().any(|f| {
-                serde_json::from_str::<Value>(f.personal.trim_start_matches('\u{feff}'))
-                    .is_ok_and(|p| p[REFERENCE] == OLD_FILE)
-            });
-            let name = if old_transaction { OLD_FILE } else { FILE };
-            self.publish_files(
-                &before,
-                &after,
-                self.profile_location().with_file_name(name),
-            )?;
+            let mut target = None;
+            for state in [&before, &after] {
+                if let Ok(doc) = serde_json::from_str(state.personal.trim_start_matches('\u{feff}'))
+                    && let Some(name) = migration_reference(&doc)?
+                {
+                    ensure!(
+                        target.is_none_or(|old| old == name),
+                        "规则事务引用了不同的文件"
+                    );
+                    target = Some(name);
+                }
+            }
+            self.publish_files(&before, &after, target.unwrap_or(FILE))?;
             fs::remove_file(self.journal_path())?;
         }
         let personal = fs::read_to_string(self.profile_location())?;
@@ -171,8 +183,8 @@ impl Controller {
         else {
             return Ok(());
         };
-        self.migrate_system_filename(&personal, &mut doc)?;
-        if doc.get(REFERENCE).is_some() {
+        self.migrate_rule_filename(&personal, &mut doc)?;
+        if uses_system_file(&doc)? {
             return Ok(());
         }
         let Some(rules) = doc.get("service_rules").filter(|v| v.is_array()) else {
@@ -192,44 +204,34 @@ impl Controller {
         self.replace_files(&before, &after)
     }
 
-    fn migrate_system_filename(&self, personal: &str, doc: &mut Value) -> Result<()> {
+    fn migrate_rule_filename(&self, personal: &str, doc: &mut Value) -> Result<()> {
+        let reference = migration_reference(doc)?;
         let old_path = self.profile_location().with_file_name(OLD_FILE);
-        let new_path = self.system_path();
-        let old_text = optional(&old_path)?;
-        if doc[REFERENCE] == OLD_FILE {
-            ensure!(
-                doc.get("service_rules").is_none(),
-                "个人配置不能同时包含 service_rules_file 和 service_rules"
-            );
-        }
-        if let Some(old) = old_text.as_deref() {
-            let parse =
-                |text: &str| serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}'));
+        let legacy = optional(&old_path)?;
+        if let Some(old) = &legacy {
+            let canonical = self.system_path();
+            let parse = |s: &str| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}'));
             if let Some(inline) = doc.get("service_rules").filter(|v| v.is_array()) {
                 ensure!(
                     parse(old)? == *inline,
-                    "{OLD_FILE} 与 profile.json 中的旧分类不同，请核对后再迁移"
+                    "{OLD_FILE} 与个人配置的旧分类不同，已保留原文件"
                 );
             }
-            if let Some(new) = optional(&new_path)? {
+            if let Some(new) = optional(&canonical)? {
                 ensure!(
-                    old == new || parse(old)? == parse(&new)?,
-                    "{OLD_FILE} 与 {FILE} 内容不同，已保留两份文件，请核对后再迁移"
+                    *old == new || parse(old)? == parse(&new)?,
+                    "{OLD_FILE} 与 {FILE} 内容不同，已保留两份文件"
                 );
             } else {
-                let mut temp =
+                let mut tmp =
                     tempfile::NamedTempFile::new_in(old_path.parent().context("缺少配置目录")?)?;
-                temp.write_all(old.as_bytes())?;
-                temp.as_file().sync_all()?;
-                temp.persist_noclobber(&new_path)?;
+                tmp.write_all(old.as_bytes())?;
+                tmp.as_file().sync_all()?;
+                tmp.persist_noclobber(canonical)?;
             }
         }
-        if doc[REFERENCE] == OLD_FILE {
-            // 如果上次改名后程序退出，只需补写引用。
-            ensure!(
-                new_path.is_file(),
-                "找不到系统服务规则 {OLD_FILE} 或 {FILE}"
-            );
+        if reference == Some(OLD_FILE) {
+            ensure!(self.system_path().is_file(), "找不到 {OLD_FILE} 或 {FILE}");
             ensure!(
                 fs::read_to_string(self.profile_location())? == personal,
                 "个人配置已改变，请重新读取"
@@ -237,9 +239,10 @@ impl Controller {
             doc[REFERENCE] = json!(FILE);
             private_write(self.profile_location(), &serde_json::to_vec_pretty(doc)?)?;
         }
-        if old_text.is_some() {
+        // 新文件和引用都已发布后才移除旧副本，中途退出可从上述任一步继续。
+        if legacy.is_some() {
             ensure!(
-                optional(&old_path)? == old_text,
+                optional(&old_path)? == legacy,
                 "{OLD_FILE} 已被修改，请核对后再迁移"
             );
             fs::remove_file(old_path)?;
@@ -254,10 +257,10 @@ impl Controller {
         );
         let mut old =
             serde_json::from_str::<Value>(before.personal.trim_start_matches('\u{feff}')).ok();
-        let separate = old
-            .as_ref()
-            .and_then(|p| p.get(REFERENCE))
-            .is_some_and(|v| v == FILE);
+        let separate = match &old {
+            Some(doc) => uses_system_file(doc)?,
+            None => false,
+        };
         let mut rules = if separate { None } else { before.rules.clone() };
         if doc.get("service_rules").is_some_and(Value::is_array) {
             // 仅修改个人字段时保留独立文件原文，避免重排用户编辑的 JSON。
@@ -342,15 +345,14 @@ impl Controller {
         self.replace_files(&current, &previous)
     }
 
-    fn publish_files(
-        &self,
-        before: &ProfileFiles,
-        after: &ProfileFiles,
-        system_path: PathBuf,
-    ) -> Result<()> {
+    fn publish_files(&self, before: &ProfileFiles, after: &ProfileFiles, name: &str) -> Result<()> {
         // 固定两个目标，恢复时允许已经写完的一项，遇到外部编辑则停止。
         let targets = [
-            (system_path, before.rules.as_deref(), after.rules.as_deref()),
+            (
+                self.profile_location().with_file_name(name),
+                before.rules.as_deref(),
+                after.rules.as_deref(),
+            ),
             (
                 self.profile_location().to_owned(),
                 Some(before.personal.as_str()),
@@ -391,10 +393,10 @@ impl Controller {
         if paired {
             private_write(&self.journal_path(), &serde_json::to_vec(&(before, after))?)?;
         }
-        if let Err(error) = self.publish_files(before, after, self.system_path()) {
+        if let Err(error) = self.publish_files(before, after, FILE) {
             if paired {
                 private_write(&self.journal_path(), &serde_json::to_vec(&(after, before))?)?;
-                self.publish_files(after, before, self.system_path())
+                self.publish_files(after, before, FILE)
                     .with_context(|| format!("保存失败（{error:#}），还原配置失败"))?;
                 fs::remove_file(self.journal_path())?;
             }
@@ -419,6 +421,7 @@ impl Controller {
 mod tests {
     use super::*;
     use crate::{config::DEFAULT_PROFILE, edit::PanelEdit};
+    const UNSUPPORTED_FILE: &str = "other.json";
 
     #[test]
     fn external_catalog_edit_during_candidate_validation_blocks_publication() -> Result<()> {
@@ -525,47 +528,44 @@ mod tests {
     }
 
     #[test]
-    fn filename_migration_preserves_rules_and_reports_divergent_copies() -> Result<()> {
+    fn only_the_canonical_filename_can_supply_service_rules() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let ctl = Controller::in_directory(dir.path());
         let mut profile: Value = serde_json::from_str(DEFAULT_PROFILE)?;
         profile.as_object_mut().unwrap().remove("service_rules");
-        profile[REFERENCE] = json!(OLD_FILE);
-        let old_profile = profile.to_string();
-        let old_path = dir.path().join(OLD_FILE);
+        profile[REFERENCE] = json!(UNSUPPORTED_FILE);
+        let old_path = dir.path().join(UNSUPPORTED_FILE);
         let rules = "[ { \"outbound\": \"其他\" } ]\n";
-        fs::write(ctl.profile_location(), &old_profile)?;
+        fs::write(ctl.profile_location(), profile.to_string())?;
         fs::write(&old_path, rules)?;
         fs::write(ctl.system_path(), "[]")?;
         assert!(
             ctl.initialize_system_files()
                 .unwrap_err()
                 .to_string()
-                .contains("内容不同")
+                .contains(FILE)
         );
-        assert_eq!(fs::read_to_string(ctl.profile_location())?, old_profile);
-        assert_eq!(fs::read_to_string(&old_path)?, rules);
-        assert_eq!(fs::read_to_string(ctl.system_path())?, "[]");
+        assert!(ctl.profile_text().is_err());
+        assert!(ctl.system_document().is_err());
+        assert!(ctl.stored_files()?.profile().is_err());
+        profile[REFERENCE] = json!(FILE);
+        fs::write(ctl.profile_location(), profile.to_string())?;
+        ctl.initialize_system_files()?;
+        assert_eq!(ctl.system_document()?["text"], "[]");
         fs::remove_file(ctl.system_path())?;
         ctl.initialize_system_files()?;
-        profile[REFERENCE] = json!(FILE);
-        assert_eq!(
-            serde_json::from_str::<Value>(&ctl.personal_text()?)?,
-            profile
-        );
-        assert_eq!(fs::read_to_string(ctl.system_path())?, rules);
-        assert!(!old_path.try_exists()?);
-        assert_eq!(ctl.resolve_service_file(old_profile)?, ctl.profile_text()?);
+        assert!(ctl.profile_text().is_err());
+        assert_eq!(fs::read_to_string(old_path)?, rules);
         Ok(())
     }
 
     #[test]
-    fn old_transaction_finishes_before_filename_migration() -> Result<()> {
+    fn unsupported_transaction_cannot_overwrite_the_canonical_file() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let ctl = Controller::in_directory(dir.path());
         let mut profile: Value = serde_json::from_str(DEFAULT_PROFILE)?;
         profile.as_object_mut().unwrap().remove("service_rules");
-        profile[REFERENCE] = json!(OLD_FILE);
+        profile[REFERENCE] = json!(UNSUPPORTED_FILE);
         let before = ProfileFiles {
             personal: profile.to_string(),
             rules: Some("[]".into()),
@@ -576,12 +576,62 @@ mod tests {
             rules: Some(r#"[{"outbound":"其他"}]"#.into()),
         };
         fs::write(ctl.profile_location(), &before.personal)?;
-        fs::write(dir.path().join(OLD_FILE), after.rules.as_ref().unwrap())?;
+        fs::write(ctl.system_path(), "[]")?;
         fs::write(ctl.journal_path(), serde_json::to_vec(&(&before, &after))?)?;
+        assert!(
+            ctl.initialize_system_files()
+                .unwrap_err()
+                .to_string()
+                .contains(FILE)
+        );
+        assert!(ctl.stored_files()? == before);
+        assert!(ctl.journal_path().exists());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_transaction_replays_before_checking_catalog_conflicts() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let ctl = Controller::in_directory(temp.path());
+        let mut doc: Value = serde_json::from_str(DEFAULT_PROFILE)?;
+        doc.as_object_mut().unwrap().remove("service_rules");
+        doc[REFERENCE] = json!(OLD_FILE);
+        let old = temp.path().join(OLD_FILE);
+        let before = ProfileFiles {
+            personal: doc.to_string(),
+            rules: Some("[]".into()),
+        };
+        doc["mixed_port"] = json!(12080);
+        let rules = "[ { \"outbound\": \"其他\" } ]\n";
+        let after = ProfileFiles {
+            personal: doc.to_string(),
+            rules: Some(rules.into()),
+        };
+        fs::write(ctl.profile_location(), &before.personal)?;
+        fs::write(ctl.journal_path(), serde_json::to_vec(&(&before, &after))?)?;
+        fs::write(&old, rules)?;
+        fs::write(ctl.system_path(), "[]")?;
+
+        assert!(
+            ctl.initialize_system_files()
+                .unwrap_err()
+                .to_string()
+                .contains("内容不同")
+        );
+        assert!(!ctl.journal_path().exists());
+        assert_eq!(ctl.personal_text()?, after.personal);
+        assert_eq!(fs::read_to_string(&old)?, rules);
+        assert_eq!(fs::read_to_string(ctl.system_path())?, "[]");
+        fs::remove_file(ctl.system_path())?;
+        ctl.initialize_system_files()?;
         ctl.initialize_system_files()?;
         assert_eq!(ctl.profile()?.mixed_port, 12080);
-        assert_eq!(ctl.system_document()?["text"], after.rules.unwrap());
-        assert!(!dir.path().join(OLD_FILE).exists() && !ctl.journal_path().exists());
+        assert_eq!(
+            serde_json::from_str::<Value>(&ctl.personal_text()?)?[REFERENCE],
+            FILE
+        );
+        assert_eq!(fs::read_to_string(ctl.system_path())?, rules);
+        assert!(!old.exists());
         Ok(())
     }
 

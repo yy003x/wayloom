@@ -58,10 +58,10 @@ function ServiceProbe({ name, live }: { name: string; live: LiveSelection }) {
     </div>
   )
 }
-interface RulesDocument { base: string; text: string }
+interface RulesDocument { base: string; text: string; path: string; issue?: string }
 const readRules = () => action<RulesDocument>('system-rules-read')
 
-export default function ServiceRules({ profile: p, ready, active }: { profile: Profile; ready: boolean; active: boolean }) {
+export default function ServiceRules({ profile: p, ready, active }: { profile?: Profile; ready: boolean; active: boolean }) {
   const { busy, perform, status } = useDesk()
   const [skip, setSkip] = useState(false)
   const [doc, setDoc] = useState<RulesDocument>()
@@ -90,7 +90,7 @@ export default function ServiceRules({ profile: p, ready, active }: { profile: P
   const [live, setLive] = useState<Record<string, LiveSelection>>()
   const [error, setError] = useState('')
   const runningMode = ready ? status?.mode : undefined
-  const configured = runningMode === 'rule' && p.service_entries.some((service) => service.node || service.default_outlet)
+  const configured = runningMode === 'rule' && p?.service_entries.some((service) => service.node || service.default_outlet)
   useEffect(() => {
     setLive(undefined)
     setError('')
@@ -118,27 +118,27 @@ export default function ServiceRules({ profile: p, ready, active }: { profile: P
       cancelled = true
       clearTimeout(timer)
     }
-  }, [active, ready, configured, p.revision])
+  }, [active, ready, configured, p?.revision])
   if (!active) return null
-  const labels = new Map(endpoints(p).map((entry) => [entry.value, entry.label]))
+  const labels = new Map((p ? endpoints(p) : []).map((entry) => [entry.value, entry.label]))
   const options = [
     { value: 'direct', label: '直连' },
-    ...p.nodes.filter((n) => !n.corplink).map((n) => ({ value: n.tag, label: n.label || n.tag }))
+    ...(p?.nodes ?? []).filter((n) => !n.corplink).map((n) => ({ value: n.tag, label: n.label || n.tag }))
   ]
-  const imported = p.imported_service_rule_count != null
-  const services = p.service_entries.filter((service) => service.rules.length > 0 || service.node)
+  const imported = p?.imported_service_rule_count != null
+  const services = p?.service_entries.filter((service) => service.rules.length > 0 || service.node) ?? []
   return (
     <section>
       <SectionTitle
         title="系统服务规则"
-        subtitle={imported ? `已导入 ${p.imported_service_rule_count} 条分类规则` : '尚未导入服务分类'}
+        subtitle={!p ? '可打开系统配置文件修正分类，或重新导入。' : imported ? `已导入 ${p.imported_service_rule_count} 条分类规则` : '尚未导入服务分类'}
         icon="signpost-split"
         tone="mint"
       >
         <button disabled={busy} onClick={fetchRules}>
           从 GitLab 导入服务规则
         </button>
-        {p.pending_service_migration && (
+        {p?.pending_service_migration && (
           <button disabled={busy} onClick={() => setSkip(true)}>继续使用现有规则</button>
         )}
         {imported && !p.service_entries.length && (
@@ -148,9 +148,10 @@ export default function ServiceRules({ profile: p, ready, active }: { profile: P
         )}
       </SectionTitle>
       <div className="row rule-profile"><span>系统配置文件</span>
-        <button className="link mono" disabled={busy} onClick={open}>{p.system_rules_path}</button>
+        <button className="link mono" disabled={busy} onClick={open}>{doc?.path ?? p?.system_rules_path ?? '打开 system-rules.json'}</button>
       </div>
       {doc && <fieldset className="editor-fields" disabled={busy}>
+        {doc.issue && <p role="alert">{doc.issue}</p>}
         <label className="field">{incoming === undefined ? '系统服务规则 JSON' : '从 GitLab 导入的规则草稿'}
           <textarea rows={16} spellCheck={false} value={incoming ?? text}
             onChange={e => incoming === undefined ? setText(e.target.value) : setIncoming(e.target.value)} />
@@ -162,18 +163,18 @@ export default function ServiceRules({ profile: p, ready, active }: { profile: P
           {!dirty && <button onClick={() => setDoc(undefined)}>关闭编辑器</button>}
         </div>
       </fieldset>}
-      <ConfirmAction
+      {p && <ConfirmAction
         title="跳过导入并按现有规则分流？" label="确认切换"
         open={skip} dismiss={() => setSkip(false)}
         confirm={() => perform(
           () => action('edit', { confirm_service_migration: { revision: p.revision } }), true
         )}
-      />
+      />}
       {services.length > 0 && runningMode && runningMode !== 'rule' && <p role="status">
         当前运行「{modes[runningMode]}」，服务出口将在进入规则分流后使用。
       </p>}
       {error && <p role="alert">{error}</p>}
-      {services.map((service) => {
+      {p && services.map((service) => {
         const current = live?.[service.name]
         const node = current?.chain?.at(-1)
         const target = service.node ? service.tag : service.default_outlet

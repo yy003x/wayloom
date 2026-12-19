@@ -66,7 +66,7 @@ namespace Wayloom {
             }));
             files.Controls.Add(ButtonFor("保存配置",()=>{
                 string text=editor.Text, baseline=saved, preview=importBase;
-                Job(()=>{ runtime.Save(text,baseline,preview); return "配置已通过内核校验并保存。"; },Reload);
+                Job(()=>runtime.Save(text,baseline,preview),Reload);
             }));
             files.Controls.Add(ButtonFor("重新载入",()=>{ if(Discard()) Reload(); }));
             var online=Row(); online.Controls.AddRange(new Control[]{LabelFor("HTTPS 订阅"),subscription,

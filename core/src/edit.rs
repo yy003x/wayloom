@@ -43,20 +43,29 @@ pub(crate) enum PanelEdit {
 }
 
 impl PanelEdit {
+    #[cfg(any(windows, test))]
     pub(crate) fn merge_personal(self, ctl: &crate::Controller) -> Result<Profile> {
         self.merge_document(ctl, false)
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn merge_document(self, ctl: &crate::Controller, restore_catalog: bool) -> Result<Profile> {
+        self.merge_files(ctl, &ctl.stored_files()?, restore_catalog)
+    }
+
+    pub(crate) fn merge_files(self, ctl: &crate::Controller, files: &crate::service_file::ProfileFiles, restore_catalog: bool) -> Result<Profile> {
+        if let Self::SaveSystemRules { base, rules } = self {
+            return files.edit_catalog(&base, rules);
+        }
         let replace = matches!(&self, Self::Replace { .. });
-        let raw = ctl.personal_text()?;
-        let separate = crate::Controller::references_system_file(&raw);
-        let current = ctl.resolve_service_file(raw.clone())?;
+        let raw = files.personal.trim_start_matches('\u{feff}');
+        let separate = crate::Controller::references_system_file(raw);
+        let current = files.resolve(raw)?;
         let edit = match self {
             Self::Replace { base, text } if separate => {
                 Self::Replace {
-                    base: if base == raw { current.clone() } else { base },
-                    text: ctl.resolve_service_file(text)?,
+                    base: if base == raw || base == files.personal { current.clone() } else { base },
+                    text: files.resolve(&text)?,
                 }
             }
             other => other,
@@ -68,7 +77,7 @@ impl PanelEdit {
         if let Ok(stored) = serde_json::from_str::<Profile>(&current) {
             ensure!(restore_catalog || p.service_rules.is_none() || p.service_rules == stored.service_rules,
                 "请在「系统服务」编辑 system-rules.json");
-            if p.service_rules.is_none() { p.service_rules = stored.service_rules; }
+            if !restore_catalog && p.service_rules.is_none() { p.service_rules = stored.service_rules; }
         }
         let path = ctl.corp_path();
         if path.try_exists()? {
@@ -108,13 +117,7 @@ impl PanelEdit {
                 p.import_service_rules(rules);
                 Ok(p)
             }
-            Self::SaveSystemRules { base, rules } => {
-                let mut p: Profile = serde_json::from_str(current)?;
-                ensure!(base == crate::profile_revision(&serde_json::to_string(&p.service_rules)?),
-                    "系统服务规则已被修改，请重新读取并合并编辑");
-                p.import_service_rules(rules);
-                Ok(p)
-            }
+            Self::SaveSystemRules { .. } => anyhow::bail!("保存系统服务规则需要原始文件版本"),
             Self::ConfirmServiceMigration { revision } => {
                 let mut p: Profile = serde_json::from_str(current)?;
                 ensure!(

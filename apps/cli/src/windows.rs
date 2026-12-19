@@ -84,6 +84,10 @@ fn run() -> Result<()> {
         print!("{}", Controller::open()?.profile_text()?);
         return Ok(());
     }
+    if args == ["profile-files"] {
+        print!("{}", Controller::open()?.profile_files_json()?);
+        return Ok(());
+    }
     if args == ["proxy-sequence"] {
         use std::io::{BufRead, Write};
         let mut input = io::stdin().lock();
@@ -146,6 +150,11 @@ fn run() -> Result<()> {
     ensure!(input.len() <= 42 << 20, "输入过大");
     match args.as_slice() {
         ["persist-profile"] => Controller::open()?.persist_complete_profile(&input),
+        ["commit-profile-files"] => {
+            print!("{}", Controller::open()?.commit_profile_files(&input)?);
+            Ok(())
+        }
+        ["restore-profile-files"] => Controller::open()?.restore_profile_files(&input),
         ["corp-rules-prepare", profile, dir] => Controller {
             profile_path: PathBuf::from(profile),
         }

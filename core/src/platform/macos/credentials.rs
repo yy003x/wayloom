@@ -79,9 +79,10 @@ impl Controller {
 
     pub fn update_password(&self, tag: &str, expected: &str, value: Option<&str>) -> Result<()> {
         let _lock = self.lock()?;
-        let mut profile = self.profile()?;
+        let files = self.stored_files()?;
+        let mut profile = files.profile()?;
         crate::edit::change_password(&mut profile, tag, expected, value)?;
-        self.with_saved_profile(Some(&profile), || Ok(()))
+        self.with_saved_profile(&files, Some(&profile), || Ok(()))
     }
 
     pub(crate) fn load_profile_passwords(

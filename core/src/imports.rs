@@ -202,8 +202,11 @@ impl Controller {
     }
 
     fn import_candidate(&self, req: &ImportRequest) -> Result<Candidate> {
+        self.import_candidate_from(req, self.profile_text()?)
+    }
+
+    fn import_candidate_from(&self, req: &ImportRequest, text: String) -> Result<Candidate> {
         ensure!(req.data.len() <= 4 << 20, "导入文件超过 4 MiB");
-        let text = self.profile_text()?;
         let base = crate::profile_revision(&text);
         ensure!(
             req.base.as_ref().is_none_or(|expected| expected == &base),
@@ -639,8 +642,8 @@ impl Controller {
     pub fn apply_import(&self, req: ImportRequest) -> Result<String> {
         Change::Import(req).submit()
     }
-    fn validated_import(&self, req: &ImportRequest) -> Result<Candidate> {
-        let c = self.import_candidate(req)?;
+    fn validated_import(&self, req: &ImportRequest, text: String) -> Result<Candidate> {
+        let c = self.import_candidate_from(req, text)?;
         ensure!(c.issues.is_empty(), "无法应用：{}", c.issues.join("、"));
         if !req.credentials.is_empty() {
             ensure!(req.base.is_some(), "补录凭据前请先预览端点");
@@ -652,8 +655,13 @@ impl Controller {
         Ok(c)
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn imported_profile(&self, req: &ImportRequest) -> Result<Profile> {
-        let c = self.validated_import(req)?;
+        self.imported_profile_from(req, self.profile_text()?)
+    }
+
+    fn imported_profile_from(&self, req: &ImportRequest, text: String) -> Result<Profile> {
+        let c = self.validated_import(req, text)?;
         ensure!(
             !c.empty_refresh || (req.confirm_empty && req.base.is_some()),
             "订阅返回了空节点列表。请预览并确认移除原订阅节点后再应用"
@@ -663,7 +671,7 @@ impl Controller {
 
     #[cfg(windows)]
     pub fn import_draft_to(&self, req: &ImportRequest, path: &std::path::Path) -> Result<()> {
-        let c = self.validated_import(req)?;
+        let c = self.validated_import(req, self.profile_text()?)?;
         crate::private_write(
             path,
             &serde_json::to_vec(&json!({
@@ -674,16 +682,18 @@ impl Controller {
 
     #[cfg(not(windows))]
     pub(super) fn apply_import_locked(&self, req: ImportRequest) -> Result<String> {
-        let profile = self.imported_profile(&req)?;
+        let files = self.stored_files()?;
+        let profile = self.imported_profile_from(&req, files.resolve(&files.personal)?)?;
         if profile.pending_service_migration() {
             let mut check = profile.clone();
             Self::overlay_corp(&mut check, &self.corp_path())?;
             self.check_import_candidate(&check)?;
-            return self.with_saved_profile(Some(&profile), || {
+            return self.with_saved_profile(&files, Some(&profile), || {
                 Ok("配置已保存，确认服务规则后生效".into())
             });
         }
         self.apply_profile(
+            &files,
             profile,
             if req.refresh {
                 ApplyMode::Refresh
@@ -1118,7 +1128,7 @@ mod tests {
         let _lock = c.lock()?;
         let candidate = c.imported_profile(&req)?;
         // 隔离目录只验收真实内核校验和个人配置事务，系统托管由 launchd 回归覆盖。
-        c.with_saved_profile(Some(&candidate), || c.check())?;
+        c.with_saved_profile(&c.stored_files()?, Some(&candidate), || c.check())?;
         assert_eq!(c.desktop_profile()?["nodes"][0]["tag"], "imported");
         let saved = c.profile_text()?;
         let conflict = c.imported_profile(&req).err().context("应拒绝旧预览")?;

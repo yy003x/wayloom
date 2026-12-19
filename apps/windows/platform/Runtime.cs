@@ -68,7 +68,7 @@ namespace Wayloom {
             if (env!=null) foreach (var kv in env) info.EnvironmentVariables[kv.Key]=kv.Value;
             return Process.Start(info);
         }
-        internal static string Run(string exe,string[] args,string input=null,IDictionary<string,string> env=null,int timeout=90000) {
+        internal static string Run(string exe,string[] args,string input=null,IDictionary<string,string> env=null,int timeout=90000,bool cancellable=true) {
             using (var p=Spawn(exe,args,env)) {
                 var output=p.StandardOutput.ReadToEndAsync(); var error=p.StandardError.ReadToEndAsync();
                 if (input!=null) {
@@ -76,7 +76,8 @@ namespace Wayloom {
                     p.StandardInput.BaseStream.Write(bytes,0,bytes.Length);
                 }
                 p.StandardInput.Close();
-                if (!DesktopSession.WaitForCommand(p,timeout)) { p.Kill(); throw new TimeoutException(Path.GetFileName(exe)+" 操作超时"); }
+                bool exited=cancellable ? DesktopSession.WaitForCommand(p,timeout) : p.WaitForExit(timeout);
+                if (!exited) { p.Kill(); throw new TimeoutException(Path.GetFileName(exe)+" 操作超时"); }
                 string detail=error.GetAwaiter().GetResult().Trim();
                 string result=output.GetAwaiter().GetResult().Trim();
                 if (p.ExitCode!=0) throw new InvalidOperationException(detail.Length>0 ? detail : Path.GetFileName(exe)+" 退出码 "+p.ExitCode);
@@ -121,6 +122,7 @@ namespace Wayloom {
         }
         internal string SaveCorpRules(string input) {
             using(ProfileLock()) {
+                var files=new ProfileTransaction();
                 string dir=Directory.CreateDirectory(Path.Combine(Temp,Guid.NewGuid().ToString("N"))).FullName;
                 try {
                     Run(Helper,new[]{"corp-rules-prepare",Profile,dir},input);
@@ -132,44 +134,58 @@ namespace Wayloom {
                     bool running=Running;
                     Write(CorpRules,File.ReadAllText(rules));
                     try {
-                        if(updated!=previous) PersistProfile(updated);
+                        if(updated!=previous) files.Save(updated);
                         if(running) StartLocked(true);
                     } catch {
                         if(oldRules==null) File.Delete(CorpRules); else Write(CorpRules,oldRules);
-                        if(updated!=previous) PersistProfile(previous);
+                        files.Rollback();
                         throw;
                     }
                     return running?"内网规则已应用":"内网规则已保存，启动后生效";
                 } finally { Directory.Delete(dir,true); }
             }
         }
-        internal void Save(string text,string baseline,string importBase=null) {
+        internal string Save(string text,string baseline,string importBase=null) {
             using(ProfileLock()) {
+                var files=new ProfileTransaction();
                 if(importBase!=null) {
-                    SaveLocked(Candidate("restore-import",Json.Serialize(new { @base=importBase,text=text })));
+                    if(SaveLocked(files,Candidate("restore-import",Json.Serialize(new { @base=importBase,text=text })),importCheck:true))
+                        return "配置已保存，确认服务规则后生效";
                 } else {
-                    SaveLocked(Candidate("edit",Json.Serialize(new { replace=new { @base=baseline,text=text } })));
+                    SaveLocked(files,Candidate("edit",Json.Serialize(new { replace=new { @base=baseline,text=text } })));
                 }
+                return "配置已通过内核校验并保存";
             }
         }
-        static void PersistProfile(string text) {
-            Run(Helper,new[]{"persist-profile"},text);
+        sealed class ProfileTransaction {
+            readonly object previous=Json.DeserializeObject(Run(Helper,new[]{"profile-files"}));
+            object saved;
+            public void Save(string text) {
+                // 文件发布及其回滚必须在配置锁内完成，即使此时托盘已退出。
+                string result=Run(Helper,new[]{"commit-profile-files"},Json.Serialize(new object[]{previous,text}),
+                    timeout:Timeout.Infinite,cancellable:false);
+                saved=Json.DeserializeObject(result);
+            }
+            public void Rollback() {
+                if(saved!=null) Run(Helper,new[]{"restore-profile-files"},Json.Serialize(new[]{saved,previous}),
+                    timeout:Timeout.Infinite,cancellable:false);
+            }
         }
         internal string ApplyDesktopImport(string request) {
             // 版本核对、内核校验和替换在同一锁内，防止其他会话覆盖已预览的配置。
             using(ProfileLock()) {
-                bool deferred=SaveLocked(Candidate("import",request),importCheck:true);
+                bool deferred=SaveLocked(new ProfileTransaction(),Candidate("import",request),importCheck:true);
                 return deferred?"配置已保存，确认服务规则后生效":"配置已保存，启动后生效";
             }
         }
         internal string ApplyRoutingEdit(string request) {
             using(ProfileLock()) {
                 bool running=Running;
-                SaveLocked(Candidate("edit",request),running);
+                SaveLocked(new ProfileTransaction(),Candidate("edit",request),running);
                 return running?"分流配置已应用":"分流配置已保存，启动后生效";
             }
         }
-        bool SaveLocked(string text,bool restart=false,bool importCheck=false) {
+        bool SaveLocked(ProfileTransaction files,string text,bool restart=false,bool importCheck=false) {
             if (Running && !restart && !importCheck) throw new StopRequiredException();
             string candidate=Path.Combine(Temp,"candidate.json"), check=Path.Combine(Temp,"check.json");
             try {
@@ -177,11 +193,10 @@ namespace Wayloom {
                 string result=Render(candidate,check,Guid.NewGuid().ToString("N"),CorpRules,importCheck:importCheck);
                 bool deferred=importCheck && Boolean.Parse(result);
                 if (Running && !restart && !deferred) throw new StopRequiredException();
-                string previous=restart?Run(Helper,new[]{"complete-profile"}):null;
-                PersistProfile(text);
+                files.Save(text);
                 if(restart) {
                     try { StartLocked(true); }
-                    catch { PersistProfile(previous); throw; }
+                    catch { files.Rollback(); throw; }
                 }
                 return deferred;
             } finally { File.Delete(candidate); File.Delete(check); }
@@ -193,9 +208,10 @@ namespace Wayloom {
         }
         internal void ApplyEdit(string operation,string request) {
             using(ProfileLock()) {
+                var files=new ProfileTransaction();
                 if (operation=="credential") {
-                    PersistProfile(Candidate(operation,request));
-                } else SaveLocked(Candidate(operation,request));
+                    files.Save(Candidate(operation,request));
+                } else SaveLocked(files,Candidate(operation,request));
             }
         }
         static string Candidate(string operation,string request) {

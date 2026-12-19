@@ -69,6 +69,11 @@ try {
     Write-Host "首次启动 OK: $($p.MainWindowTitle)"
     $cli = Join-Path $bundle 'wayloom-cli.exe'
     if ($SharedDesktop) {
+        [IO.File]::WriteAllText($catalogPath,'[broken')
+        $broken = & $cli desktop system-rules-read | ConvertFrom-Json
+        if ($LASTEXITCODE -or $broken.text -ne '[broken' -or !$broken.issue -or !$broken.base) { throw '无法打开损坏的分类原文' }
+        @{save_system_rules=@{base=$broken.base;rules=@()}} | ConvertTo-Json -Depth 4 -Compress | & $cli desktop edit
+        if ($LASTEXITCODE -or [IO.File]::ReadAllText($catalogPath).Trim() -ne '[]') { throw '无法从桌面修复损坏的分类文件' }
         $about = & $cli desktop about | ConvertFrom-Json
         if ($LASTEXITCODE -or $about.platform -ne 'windows') { throw '共享桌面无法读取 Rust 后端版本' }
         $corp = 'null' | & $cli desktop corp-status | ConvertFrom-Json

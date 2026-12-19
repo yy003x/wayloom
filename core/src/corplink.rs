@@ -71,8 +71,9 @@ impl Controller {
 
     // 调用方持有平台配置锁。先落盘等价清单，再移除旧副本，中断后可继续迁移。
     pub fn initialize_corp_document(&self) -> Result<Value> {
+        let files = self.stored_files()?;
         let mut doc = self.corp_document()?;
-        let profile = self.profile()?;
+        let profile = files.profile()?;
         if doc["exists"] == false {
             let text = doc["text"].as_str().context("缺少内网规则正文")?;
             CorpRules::parse(text)?;
@@ -89,14 +90,23 @@ impl Controller {
                 doc["pending_migration"] = json!(true);
                 return Ok(doc);
             }
-            self.persist_complete_profile(std::str::from_utf8(&Self::separate_profile_bytes(&profile)?)?)?;
+            let mut personal = profile;
+            personal.routes.internal.clear();
+            self.replace_files(&files, &self.files_for(&personal, &files)?)?;
         }
         Ok(doc)
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn prepare_corp_edit(
         &self,
         edit: CorpEdit,
+    ) -> Result<(crate::Profile, String, bool)> {
+        self.prepare_corp_edit_from(edit, self.profile()?)
+    }
+
+    pub(crate) fn prepare_corp_edit_from(
+        &self, edit: CorpEdit, mut profile: crate::Profile,
     ) -> Result<(crate::Profile, String, bool)> {
         ensure!(
             self.corp_document()?["base"] == edit.base,
@@ -104,7 +114,6 @@ impl Controller {
         );
         let rules = CorpRules::parse(&edit.text)?;
         let text = rules.file_text()?;
-        let mut profile = self.profile()?;
         let migrate = !profile.routes.internal.is_empty();
         let nodes_before = profile.nodes.len();
         profile.import_corp_rules(CORP_FILE.into(), rules)?;

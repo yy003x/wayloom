@@ -181,10 +181,9 @@ impl Controller {
         snapshot.render_probe(&loopback)
     }
     pub fn write_edit_candidate(&self, op: &str, input: &str, target: &Path) -> Result<()> {
-        let current = self.profile_text()?;
         let p = if op == "credential" {
             let value: crate::desktop::Credential = serde_json::from_str(input)?;
-            let mut p = serde_json::from_str(&current)?;
+            let mut p = self.profile()?;
             crate::edit::change_password(
                 &mut p,
                 &value.tag,
@@ -193,6 +192,7 @@ impl Controller {
             )?;
             p
         } else if op == "restore-import" {
+            let current = self.profile_text()?;
             let request: serde_json::Value = serde_json::from_str(input)?;
             anyhow::ensure!(request["base"] == crate::profile_revision(&current),
                 "本地配置已变化，请重新预览");

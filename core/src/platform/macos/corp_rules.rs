@@ -16,17 +16,23 @@ impl Controller {
 
     // 由 run_change 在持有配置锁的工作进程中调用，覆盖校验、激活和失败恢复。
     pub(super) fn save_corp_rules(&self, edit: CorpEdit) -> Result<String> {
-        let (profile, text, update_profile) = self.prepare_corp_edit(edit)?;
+        let files = self.stored_files()?;
+        let (profile, text, update_profile) =
+            self.prepare_corp_edit_from(edit, files.profile()?)?;
         let new = self.unresolved_snapshot(profile)?;
         self.check_snapshot(&new)?;
         let old = self.last()?;
-        self.with_saved_corp_rules(&text, update_profile.then_some(&new.profile), || {
-            self.activate_profile(&new, ApplyMode::Apply, old)
-        })
+        self.with_saved_corp_rules(
+            &files,
+            &text,
+            update_profile.then_some(&new.profile),
+            || self.activate_profile(&new, ApplyMode::Apply, old),
+        )
     }
 
     fn with_saved_corp_rules<T>(
         &self,
+        files: &crate::service_file::ProfileFiles,
         text: &str,
         changed_profile: Option<&Profile>,
         apply: impl FnOnce() -> Result<T>,
@@ -44,7 +50,7 @@ impl Controller {
             p.routes.internal.clear();
             p
         });
-        let result = self.with_saved_profile(personal.as_ref(), apply);
+        let result = self.with_saved_profile(files, personal.as_ref(), apply);
         if let Err(e) = &result
             && !e.is::<storage::Accepted>()
         {
@@ -80,12 +86,17 @@ mod tests {
             let _lock = c.lock()?;
             let mut profile = c.profile()?;
             profile.mixed_port += 1;
-            let changed = c.with_saved_corp_rules("{}", Some(&profile), || -> Result<()> {
-                fs::write(c.state_dir.join("candidate-written"), [])?;
-                std::io::stdin().read_exact(&mut [0])?;
-                fs::File::open(c.state_dir.join("missing-candidate"))?;
-                Ok(())
-            });
+            let changed = c.with_saved_corp_rules(
+                &c.stored_files()?,
+                "{}",
+                Some(&profile),
+                || -> Result<()> {
+                    fs::write(c.state_dir.join("candidate-written"), [])?;
+                    std::io::stdin().read_exact(&mut [0])?;
+                    fs::File::open(c.state_dir.join("missing-candidate"))?;
+                    Ok(())
+                },
+            );
             ensure!(changed.is_err(), "未触发文件恢复");
             return Ok(());
         }
@@ -165,7 +176,7 @@ mod tests {
             text: draft.to_string(),
         }
         .merge_personal(&c)?;
-        c.with_saved_profile(Some(&personal), || Ok(()))?;
+        c.with_saved_profile(&c.stored_files()?, Some(&personal), || Ok(()))?;
         assert!(c.profile()?.routes.internal == old.routes.internal);
         assert_eq!(
             c.snapshot(personal)?.profile.routes.internal[0].domain_suffix,
@@ -177,7 +188,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({"base": doc["base"], "text": doc["text"]}))?;
         let (adopted, text, update) = c.prepare_corp_edit(edit)?;
         assert!(update);
-        c.with_saved_corp_rules(&text, Some(&adopted), || Ok(()))?;
+        c.with_saved_corp_rules(&c.stored_files()?, &text, Some(&adopted), || Ok(()))?;
         assert!(c.profile()?.routes.internal.is_empty());
         assert!(
             c.initialize_corp_document()?
@@ -221,14 +232,17 @@ mod tests {
         let mut different = candidate.clone();
         different.mixed_port += 1;
         assert!(
-            c.with_saved_corp_rules(&text, Some(&different), || -> Result<()> {
-                bail!("取消应用")
-            })
+            c.with_saved_corp_rules(
+                &c.stored_files()?,
+                &text,
+                Some(&different),
+                || -> Result<()> { bail!("取消应用") }
+            )
             .is_err()
         );
         assert_eq!(c.profile_text()?, personal);
         assert_eq!(c.corp_document()?, initial);
-        c.with_saved_corp_rules(&text, None, || Ok(()))?;
+        c.with_saved_corp_rules(&c.stored_files()?, &text, None, || Ok(()))?;
         let snap = c.snapshot(c.profile()?)?;
         let rendered = snap.render_in(dir.path())?;
         let routes = rendered["route"]["rules"].as_array().unwrap();
@@ -264,10 +278,10 @@ mod tests {
         // 从独立清单复制出的个人规则在清空公司清单后仍然生效。
         let mut with_copy = c.profile()?;
         with_copy.copy_corp_rule("domain_suffix", "other.test".into())?;
-        c.with_saved_profile(Some(&with_copy), || Ok(()))?;
+        c.with_saved_profile(&c.stored_files()?, Some(&with_copy), || Ok(()))?;
         let empty = serde_json::json!({"domain_suffix":[],"ip_cidr":[]});
         let (cleared, text, _) = c.prepare_corp_edit(edit(&fresh["base"], &empty)?)?;
-        c.with_saved_corp_rules(&text, None, || Ok(()))?;
+        c.with_saved_corp_rules(&c.stored_files()?, &text, None, || Ok(()))?;
         assert!(cleared.routes.internal.is_empty());
         assert!(
             c.profile()?

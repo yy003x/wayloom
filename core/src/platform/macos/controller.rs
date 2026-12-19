@@ -6,6 +6,7 @@ use super::{
     tun,
 };
 use crate::{Profile, Snapshot, desktop, edit::PanelEdit, imports, proxy};
+use crate::service_file::ProfileFiles;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
@@ -133,7 +134,7 @@ impl Controller {
             _ => self.dir.join(n),
         }
     }
-    fn require_profile(&self) -> Result<()> {
+    pub(crate) fn require_profile(&self) -> Result<()> {
         if let Some(issue) = &self.profile_issue {
             bail!("{issue}");
         }
@@ -152,6 +153,7 @@ impl Controller {
     }
     pub(crate) fn with_saved_profile<T>(
         &self,
+        previous: &ProfileFiles,
         profile: Option<&Profile>,
         work: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
@@ -159,19 +161,19 @@ impl Controller {
             return work();
         };
         self.require_profile()?;
-        let previous = self.stored_files()?;
-        let candidate = self.files_for(profile, &previous)?;
-        if previous == candidate {
+        let candidate = self.files_for(profile, previous)?;
+        if &candidate == previous {
+            self.replace_files(previous, &candidate)?;
             return work();
         }
         Self::protect_config_transaction()?;
-        self.replace_files(&previous, &candidate)?;
+        self.replace_files(previous, &candidate)?;
         match work() {
             Ok(value) => Ok(value),
             // 服务已接纳候选配置，后续打开时会补齐尚未发布的生效记录。
             Err(e) if e.is::<storage::Accepted>() => Err(e),
             Err(e) => {
-                self.replace_files(&candidate, &previous)
+                self.replace_files(&candidate, previous)
                     .with_context(|| format!("操作失败（{e:#}），还原配置文件也失败"))?;
                 Err(e)
             }
@@ -543,14 +545,15 @@ impl Controller {
         match change {
             Change::Action { op, edit } => self.apply_action(&op, edit.as_deref()),
             Change::StartWithTun => {
-                let mut profile = self.profile()?;
+                let files = self.stored_files()?;
+                let mut profile = files.profile()?;
                 profile.tun = true;
                 let mode = if self.is_enabled()? {
                     ApplyMode::EnableTun
                 } else {
                     ApplyMode::Start
                 };
-                self.apply_profile(profile, mode, true)
+                self.apply_profile(&files, profile, mode, true)
             }
             Change::Panel(text) => {
                 let edit: PanelEdit = serde_json::from_str(&text)?;
@@ -563,7 +566,8 @@ impl Controller {
                     }))?;
                     return self.save_corp_rules(change);
                 }
-                let profile = edit.merge_personal(self)?;
+                let files = self.stored_files()?;
+                let profile = edit.merge_files(self, &files, false)?;
                 if profile.tun
                     && self.is_enabled()?
                     && !tun::registered()?
@@ -571,7 +575,7 @@ impl Controller {
                 {
                     manager::install_for_app()?;
                 }
-                self.apply_profile(profile, ApplyMode::Apply, true)
+                self.apply_profile(&files, profile, ApplyMode::Apply, true)
             }
             Change::Network(switch, enabled) => self.apply_network(switch, enabled),
             Change::Import(request) => self.apply_import_locked(request),
@@ -595,14 +599,16 @@ impl Controller {
             }
             _ => {}
         }
+        self.require_profile()?;
+        let files = self.stored_files()?;
         let p: Profile = if let Some(text) = edit {
             PanelEdit::Replace {
-                base: self.profile_text()?,
+                base: files.resolve(&files.personal)?,
                 text: text.into(),
             }
-            .merge_document(self, op == "apply")?
+            .merge_files(self, &files, op == "apply")?
         } else {
-            self.profile()?
+            files.profile()?
         };
         let mode = match op {
             "start" => ApplyMode::Start,
@@ -619,7 +625,7 @@ impl Controller {
             "apply" => ApplyMode::Apply,
             _ => bail!("未知操作"),
         };
-        self.apply_profile(p, mode, edit.is_some())
+        self.apply_profile(&files, p, mode, edit.is_some())
     }
 
     fn sync_installed_helper(&self, install_missing: bool) -> Result<String> {
@@ -729,7 +735,8 @@ impl Controller {
         Change::Network(switch, enabled).submit()
     }
     fn apply_network(&self, switch: NetworkSwitch, enabled: Option<bool>) -> Result<String> {
-        let mut profile = self.profile()?;
+        let files = self.stored_files()?;
+        let mut profile = files.profile()?;
         let saved = (profile.tun, profile.system_proxy);
         let running = self.is_enabled()?;
         // 独立切换只改当前点击的入口；另一个入口以实际接管状态为准。
@@ -759,6 +766,7 @@ impl Controller {
                         profile.tun = true;
                         profile.system_proxy = false;
                         return self.with_saved_profile(
+                            &files,
                             (saved != (true, false)).then_some(&profile),
                             || {
                                 active.profile.system_proxy = false;
@@ -792,13 +800,14 @@ impl Controller {
         } else {
             ApplyMode::Apply
         };
-        let result = self.apply_profile(profile, mode, changed)?;
+        let result = self.apply_profile(&files, profile, mode, changed)?;
         Ok(format!("{name}设置为{setting}。{result}"))
     }
 
     // 调用方持有服务锁，确保读取旧状态、校验、切换和回滚是同一次操作。
     pub(crate) fn apply_profile(
         &self,
+        files: &ProfileFiles,
         p: Profile,
         mode: ApplyMode,
         save_profile: bool,
@@ -818,7 +827,7 @@ impl Controller {
         let personal = save_profile.then(|| p.clone());
         let new = self.snapshot(p)?;
         self.check_snapshot(&new)?;
-        self.with_saved_profile(personal.as_ref(), || self.activate_profile(&new, mode, old))
+        self.with_saved_profile(files, personal.as_ref(), || self.activate_profile(&new, mode, old))
     }
 
     pub(super) fn activate_profile(
@@ -978,10 +987,10 @@ mod tests {
         assert_eq!(fs::metadata(c.profile_location())?.mode() & 0o777, 0o600);
         let mut p = c.profile()?;
         p.mixed_port += 1;
-        let candidate = c.with_saved_profile(Some(&p), || -> Result<()> { bail!("取消候选") });
+        let candidate = c.with_saved_profile(&c.stored_files()?, Some(&p), || -> Result<()> { bail!("取消候选") });
         assert!(candidate.is_err());
         assert_eq!(c.personal_text()?, original);
-        c.with_saved_profile(Some(&p), || Ok(()))?;
+        c.with_saved_profile(&c.stored_files()?, Some(&p), || Ok(()))?;
         assert_eq!(
             storage::open(dir.path())?.profile()?.mixed_port,
             p.mixed_port
@@ -1067,7 +1076,7 @@ mod tests {
         assert_eq!(fs::read(&applied)?, b"old");
         let mut p = c.profile()?;
         p.mixed_port += 1;
-        let result = c.with_saved_profile(Some(&p), || {
+        let result = c.with_saved_profile(&c.stored_files()?, Some(&p), || {
             c.with_records(records, || {
                 assert_eq!(fs::read(&applied)?, b"old");
                 assert!(!enabled.exists() && cleanup.exists() && !journal.exists());
@@ -1080,7 +1089,7 @@ mod tests {
         assert_eq!(fs::read(&cleanup)?, b"pending");
         assert!(!enabled.exists());
         // 启动成功后第二个目标暂时无法发布，重开时从已验收记录补齐剩余项目。
-        let interrupted = c.with_saved_profile(Some(&p), || {
+        let interrupted = c.with_saved_profile(&c.stored_files()?, Some(&p), || {
             c.with_records(records, || Ok(fs::create_dir(&enabled)?))
         });
         assert!(interrupted.unwrap_err().is::<storage::Accepted>() && journal.exists());
@@ -1390,13 +1399,13 @@ mod tests {
         document["selected"] = json!("direct");
         document["nodes"] = json!([{"tag":"office","server":"192.0.2.1","port":1080}]);
         document["groups"] = json!([{"tag":"work","outbounds":["direct","office"],"selected":"direct"}]);
-        c.with_saved_profile(Some(&serde_json::from_value(document)?), || Ok(()))?;
+        c.with_saved_profile(&c.stored_files()?, Some(&serde_json::from_value(document)?), || Ok(()))?;
 
         let save = |changes: Value| -> Result<Profile> {
             let edit: PanelEdit = serde_json::from_value(json!({ "changes": changes }))?;
             let candidate = edit.merge_personal(&c)?;
             candidate.validate()?;
-            c.with_saved_profile(Some(&candidate), || Ok(()))?;
+            c.with_saved_profile(&c.stored_files()?, Some(&candidate), || Ok(()))?;
             c.profile()
         };
         for changes in [

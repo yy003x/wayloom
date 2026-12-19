@@ -131,13 +131,7 @@ impl Profile {
             let target = pinned
                 .get(tags[id].as_str())
                 .cloned()
-                .or_else(|| self.service_default(id).map(str::to_owned))
-                .or_else(|| {
-                    rules
-                        .last()
-                        .filter(|r| r.service_id() == "Other")
-                        .map(|_| self.fallback.clone())
-                });
+                .or_else(|| self.service_default(id).map(str::to_owned));
             if let Some(target) = target {
                 for rule in self.routes.ordered_mut() {
                     if rule.outbound == tags[id]
@@ -247,10 +241,14 @@ impl Profile {
 
     pub(crate) fn service_default(&self, name: &str) -> Option<&str> {
         // 有地区分类时，未指定出口的产品仍应先匹配，以免被地区规则或 Other 接管。
-        self.service_rules
-            .as_ref()?
-            .last()
-            .filter(|r| r.service_id() == "Other")?;
+        let rules = self.service_rules.as_ref()?;
+        // 已退役的服务仍可由旧个人规则引用，移除分类后应继续跳过未指定出口的引用。
+        if RETIRED.iter().any(|(id, _)| *id == name)
+            && !rules.iter().any(|rule| rule.service_id() == name)
+        {
+            return None;
+        }
+        rules.last().filter(|r| r.service_id() == "Other")?;
         Some(match name {
             "Mainland" => "direct",
             "Overseas" => self

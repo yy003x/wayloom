@@ -73,7 +73,7 @@ export default function RulesPage({ active }: { active: boolean }) {
       { value: 'overview', label: '规则总览' }, { value: 'services', label: '系统服务' }, { value: 'personal', label: '个人规则' }
     ]} />
     <RuleOverview active={active && view === 'overview'} />
-    {profile && <ServiceRules active={active && view === 'services'} profile={profile} ready={!!status?.ready} />}
+    <ServiceRules active={active && view === 'services'} profile={profile} ready={!!status?.ready} />
   </>
 }
 

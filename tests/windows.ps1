@@ -2,61 +2,80 @@ param([Parameter(Mandatory)][string]$Bundle, [switch]$SharedDesktop = $true, [sw
 $ErrorActionPreference = 'Stop'
 $bundle = (Resolve-Path $Bundle).Path
 $state = Join-Path $env:USERPROFILE '.wayloom'
-if ((Test-Path "$state/config/profile.json") -or (Test-Path "$env:LOCALAPPDATA/Wayloom/profile.json")) { throw '此测试需要无 Wayloom 配置的独立 Windows 测试账户。' }
+if (Test-Path "$state/config/profile.json") { throw '此测试需要无 Wayloom 配置的独立 Windows 测试账户。' }
 if (!$Isolated) {
     & "$PSScriptRoot/windows-sandbox.ps1" -Script $PSCommandPath -Arguments @{Bundle=$bundle; SharedDesktop=$SharedDesktop}
     return
 }
 $profilePath = "$state/config/profile.json"
-$fixture = Join-Path $env:TEMP ("migration-" + [guid]::NewGuid())
+$fixture = Join-Path $env:TEMP ("wayloom-storage-" + [guid]::NewGuid())
 $realHome = $env:USERPROFILE
 $realLocal = $env:LOCALAPPDATA
+$journal = $null
+$previousJournal = $null
 try {
     $env:USERPROFILE = "$fixture/user"
     $env:LOCALAPPDATA = "$fixture/local"
-    $old = New-Item -ItemType Directory -Force "$env:LOCALAPPDATA/Wayloom"
-    Copy-Item "$bundle/profile.default.json" "$old/profile.json"
-    $oldState = '{"ProxyEnable":0}'
-    Set-Content -Encoding ascii "$old/system-proxy.json" $oldState
     & "$bundle/wayloom-cli.exe" init-storage
-    if ($LASTEXITCODE) { throw '旧目录迁移失败' }
+    if ($LASTEXITCODE) { throw '存储初始化失败' }
     $dest = "$env:USERPROFILE/.wayloom"
     $reported = & "$bundle/wayloom-cli.exe" profile-path
     if ($LASTEXITCODE -or [IO.Path]::GetFullPath($reported) -ne [IO.Path]::GetFullPath("$dest/config/profile.json")) { throw 'Windows CLI 使用了不同的配置位置' }
-    if ((Get-FileHash "$old/profile.json").Hash -ne (Get-FileHash "$dest/config/profile.json").Hash -or
-        (Get-Content "$dest/run/service/system-proxy.json") -ne $oldState) { throw '旧配置或系统代理恢复记录未迁移' }
-    Set-Content -Encoding ascii "$old/profile.json" '{}'
-    & "$bundle/wayloom-cli.exe" init-storage
-    if ($LASTEXITCODE -or (Get-FileHash "$dest/config/profile.json").Hash -ne (Get-FileHash "$bundle/profile.default.json").Hash) {
-        throw '再次启动覆盖了新位置的配置'
-    }
-    # 回退到旧版后，它会在旧服务目录重新写入接管记录。
-    New-Item -ItemType Directory -Force "$dest/config/service" | Out-Null
-    $legacyJournal = "$dest/config/service/system-proxy.json"
     $journal = "$dest/run/service/system-proxy.json"
     $rolledBack = '{"Before":{"Flags":1},"Server":"127.0.0.1:19179"}'
-    [IO.File]::WriteAllText($legacyJournal,$rolledBack)
-    $conflict = Start-Process "$bundle/wayloom-cli.exe" 'init-storage' -NoNewWindow -Wait -PassThru -RedirectStandardError "$fixture/conflict"
-    if (!$conflict.ExitCode -or !(Test-Path $legacyJournal) -or (Get-Content $journal) -ne $oldState) {
-        throw '新旧代理记录冲突时未保留两份记录'
+    # fixture 只隔离文件；guard 操作的是当前账户的 WinINet。
+    $proxyKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+    $beforeProxy = Get-ItemProperty $proxyKey
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = "$bundle/Wayloom.Platform.exe"
+    $start.Arguments = '--proxy-guard 19179'
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $guard = [Diagnostics.Process]::Start($start)
+    try {
+        $ready = $guard.StandardOutput.ReadLineAsync()
+        if (!$ready.Wait(10000) -or $ready.Result -ne 'READY') { throw '系统代理测试 guard 未就绪' }
+        if (!(Test-Path $journal)) { throw '运行目录缺少系统代理租约' }
+    } finally {
+        try { $guard.StandardInput.Close() } finally {
+            if (!$guard.WaitForExit(10000)) { $guard.Kill(); $guard.WaitForExit() }
+        }
     }
-    Remove-Item -LiteralPath $journal
-    & "$bundle/wayloom-cli.exe" init-storage
-    if ($LASTEXITCODE -or (Test-Path $legacyJournal) -or [IO.File]::ReadAllText($journal) -ne $rolledBack) {
-        throw '未从旧服务目录找回代理恢复记录'
+    $afterProxy = Get-ItemProperty $proxyKey
+    if ((Test-Path $journal) -or $guard.ExitCode -or
+        [int]$beforeProxy.ProxyEnable -ne [int]$afterProxy.ProxyEnable -or
+        ($afterProxy.ProxyEnable -and $beforeProxy.ProxyServer -ne $afterProxy.ProxyServer)) {
+        throw 'guard 退出后未按租约恢复系统代理'
     }
-    # 分类冲突可以阻止启动，代理恢复记录仍应被处理。记录不指向测试账户当前的代理。
-    [IO.File]::WriteAllText("$dest/config/system-rules.json",'[{"outbound":"Other"}]')
+    # 无效文件引用可以阻止启动，代理恢复记录仍应被处理。记录不指向测试账户当前的代理。
+    $previousJournal = "$dest/config/service/system-proxy.json"
+    $null = [IO.Directory]::CreateDirectory((Split-Path $previousJournal))
+    [IO.File]::WriteAllText($previousJournal,$rolledBack)
+    [IO.File]::WriteAllText("$dest/config/profile.json",'{"service_rules_file":"invalid.json"}')
     [IO.File]::WriteAllText("$fixture/input",'')
     $rejected = Start-Process "$bundle/Wayloom.Platform.exe" '--desktop-session' -Wait -PassThru -NoNewWindow `
         -RedirectStandardInput "$fixture/input" -RedirectStandardOutput "$fixture/output" -RedirectStandardError "$fixture/error"
-    if (!$rejected.ExitCode -or (Test-Path $journal) -or [IO.File]::ReadAllText("$fixture/error") -notmatch '旧分类不同') {
-        throw '分类冲突时未先恢复系统代理并报告迁移错误'
+    if (!$rejected.ExitCode -or (Test-Path $previousJournal) -or [IO.File]::ReadAllText("$fixture/error") -notmatch 'system-rules.json') {
+        throw '文件引用无效时未先恢复系统代理并报告配置错误'
     }
 } finally {
-    $env:USERPROFILE = $realHome
-    $env:LOCALAPPDATA = $realLocal
-    if (Test-Path $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
+    try {
+        $pending = @(@($journal, $previousJournal) | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+        if ($pending.Count) {
+            # 即使 guard 被强制终止，也由持有会话互斥锁的正常启动入口恢复代理。
+            [IO.File]::WriteAllText("$fixture/recover-input",'')
+            $null = Start-Process "$bundle/Wayloom.Platform.exe" '--desktop-session' -Wait -PassThru -NoNewWindow `
+                -RedirectStandardInput "$fixture/recover-input" -RedirectStandardOutput "$fixture/recover-output" -RedirectStandardError "$fixture/recover-error"
+            foreach ($path in $pending) {
+                if (Test-Path -LiteralPath $path) { throw "未能恢复当前账户的系统代理，已保留 $path" }
+            }
+        }
+        if (Test-Path $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
+    } finally {
+        $env:USERPROFILE = $realHome
+        $env:LOCALAPPDATA = $realLocal
+    }
 }
 $proxyKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
 function Proxy-State {

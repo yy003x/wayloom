@@ -65,12 +65,28 @@ namespace Wayloom {
             if((now.Flags & 2)==0 || now.Server!="127.0.0.1:"+port) throw new InvalidOperationException("Windows 系统代理未生效。");
         }
         public static void Recover() {
-            if (!File.Exists(Journal)) return;
-            Lease lease = Runtime.Json.Deserialize<Lease>(File.ReadAllText(Journal));
+            string previous = Path.Combine(Runtime.Data,"service","system-proxy.json");
+            bool hasCurrent = File.Exists(Journal), hasPrevious = File.Exists(previous);
+            if (!hasCurrent && !hasPrevious) return;
+            string record = hasCurrent ? Journal : previous;
+            if (hasCurrent && hasPrevious) {
+                var current = Runtime.Json.Deserialize<Lease>(File.ReadAllText(record));
+                var other = Runtime.Json.Deserialize<Lease>(File.ReadAllText(previous));
+                if (current == null || other == null || Runtime.Json.Serialize(current) != Runtime.Json.Serialize(other))
+                    throw new InvalidDataException("系统代理恢复记录冲突，已保留 "+record+" 和 "+previous);
+            }
             ProxySettings now = Access(null);
-            // 用户或第三方已改动时，保留后来生效的设置。
-            if (now.Flags == 3 && now.Server == lease.Server && now.Bypass == LocalBypass) Access(lease.Before);
-            File.Delete(Journal);
+            // 用户或其他应用已更改代理时，保留当前系统设置。
+            if (now.Flags == 3 && now.Bypass == LocalBypass) {
+                Lease lease = Runtime.Json.Deserialize<Lease>(File.ReadAllText(record));
+                if (lease == null || String.IsNullOrEmpty(lease.Server)) throw new InvalidDataException("系统代理恢复记录无效："+record);
+                if (now.Server == lease.Server) {
+                    if (lease.Before == null) throw new InvalidDataException("系统代理恢复记录缺少原设置："+record);
+                    Access(lease.Before);
+                }
+            }
+            if (hasPrevious) File.Delete(previous);
+            if (hasCurrent) File.Delete(Journal);
         }
         public static void Guard(int port) {
             if (port<1 || port>65535) throw new ArgumentOutOfRangeException("port");

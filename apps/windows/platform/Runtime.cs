@@ -45,8 +45,8 @@ namespace Wayloom {
             } finally { if (File.Exists(tmp)) File.Delete(tmp); }
         }
         internal static void Init(bool recoverProxy=false) {
-            Run(Helper,new[]{"init-storage"},timeout: System.Threading.Timeout.Infinite);
             if(recoverProxy) ProxySettings.Recover();
+            Run(Helper,new[]{"init-storage"},timeout: System.Threading.Timeout.Infinite);
             using(ProfileLock()) Run(Helper,new[]{"init-system-rules"});
         }
         // ProcessStartInfo 在 .NET Framework 中接收单个命令行，按 Windows argv 规则转义每个参数。

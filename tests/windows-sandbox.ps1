@@ -13,5 +13,9 @@ try {
     & $Script @Arguments -Isolated
 } finally {
     foreach ($name in $original.Keys) { [Environment]::SetEnvironmentVariable($name, $original[$name]) }
-    if (Test-Path -LiteralPath $session) { Remove-Item -LiteralPath $session -Recurse -Force }
+    if (Test-Path -LiteralPath $session) {
+        $leases = @(Get-ChildItem -LiteralPath $session -Filter system-proxy.json -File -Recurse -Force)
+        if ($leases.Count) { Write-Warning ("系统代理租约仍待恢复，保留测试目录 " + $session) }
+        else { Remove-Item -LiteralPath $session -Recurse -Force }
+    }
 }

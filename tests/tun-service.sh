@@ -127,17 +127,19 @@ fi
 grep -q '控制端口未就绪' "$tmp/rejected"
 test ! -e "$plist" && test ! -e "$dir/runtime.json"
 if launchctl print "$domain/$label" > /dev/null 2>&1; then fail "回滚后测试服务仍然存在"; fi
-# 模拟升级前安装的启动项。运行中删除测试账户缓存，核对同一个内核继续转发本机 HTTP。
+# 运行中删除测试账户缓存，核对同一个内核继续转发本机 HTTP。
 test_home="$tmp/mixed-user"
 state="$test_home/.wayloom/config/service"
+work="$test_home/.wayloom/run/sing-box"
 cache="$test_home/.wayloom/cache"
 mkdir -p "$state" "$cache/sing-box"
 proxy_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 jq --argjson port "$proxy_port" '.inbounds[0].listen_port=$port | .experimental.cache_file.enabled=true' "$tmp/config.json" >"$state/runtime.json"
-python3 - "$plist" "$label" "$controller" "$kernel" "$state" "$cache" "$test_home" <<'PY'
+# 使用已发布的 LaunchAgent 参数和 WorkingDirectory，覆盖原位升级后的两次启动。
+python3 - "$plist" "$label" "$controller" "$kernel" "$state" "$cache/sing-box" "$test_home" <<'PY'
 import pathlib, plistlib, sys
-plist, label, cli, kernel, state, cache, home = sys.argv[1:]
-job = {"Label": label, "ProgramArguments": [cli, "service-mixed-run", kernel, state + "/runtime.json", cache + "/sing-box"],
+plist, label, cli, kernel, state, work, home = sys.argv[1:]
+job = {"Label": label, "ProgramArguments": [cli, "service-mixed-run", kernel, state + "/runtime.json", work],
        "EnvironmentVariables": {"HOME": home},
        "WorkingDirectory": state, "RunAtLoad": True}
 pathlib.Path(plist).write_bytes(plistlib.dumps(job))
@@ -162,5 +164,10 @@ for launch in 1 2; do
     test "$current_pid" = "$pid" || fail "清缓存后内核 PID 改变"
     test -f "$test_home/.wayloom/run/sing-box/cache.db"
     launchctl bootout "$domain/$label"
+    for ((i=0; i<60; i++)); do
+        if ! launchctl print "$domain/$label" >/dev/null 2>&1; then break; fi
+        sleep 0.1
+    done
+    if launchctl print "$domain/$label" >/dev/null 2>&1; then fail "mixed 仍在卸载"; fi
 done
 echo '隔离 launchd 验收通过，覆盖内核就绪、失败恢复和清缓存后重启 mixed。'

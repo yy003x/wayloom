@@ -26,14 +26,18 @@ pub fn run_mixed(kernel: &Path, config: &Path, work: &Path) -> Result<()> {
         unsafe { libc::geteuid() } != 0,
         "mixed 应由用户登录会话启动"
     );
-    // 已安装的旧 launchd 项可能仍传入缓存路径，重启时也使用持久工作目录。
     let home = crate::layout::home()?;
-    let work = if work == home.join(".wayloom/cache/sing-box") {
-        let root = crate::layout::open(&home)?;
-        crate::layout::kernel_dir(&root)?
-    } else {
-        work.to_owned()
-    };
+    let root = home.join(".wayloom");
+    let expected = root.join("run/sing-box");
+    ensure!(
+        work == expected || work == root.join("cache/sing-box"),
+        "mixed 工作目录应为 {}",
+        expected.display()
+    );
+    if work != expected {
+        crate::layout::open(&home)?;
+    }
+    let work = crate::layout::kernel_dir(&root)?;
     super::storage::private_dir(&work)?;
     std::env::set_current_dir(&work)?;
     run(kernel, config)

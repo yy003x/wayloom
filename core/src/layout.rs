@@ -273,8 +273,90 @@ fn migrate(_: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn adopt_directory(source: &Path, target: &Path) -> Result<()> {
+    use std::{
+        ffi::CString,
+        os::unix::{ffi::OsStrExt, fs::symlink},
+    };
+    if target.is_symlink() {
+        ensure!(
+            fs::read_link(target)? == target,
+            "运行目录被其他链接占用：{}",
+            target.display()
+        );
+    } else {
+        if target.try_exists()? {
+            // 只允许替换空目录，两个独立会话的状态不能合并或覆盖。
+            fs::remove_dir(target)
+                .with_context(|| format!("运行目录已有独立状态，已保留 {}", target.display()))?;
+        }
+        symlink(target, target)?;
+    }
+    let src = CString::new(source.as_os_str().as_bytes())?;
+    let dst = CString::new(target.as_os_str().as_bytes())?;
+    // 交换后，原路径立即指向同一个目录及锁 inode。交换前中断时可从目标链接继续。
+    if unsafe { libc::renamex_np(src.as_ptr(), dst.as_ptr(), libc::RENAME_SWAP) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("接续运行目录失败");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn adopt_service_dirs(root: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let state = root.join("config/service");
+    let work = root.join("cache/sing-box");
+    let current = root.join("run/service");
+    let kernel = root.join("run/sing-box");
+    let needs_state = || -> Result<bool> {
+        Ok(!state.is_symlink()
+            && state.try_exists()?
+            && !(current.is_symlink() && fs::read_link(&current)? == state))
+    };
+    let needs_work = || -> Result<bool> { Ok(!work.is_symlink() && work.try_exists()?) };
+    if !needs_state()? && !needs_work()? {
+        return Ok(());
+    }
+    directory(&root.join("run"))?;
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("run/storage.lock"))?;
+    lock.lock()?;
+    let run_device = fs::metadata(root.join("run"))?.dev();
+    if needs_state()? {
+        if fs::metadata(&state)?.dev() == run_device {
+            adopt_directory(&state, &current)?;
+        } else {
+            // 跨卷复制锁文件会创建第二把锁。新入口直接引用持有会话的目录。
+            if current.try_exists()? {
+                fs::remove_dir(&current)?;
+            }
+            std::os::unix::fs::symlink(&state, &current)?;
+        }
+    }
+    if needs_work()? {
+        if fs::metadata(&work)?.dev() == run_device {
+            adopt_directory(&work, &kernel)?;
+        } else {
+            if kernel.is_dir() && kernel.read_dir()?.next().is_none() {
+                fs::remove_dir(&kernel)?;
+            }
+            if !kernel.try_exists()? {
+                migrate_kernel_when_idle(root, &work, &kernel)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn open(home: &Path) -> Result<PathBuf> {
     let root = home.join(".wayloom");
+    #[cfg(target_os = "macos")]
+    adopt_service_dirs(&root)?;
     let marker = root.join("config/.storage-v2");
     let old_marker = root.join(".storage-v2");
     let old_lock_path = root.join("storage.lock");
@@ -421,6 +503,33 @@ mod tests {
         migrate_kernel_when_idle(root, &src, &dst)?;
         assert_eq!(kernel_dir(root)?, dst);
         assert_eq!(fs::read(dst.join("cache.db"))?, b"last write");
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn adopts_a_running_sessions_lock_token_and_enabled_record() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path().join(".wayloom");
+        let state = root.join("config/service");
+        let work = root.join("cache/sing-box");
+        directory(&state)?;
+        directory(&work)?;
+        let held = fs::File::create(state.join("control.lock"))?;
+        held.lock()?;
+        fs::write(state.join("token"), "active-token")?;
+        fs::write(state.join("applied.json"), "snapshot")?;
+        fs::write(work.join("enabled"), "")?;
+        open(home.path())?;
+        let active = root.join("run/service");
+        assert!(matches!(
+            fs::File::open(active.join("control.lock"))?.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        assert_eq!(fs::read_to_string(active.join("token"))?, "active-token");
+        assert_eq!(fs::read_to_string(state.join("applied.json"))?, "snapshot");
+        assert!(kernel_dir(&root)?.join("enabled").is_file());
+        open(home.path())?;
         Ok(())
     }
 

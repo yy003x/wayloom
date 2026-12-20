@@ -37,7 +37,6 @@ private struct ExitIPSelections: Decodable, Equatable {
 
   let revision: UInt64
   let selections: [Selection]
-  let requiresUpdate: Bool?
 
   static let cli = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/wayloom")
 
@@ -157,11 +156,6 @@ struct ExitIPView: View {
         do {
           let current = try await ExitIPSelections.read()
           try Task.checkCancellation()
-          if current.requiresUpdate == true {
-            live = nil
-            readError = "请在「设置」更新运行中的 TUN 后台后查询节点出口"
-            return
-          }
           if live != current { live = current }
           readError = nil
         } catch {

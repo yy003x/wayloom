@@ -257,10 +257,6 @@ pub(crate) fn current_protocol() -> Result<bool> {
     Ok(tun_support()? == TunSupport::Current)
 }
 
-pub(crate) fn running_tun_supports_proxies() -> Result<bool> {
-    Ok(service::tun_api("version")?["wayloom_proxies"] == true)
-}
-
 pub(super) fn repair_routes() -> Result<()> {
     ensure!(
         tun_support()? != TunSupport::Unsupported,

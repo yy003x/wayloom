@@ -1,4 +1,4 @@
-use crate::{Controller, Snapshot, manager, platform::macos, service};
+use crate::{Controller, Snapshot, platform::macos, service};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -10,25 +10,20 @@ use std::{
 };
 
 impl Controller {
-    pub(crate) fn selection_context(&self) -> Result<Option<(Snapshot, Value, u64)>> {
+    pub(crate) fn selection_context(&self) -> Result<(Snapshot, Value, u64)> {
         let _lock = self.lock()?;
         ensure!(self.is_enabled()?, "代理服务已停止");
         let active = self.last()?.context("尚未应用代理配置")?;
-        if active.profile.tun && !manager::running_tun_supports_proxies()? {
-            return Ok(None);
-        }
         // 每次应用都原子替换快照；同名节点更换端点或凭据也会使旧查询失效。
         let revision = fs::metadata(self.path("applied.json"))?.ino();
         let state = self
             .api(&active, "proxies")
             .context("无法读取活动内核的节点选择")?;
-        Ok(Some((active, state, revision)))
+        Ok((active, state, revision))
     }
 
     pub fn exit_ip_selections(&self) -> Result<Value> {
-        let Some((active, state, revision)) = self.selection_context()? else {
-            return Ok(json!({"revision":0, "selections":[], "requiresUpdate":true}));
-        };
+        let (active, state, revision) = self.selection_context()?;
         let selections: Vec<_> = active
             .profile
             .with_services()?
@@ -43,9 +38,7 @@ impl Controller {
     }
 
     pub fn automatic_selections(&self) -> Result<BTreeMap<String, String>> {
-        let (active, state, _) = self
-            .selection_context()?
-            .context("请更新正在运行的 TUN 后台以查看自动选择")?;
+        let (active, state, _) = self.selection_context()?;
         let proxies = state["proxies"].as_object().context("控制端未返回出口组")?;
         let mut selected = BTreeMap::new();
         for group in active
@@ -66,9 +59,7 @@ impl Controller {
     }
 
     pub fn exit_ip_trace(&self, target: &str, node: &str, expected_revision: u64) -> Result<()> {
-        let (mut active, state, revision) = self
-            .selection_context()?
-            .context("请在「设置」更新运行中的 TUN 后台后查询节点出口")?;
+        let (mut active, state, revision) = self.selection_context()?;
         ensure!(
             revision == expected_revision
                 && active
@@ -112,8 +103,8 @@ mod tests {
         let mut p: Profile = serde_json::from_value(json!({
             "tun":true,"system_proxy":false,"mixed_port":2080,"api_port":2081,
             "nodes":[],"final":"direct",
-            "rules":[{"domain":["office.example"],"outbound":"office"},
-                     {"domain":["ai.example"],"outbound":"region"}],
+            "rules":[{"source":"import","domain":["office.example"],"outbound":"office"},
+                     {"source":"import","domain":["ai.example"],"outbound":"region"}],
             "groups":[{"tag":"region","outbounds":["auto"],"selected":"auto"},
                       {"tag":"auto","outbounds":["a","b"],"selected":"a"}]
         }))?;

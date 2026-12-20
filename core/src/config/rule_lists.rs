@@ -89,6 +89,16 @@ impl From<RuleLists> for StoredRules {
 }
 
 impl RuleLists {
+    pub(crate) fn read_backup_sources(doc: &mut serde_json::Value) {
+        // 完整备份未区分系统层、内网层时，普通规则随订阅刷新。保留逐条指定的来源。
+        if doc.get("system_rules").is_none() && doc.get("internal_rules").is_none()
+            && let Some(rules) = doc.get_mut("rules").and_then(serde_json::Value::as_array_mut) {
+            for rule in rules.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+                rule.entry("source").or_insert_with(|| "import".into());
+            }
+        }
+    }
+
     pub fn ordered(&self) -> impl Iterator<Item = &Rule> {
         self.personal
             .iter()

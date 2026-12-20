@@ -218,7 +218,7 @@ impl Controller {
         if current.pending_service_migration() && !req.refresh {
             issues.push("请先在「分流规则 → 系统服务」确认服务规则，再导入新配置".into());
         }
-        let doc: Value =
+        let mut doc: Value =
             serde_yaml_ng::from_str(req.data.trim_start_matches('\u{feff}')).map_err(|e| {
                 anyhow::anyhow!(
                     "配置语法错误，第 {} 行",
@@ -245,6 +245,7 @@ impl Controller {
             req.template
         };
         let mut p = if native {
+            crate::config::RuleLists::read_backup_sources(&mut doc);
             // 导入磁盘上的个人文件时，固定引用沿用本机的系统分类；分享文件自带完整分类。
             let input = self.resolve_service_file(serde_json::to_string(&doc)?)?;
             serde_json::from_str::<Profile>(&input)
@@ -1048,6 +1049,23 @@ mod tests {
         native["selected"] = json!("corplink");
         req.data = native.to_string();
         assert_eq!(c.imported_profile(&req)?.default_selection(), "corplink");
+        Ok(())
+    }
+
+    #[test]
+    fn native_backup_keeps_unlayered_rules_below_personal_and_company_rules() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ctl = controller(dir.path(), &empty_profile()?)?;
+        let mut backup: Value = serde_json::from_str(DEFAULT_PROFILE)?;
+        backup.as_object_mut().unwrap().remove("system_rules");
+        backup["rules"] = json!([
+            {"domain":["company.test"], "outbound":"direct"},
+            {"source":"personal", "domain":["mine.test"], "outbound":"direct"}
+        ]);
+        let restored = ctl.import_candidate(&request(&backup.to_string()))?.profile;
+        assert_eq!(restored.routes.ordinary[0].domain, ["company.test"]);
+        assert_eq!(restored.routes.personal[0].domain, ["mine.test"]);
+        assert_eq!(restored.routes.personal.len(), 1);
         Ok(())
     }
 

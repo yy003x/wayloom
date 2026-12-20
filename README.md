@@ -52,14 +52,14 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:2080 \
 
 | 配置字段 | 内容和更新方式 |
 | --- | --- |
-| `rules` | 个人添加的规则和普通导入规则共用这个数组。新版配置中，个人规则默认省略 `source`，普通导入规则标记为 `"source": "import"`。刷新订阅保留个人规则。 |
+| `rules` | 个人规则与普通导入规则共用这个数组，可用 `"source": "personal"` 或 `"source": "import"` 指定来源。Wayloom 保存的个人配置含 `system_rules`，其中省略来源的规则归个人。若同时省略 `system_rules` 和 `internal_rules`，未标记的规则归普通导入。刷新订阅保留个人规则。 |
 | `system_rules` | 基础分流和国内直连等模板生成的规则。 |
 | `service_groups` | 各服务组选定的出口，随个人配置保存。 |
 | `service_rules_file` | 引用同目录的 `system-rules.json`，其中的 JSON 数组保存系统服务分类。 |
 
-升级后，Wayloom 把旧 `profile.json` 已有的 `service_rules` 数组迁入 `system-rules.json`，保留分类顺序和个人出口。已使用独立文件 `system_rules.json` 的配置会自动改名并更新引用。若两份分类内容不同，会保留两个文件并提示核对。导出可分享配置时会重新内嵌服务分类，方便在其他电脑上导入。
+本地引用和 GitLab 导入统一使用 `system-rules.json`。首次安装时该文件为空数组。导出可分享配置时会内嵌服务分类，方便在其他电脑上导入。
 
-飞连清单保存在同目录的 `corplink-rules.json`。首次打开「飞连内网」时，Wayloom 将旧 `internal_rules` 或带 `corplink_rules_tag` 的 `local_rules` 等价迁入独立文件。
+飞连清单保存在同目录的 `corplink-rules.json`。首次打开「飞连内网」时，Wayloom 会将个人文件中可等价转换的内网规则写入清单。遇到无法转换的条件或动作时，会保留原文并提示核对。清单可手动编辑或从 GitLab 导入。
 
 规则模式按 **个人规则 → 飞连内网 → 普通导入规则 → 模板规则 → 系统服务分类 → 兜底** 匹配，同层按列表顺序。三份文件可以包含重叠域名。比如飞连接管公司域名，个人规则只给其中一台主机指定 TCP 直连，该主机的 UDP 仍按飞连规则拒绝。删除个人例外后，TCP 恢复走飞连。
 
@@ -67,15 +67,23 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:2080 \
 
 | 服务组 | 转发范围 |
 | --- | --- |
-| Anthropic | Claude、Claude Code、Anthropic API 和专用登录、下载域名 |
-| AI 模型 | OpenAI、ChatGPT、Codex、Google、Gemini、Antigravity、Grok、xAI 和 Cursor。Clash Verge 的 Apple、GitHub、Google、YouTube 验证主页也走本组，包括对应的裸域名和 `www` 主机 |
+| A社分流 | Claude、Claude Code、Anthropic API 和专用登录、下载域名 |
+| AI模型 | Grok、xAI、Gemini 和 Antigravity。登录与人机验证精确匹配 `accounts.google.com`、`oauth2.googleapis.com`、`accounts.spacexsi.com`、`auth.grokusercontent.com`、`auth.grokipedia.com`、`challenges.cloudflare.com`。可访问 `api.ipify.org` 查看本组公网 IPv4 |
 | 大陆网站 | 已识别的中国大陆域名和已分配的大陆 IPv4 / IPv6 地址，默认直连 |
-| 海外网站 | 已收录的海外域名和已分配的海外 IPv4 / IPv6 地址。可选个人出口组、节点或直连，默认使用首个纯个人出口组，其次是首个非飞连节点，均无则直连 |
-| 其他 | 以上规则未覆盖的公网地址，默认沿用配置的分流兜底出口 |
+| 海外网站 | 已收录的海外域名和已分配的海外 IPv4 / IPv6 地址，默认使用首个可用个人出口组，其次是首个非飞连节点，均无则直连 |
+| 其他默认 | 以上规则未覆盖的公网地址，默认沿用配置的分流兜底出口 |
 
-在「分流规则 → 系统服务」点击文件路径可编辑本地分类，点击「从 GitLab 导入服务规则」可预览远端草稿。点击「保存并应用」后才写入独立文件。打开草稿期间若有人改了同一份分类，保存时会提示重新读取并合并。系统服务和飞连内网都从 GitLab 的 `wayloom-rules/stable/` 下载。系统服务依次匹配产品与验证网站、地区域名、地区 IP，最后使用「其他」。地区 IP 按注册地识别。[系统服务规则源文件](config/sing-box/system-rules.json)
+全新安装可以先导入这五组分类，再到「订阅节点」添加自己的节点，在「分流规则 → 系统服务」为「AI模型」选择出口。分类文件只保存匹配条件和服务组，同样适用于 TCP 和 UDP。个人屏蔽规则在个人配置中维护，公司的飞连地址在「飞连内网」中维护。
 
-`service_groups` 支持中文组名和原英文标识，例如 `{"AI 模型":"hk-01","大陆网站":"direct","海外网站":"个人组"}`。导入五组清单会保留这五组已有的出口选择。个人或订阅规则显式引用已移除的组时，会保留原先使用的出口。每组都可以通过实际出口测 HTTP 延迟和查询公网 IP。
+五个服务组共用一份出口列表，依次显示直连、可用个人组和非飞连节点。个人组的所有成员（含嵌套成员）都须为个人出口。勾号表示当前选择，「默认」标在该服务的默认出口上。选择「跟随默认」会随配置更新；直接选中某个出口会将它固定，即使它正好也是默认值。
+
+在「分流规则 → 系统服务」点击「从 GitLab 导入服务规则」。下载成功且规则通过校验后，Wayloom 会用最新清单一次性替换 `system-rules.json` 中的全部分类，并应用到正在运行的代理。下载或校验失败时会显示错误，继续使用原规则。若编辑器有未保存的修改，导入前会提示确认。
+
+手动编辑时，点击文件路径打开分类，修改后点击「保存并应用」。打开草稿期间若有人改了同一份分类，保存时会提示重新读取并合并。系统服务和飞连内网都从 GitLab 的 `wayloom-rules/stable/` 下载。系统服务依次匹配产品及其指定依赖、地区域名、地区 IP，最后使用「其他默认」。地区 IP 按注册地识别。OpenAI、ChatGPT、Codex、Cursor 和 Apple、GitHub、Google、YouTube 首页按地区规则匹配。[系统服务规则源文件](config/sing-box/system-rules.json)
+
+`service_groups` 支持中文组名和原英文标识，例如 `{"AI模型":"hk-01","大陆网站":"direct","海外网站":"个人组"}`。规则文件中的 `Anthropic`、`Models`、`Other` 分别对应「A社分流」「AI模型」「其他默认」。导入五组清单会保留已有的出口选择。个人或订阅规则显式引用已移除的组时，会保留原先使用的出口。每组都可以通过实际出口测 HTTP 延迟和查询公网 IP。
+
+希望用五个服务组管理分流时，导入节点订阅请选择「按已配置的服务出口分流」。之后刷新订阅会更新节点，继续使用本机规则。选择「沿用原规则」导入带路由的订阅时，作者提供的规则会排在系统服务分类之前。
 
 首次安装并以「沿用原规则」导入纯节点订阅时，规则模式使用局域网直连，其余流量走选中的个人出口。桌面和 macOS CLI 只在已导入服务分类且启用服务分组时默认使用服务分流模板。CLI 的 `sing-box import-file` 和 `sing-box import-url` 可用 `--original` 沿用作者规则。
 
@@ -128,6 +136,8 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:2080 \
 | `{"type":"https","server":"1.1.1.1"}` | 使用指定 IP 的 HTTPS DNS 服务 |
 | 省略 `dns` | 代理上游默认使用 UDP `223.5.5.5` |
 
+在 macOS 上，TUN 运行期间会向系统注册临时公网 DNS `172.30.254.2`。终端、浏览器和 App 使用系统默认解析时可共用 TUN。切换 Wi-Fi 和有线网络后，Wayloom 会检查默认出口和 DNS；各网卡的 DHCP、手工 DNS 和按域名指定的公司解析器继续保留。TUN 服务退出时，macOS 自动移除这项临时设置。
+
 TUN 接管经过它的 TCP/UDP 53 查询。规则模式为匹配域名分流规则的地址查询分配 Fake-IP，全局模式为域名地址查询分配 Fake-IP。直连模式使用真实解析。Wayloom 用映射把后续连接还原到域名并分流。IPv4 地址池是 `198.19.0.0/16`，支持 IPv6 的网络还可使用 `fc00:198:19::/96`。只有受管 TUN 的 DNS 请求会进入这套流程。
 
 在 `real_ip_domains` 中填写 `printer.example.net` 可为该域名返回真实地址，`+.lab.example.net` 同时匹配根域和子域。多个例外域名若解析到同一个 IP，缺少域名信息的后续连接可能无法区分它们。需要按域名送往不同出口时，保留 Fake-IP 映射。
@@ -173,8 +183,8 @@ macOS 上的密码保存在本机 Colima 虚拟机内的 root 专用文件中，
 
 | 目录 | 读取 | 写入 |
 | --- | --- | --- |
-| `config/` | 个人配置、系统服务分类、飞连内网清单、面板偏好和目录迁移完成标记 | `profile.json`、`system-rules.json`、`corplink-rules.json`、`preferences.json`、`.storage-v2` |
-| `run/` | 桌面操作进度、取消标记、订阅重试时间和目录迁移锁 | 任务目录、`panel-state.json`、`storage.lock` 和 macOS 退出清理日志 `quit.log` |
+| `config/` | 个人配置、系统服务分类、飞连内网清单和面板偏好 | `profile.json`、`system-rules.json`、`corplink-rules.json`、`preferences.json` |
+| `run/` | 桌面操作进度、取消标记和订阅重试时间 | 任务目录、`panel-state.json` 和 macOS 退出清理日志 `quit.log` |
 | `run/service/` | 启动配置、内置规则和服务恢复记录 | 运行配置、控制锁、已应用的状态和 Windows 系统代理恢复记录 |
 | `run/sing-box/` | 用户态内核的工作目录 | 服务标记、规则集、内核数据库与日志 |
 | `run/work/` | 跨进程工作文件 | macOS 测速套接字、Windows 校验文件和飞连虚拟机挂载的引导盘 |
@@ -183,15 +193,22 @@ macOS 上的密码保存在本机 Colima 虚拟机内的 root 专用文件中，
 | `corplink/state/` | 企业选择、启停意图、探测设置、待清理记录 | 更新状态和企业设置；Windows 在 `companies/<hash>/login.dpapi` 保存当前用户加密的凭据 |
 | `corplink/cache/` | 守护探测计数或 Windows 企业虚拟机日志 | 刷新计数或写入 `<hash>/vm.log` |
 | `docker/` | macOS 的锁、镜像选择和飞连目录标识 | 协调服务操作、记录所用镜像和挂载目录 |
-| `docker/colima/`、`docker/client/`、`docker/cache/` | macOS 飞连专用实例、Docker context 和 Colima 镜像缓存 | VM 系统盘和数据盘、客户端配置、下载缓存 |
+| `docker/colima/`、`docker/client/` | macOS 飞连专用实例和 Docker context | VM 系统盘和数据盘、客户端配置 |
+| `docker/build/` | macOS 源码构建和容器测试 | 独立的 `wayloom-build` 虚拟机、来宾内的镜像层及 Docker 客户端配置 |
 | `docker/qemu/<hash>/` | Windows 企业数据盘 | QEMU 持久化 `portable.ext4` |
 | `cache/tmp/` | macOS 测速和诊断使用的匿名临时文件 | 创建后通过文件句柄读写，可在运行中删除整个用户数据根目录下的 `cache/` |
-| `backups/` | 回退时读取备份 | 保存迁移前的独立副本 |
+| `cache/downloads/packaging/` | macOS 打包依赖的压缩包 | 按 SHA-256 跨源码检出复用，任务在自己的工作目录校验和解压 |
+| `cache/downloads/colima/` | 飞连和构建虚拟机共用的 Colima 基础镜像下载 | 首次建机在 `run/work/` 导入，成功后缓存压缩包，在 `docker/image-sources/` 记录当前工具版本对应的来源和摘要 |
+| `cache/dist/` | 已结束测试、允许丢弃的安装包副本 | 正在测试、签名或发布的文件使用任务自己的目录 |
 | `bin/` | 源码模式调用独立 CLI | 本机源码构建更新可执行文件；发行包从安装位置读取随包工具 |
 | `dist/<版本>/` | 已正式发行的安装包和校验值 | 发布者按版本归档 |
-| `release/` | 发布工具读取 GitLab 令牌、Sparkle 私钥和显式指定的签名材料 | 由发布者配置 |
+| `release/` | 应用签名证书及口令、Sparkle 私钥和 GitLab 发布令牌 | 由发布者配置 |
 
-`run/` 由应用管理，其中的恢复记录需要跨重启保留。用户数据根目录下的 `cache/` 可在运行中清空，后续操作会按需重建。macOS 升级时，原有 `config/service` 会改为指向 `run/service` 的链接，使已注册的启动项仍能找到运行配置。
+macOS 飞连专用实例在每次冷启动、Docker 就绪后清理 APT 缓存，并对系统盘执行 TRIM 回收空间。同一次开机只清理一次。如需在来宾系统中手动安装软件，可先运行 `sudo apt-get update` 刷新索引。
+
+新建实例会移除来宾系统中的 Buildx、Compose 和 Docker Model 客户端插件，并将持久化 journal 的目标上限设为 32 MiB。Wayloom 使用 Mac 端的 Compose 管理容器，源码构建使用独立的 `wayloom-build`。
+
+`run/` 由应用管理，其中的恢复记录需要跨重启保留。Windows 使用 `run/service/system-proxy.json` 恢复系统代理。用户数据根目录下的 `cache/` 可在运行中清空，后续操作会按需重建。
 
 macOS 的 launchd 注册、`/private/var/db/io.localproxy.manager/`、`/private/var/db/io.localproxy.singbox-tun/`、系统代理设置和系统框架的缓存按平台要求保存。家目录较长时，测速通过短路径链接访问 `run/work/` 中的套接字。Windows 的系统代理注册表和内核设备由平台管理。
 
@@ -233,7 +250,9 @@ macOS 的 `make build zip` 使用相同的界面选项。`make build desktop` �
 
 在 Apple Silicon Mac 上准备 Xcode、Homebrew 和 Rust 1.89 或更高版本。App 和 Make 共用 Rust 控制程序。Make 优先使用已安装的 Wayloom，也可在没有安装 App 时从源码构建 CLI。
 
-飞连在 `default` 实例运行。源码编译飞连镜像、打包和常规容器测试默认使用独立的 `wayloom-build` 实例。第一次需要 Docker 时，脚本会以 2 个 CPU、4 GiB 内存、20 GiB 磁盘创建它，以后按需启动并复用镜像。已安装的 App 使用飞连时只需日常实例。
+飞连在 `default` 实例运行。源码编译飞连镜像、打包和常规容器测试使用 `~/.wayloom/docker/build/` 下独立的 `wayloom-build` 实例。第一次需要构建时，脚本会以 2 个 CPU、4 GiB 内存、20 GiB 磁盘创建它，以后按需启动并复用镜像。已安装的 App 使用飞连时只需日常实例。
+
+飞连 Dockerfile 固定 Debian Bookworm Slim 的多架构镜像摘要，让相邻客户端版本和回滚镜像共用基础层。更新 Debian 基础镜像时，在同一处替换同时包含 `linux/arm64` 和 `linux/amd64` 的镜像索引摘要。
 
 ```sh
 make deps
@@ -242,15 +261,15 @@ make test all
 make build app
 ```
 
-`make build app` 在构建实例中准备飞连镜像，输出本机 ad-hoc 签名的 App 并打印路径。`make corplink build` 则会把构建好的镜像导入日常实例，供飞连下次启动使用。默认构建只准备专用的 `wayloom-build`。完成后可在仓库中运行 `(source scripts/corplink/build-context.sh && use_build_colima_environment && colima stop --profile wayloom-build)` 释放内存，镜像和构建缓存会保留。显式设置 `CORPLINK_BUILD_CONTEXT` 时，构建和恢复测试使用调用者的 `DOCKER_CONFIG`（默认 `~/.docker`）中注册的 context。
+`make build app` 在构建实例中准备飞连镜像，输出本机 ad-hoc 签名的 App 并打印路径。`make corplink build` 会把构建好的镜像导入日常实例，供飞连下次启动使用。完成后可在仓库中运行 `(source scripts/corplink/build-context.sh && use_build_colima_environment && colima stop --profile wayloom-build)` 释放内存，镜像和构建缓存会保留。
 
-macOS 开发数据按用户隔离，`id -u` 可查看当前 UID。开发数据位于 `/tmp/wayloom-<UID>/`，Windows 位于 `%TEMP%\wayloom\`。`build/<checkout>/` 保存编译缓存，`dist/` 保存候选安装包，`tmp/` 保存测试与打包临时文件。macOS 的 `docker/` 专用于构建实例。系统重启后若仍有残留，下次运行开发工具时会清理上一轮开机的开发产物。`make test tun` 使用隔离的 launchd 服务。`make test live URL=…` 会短暂停止本机飞连容器，检查真实守护恢复。
+临时开发数据在 macOS 上位于 `/tmp/wayloom-<UID>/`，可用 `id -u` 查询当前 UID，在 Windows 上位于 `%TEMP%\wayloom\`。`build/<checkout>/` 保存编译缓存，`dist/` 保存候选安装包，`tmp/` 保存测试与打包临时文件。系统重启后，下次运行开发工具时会清理上一轮开机的临时产物。`make test tun` 使用隔离的 launchd 服务。`make test live URL=…` 会短暂停止本机飞连容器，检查真实守护恢复。
 
-共享桌面的 macOS 正式包由 `make build zip` 生成到 `/tmp/wayloom-<UID>/dist/wayloom-arm64.zip`。发布者需在 `PATH` 中提供 `rcodesign`，并通过 `WAYLOOM_SIGNING_P12` 和 `WAYLOOM_SIGNING_PASSWORD_FILE` 指定仓库外的 PKCS#12 证书及口令文件。脚本校验证书指纹、各可执行文件的架构和最低系统版本，以及 App 的签名。可用 `SING_BOX_SOURCE_DIR` 指定与固定内核对应的源码材料。
+共享桌面的 macOS 正式包由 `make build zip` 生成到 `/tmp/wayloom-<UID>/dist/wayloom-arm64.zip`。发布者需在 `PATH` 中提供 `rcodesign`。打包和发布工具默认从 `~/.wayloom/release/` 读取 `wayloom.p12`（证书及私钥）、`signing.pass`（证书口令）、`ed25519.key`（Sparkle 更新签名私钥）和 `gitlab-token`（GitLab 发布令牌）。自定义目录只需将 `WAYLOOM_RELEASE_DIR` 设为该目录的绝对路径。脚本校验证书指纹、各可执行文件的架构和最低系统版本，以及 App 的签名。可用 `SING_BOX_SOURCE_DIR` 指定与固定内核对应的源码材料。
 
-每个 macOS 更新都要递增 `packaging/macos/info.plist` 的 `CFBundleVersion`。打包时使用与 App 内置公钥配对的 Ed25519 私钥签署更新包和 `/tmp/wayloom-<UID>/dist/appcast.xml`。私钥默认位于 `~/.wayloom/release/sparkle/ed25519.key`，可通过 `WAYLOOM_UPDATE_KEY_FILE` 指定。需要在 macOS 图形会话中验证自动升级时，执行 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash scripts/dev-env.sh python3 tests/update_install.py`。
+每个 macOS 更新都要递增 `packaging/macos/info.plist` 的 `CFBundleVersion`。打包时使用与 App 内置公钥配对的 Ed25519 私钥签署更新包和 `/tmp/wayloom-<UID>/dist/appcast.xml`。需要在 macOS 图形会话中验证自动升级时，执行 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash scripts/dev-env.sh python3 tests/update_install.py`。
 
-发布新的 macOS 构建时，把 `wayloom-arm64.zip` 和 `appcast.xml` 上传到项目 Generic Package Registry 的 `wayloom/<版本>/`，在同版本 GitLab Release 中链接 ZIP。将该版本设为最新后，在签名机运行 `python3 scripts/package/sync-update-feed.py`。它根据最新 Release 的版本读取软件包库中的签名清单，核对 macOS 附件后同步到客户端订阅地址。发布令牌从 `~/.wayloom/release/gitlab-token` 或 `WAYLOOM_GITLAB_TOKEN_FILE` 指定的文件读取。软件包库已开启匿名拉取，后续上传到该库的文件也可匿名下载。[客户端更新清单](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom/stable/appcast.xml)
+发布新的 macOS 构建时，把 `wayloom-arm64.zip` 和 `appcast.xml` 上传到项目 Generic Package Registry 的 `wayloom/<版本>/`，在同版本 GitLab Release 中链接 ZIP。将该版本设为最新后，在签名机运行 `python3 scripts/package/sync-update-feed.py`。它根据最新 Release 的版本读取软件包库中的签名清单，核对 macOS 附件后同步到客户端订阅地址。软件包库已开启匿名拉取，后续上传到该库的文件也可匿名下载。[客户端更新清单](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom/stable/appcast.xml)
 
 macOS 和 Windows 的安装包使用同一提交和构建号，Windows 包通过 Windows 工作流验收。在最终安装包所在目录运行 `shasum -a 256 wayloom-arm64.zip wayloom-windows-x64.zip`，将两个 ZIP 和校验值发布到 GitLab。
 

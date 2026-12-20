@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 
 
-def sync(key):
+def sync(key, token_file):
     info = plistlib.loads((ROOT / "packaging/macos/info.plist").read_bytes())
     stable = info["SUFeedURL"]
     packages = stable.removesuffix("/stable/appcast.xml")
@@ -23,7 +23,6 @@ def sync(key):
     if packages == stable or origin.netloc != "gitlab.xiaoluxue.cn" or origin.scheme != "https":
         raise ValueError("更新源必须使用项目 GitLab 的 HTTPS 软件包地址")
     project = packages.split("/packages/generic/")[0]
-    token_file = Path(os.environ.get("WAYLOOM_GITLAB_TOKEN_FILE", "~/.wayloom/release/gitlab-token")).expanduser()
     token = token_file.read_text().strip()
     if not token or len(token.splitlines()) != 1:
         raise ValueError("GitLab 发布令牌文件无效")
@@ -89,8 +88,9 @@ def sync(key):
 
 
 if __name__ == "__main__":
-    key = Path(os.environ.get("WAYLOOM_UPDATE_KEY_FILE", "~/.wayloom/release/sparkle/ed25519.key")).expanduser()
+    release_dir = Path(os.environ.get("WAYLOOM_RELEASE_DIR") or Path.home() / ".wayloom/release")
+    key = release_dir / "ed25519.key"
     # 同一签名机同时处理两个发布时，按顺序读取最新 Release 并更新固定清单。
     with key.open("rb") as signing_key:
         fcntl.flock(signing_key, fcntl.LOCK_EX)
-        sync(key)
+        sync(key, release_dir / "gitlab-token")

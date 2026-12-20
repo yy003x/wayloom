@@ -7,15 +7,14 @@ prepare_signing() {
         zip) ;;
         *) echo '用法：macos.sh app|zip' >&2; return 1 ;;
     esac
-    if [[ ! -f ${WAYLOOM_SIGNING_P12:-} || ! -r ${WAYLOOM_SIGNING_P12:-} ||
-          ! -f ${WAYLOOM_SIGNING_PASSWORD_FILE:-} || ! -r ${WAYLOOM_SIGNING_PASSWORD_FILE:-} ]]; then
-        echo '公开发行签名需要可读的 WAYLOOM_SIGNING_P12 和 WAYLOOM_SIGNING_PASSWORD_FILE。' >&2
-        return 1
-    fi
+    local p12="$3/wayloom.p12" password_file="$3/signing.pass" file
+    for file in "$p12" "$password_file" "$3/ed25519.key"; do
+        [[ -f $file && -r $file ]] || { echo "无法读取发行签名文件：$file" >&2; return 1; }
+    done
     command -v rcodesign >/dev/null || { echo '公开发行签名需要 rcodesign。' >&2; return 1; }
     signing_pin=$(tr '[:lower:]' '[:upper:]' < "$2") || return 1
     [[ $signing_pin =~ ^[A-F0-9]{40}$ ]] || { echo '项目签名证书指纹无效。' >&2; return 1; }
-    release_identity=(--p12-file "$WAYLOOM_SIGNING_P12" --p12-password-file "$WAYLOOM_SIGNING_PASSWORD_FILE")
+    release_identity=(--p12-file "$p12" --p12-password-file "$password_file")
     local leaf
     leaf=$(rcodesign -C /dev/null analyze-certificate "${release_identity[@]}" |
         awk '/^SHA-1 fingerprint:/ && !seen++ { print toupper($NF) }') || return 1

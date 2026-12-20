@@ -684,7 +684,7 @@ impl Controller {
     #[cfg(not(windows))]
     pub(super) fn apply_import_locked(&self, req: ImportRequest) -> Result<String> {
         let files = self.stored_files()?;
-        let profile = self.imported_profile_from(&req, files.resolve(&files.personal)?)?;
+        let profile = self.imported_profile_from(&req, files.resolved_personal()?)?;
         if profile.pending_service_migration() {
             let mut check = profile.clone();
             Self::overlay_corp(&mut check, &self.corp_path())?;

@@ -49,12 +49,13 @@ fn migration_reference(doc: &Value) -> Result<Option<&'static str>> {
     Ok(uses_system_file(doc)?.then_some(FILE))
 }
 
-fn expand_catalog(raw: &str, read: impl FnOnce() -> Result<Vec<Rule>>) -> Result<String> {
+fn expand_catalog(raw: &str, require_reference: bool, read: impl FnOnce() -> Result<Vec<Rule>>) -> Result<String> {
     let raw = raw.trim_start_matches('\u{feff}');
     let Ok(mut doc) = serde_json::from_str::<Value>(raw) else {
         return Ok(raw.to_owned());
     };
     if !uses_system_file(&doc)? {
+        ensure!(!require_reference, "个人配置必须引用 {FILE}，请在配置编辑器中修复");
         return Ok(raw.to_owned());
     }
     let rules = read()?;
@@ -64,16 +65,31 @@ fn expand_catalog(raw: &str, read: impl FnOnce() -> Result<Vec<Rule>>) -> Result
 }
 
 impl ProfileFiles {
+    fn rules(&self) -> Result<Vec<Rule>> {
+        let text = self.rules.as_deref().context("找不到 system-rules.json")?;
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).context("无法解析 system-rules.json")
+    }
+
     pub(crate) fn resolve(&self, raw: &str) -> Result<String> {
-        expand_catalog(raw, || {
-            let text = self.rules.as_deref().context("找不到 system-rules.json")?;
-            serde_json::from_str(text.trim_start_matches('\u{feff}'))
-                .context("无法解析 system-rules.json")
-        })
+        expand_catalog(raw, false, || self.rules())
+    }
+
+    pub(crate) fn resolved_personal(&self) -> Result<String> {
+        // 独立分类存在时，运行入口不能把缺少引用的个人文件当作完整候选配置。
+        expand_catalog(&self.personal, self.rules.is_some(), || self.rules())
+    }
+
+    pub(crate) fn retained_rules(&self) -> Result<Vec<Rule>> {
+        if self.rules.is_none()
+            && let Ok(stored) = serde_json::from_str::<Profile>(self.personal.trim_start_matches('\u{feff}'))
+            && let Some(rules) = stored.service_rules {
+            return Ok(rules);
+        }
+        self.rules()
     }
 
     pub(crate) fn profile(&self) -> Result<Profile> {
-        Ok(serde_json::from_str(&self.resolve(&self.personal)?)?)
+        Ok(serde_json::from_str(&self.resolved_personal()?)?)
     }
 
     fn catalog(&self) -> Result<(Profile, String, Option<String>)> {
@@ -122,8 +138,19 @@ impl ProfileFiles {
 }
 
 impl Controller {
+    pub(crate) fn personal_editor_text(&self, raw: &str) -> Result<String> {
+        if let Ok(mut doc) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}'))
+            && uses_system_file(&doc)? {
+            doc.as_object_mut().unwrap().remove(REFERENCE);
+            if let Ok(profile) = serde_json::from_value::<Profile>(doc) {
+                return Ok(String::from_utf8(Self::separate_profile_bytes(&profile)?)?);
+            }
+        }
+        Ok(raw.to_owned())
+    }
+
     pub fn profile_text(&self) -> Result<String> {
-        self.resolve_service_file(self.personal_text()?)
+        self.stored_files()?.resolved_personal()
     }
     pub(crate) fn system_path(&self) -> PathBuf {
         self.profile_location().with_file_name(FILE)
@@ -144,7 +171,7 @@ impl Controller {
     }
 
     pub(crate) fn resolve_service_file(&self, raw: String) -> Result<String> {
-        expand_catalog(&raw, || {
+        expand_catalog(&raw, false, || {
             let path = self.system_path();
             let text = fs::read_to_string(&path)
                 .with_context(|| format!("无法读取 {}", path.display()))?;
@@ -157,6 +184,29 @@ impl Controller {
         serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}'))
             .ok()
             .is_some_and(|p| p.get(REFERENCE).is_some())
+    }
+
+    pub fn create_default_profile(&self) -> Result<()> {
+        // Windows 会话取得配置锁前也会打开布局；事务未重放时应保留磁盘现场。
+        if self.profile_location().try_exists()? || self.journal_path().try_exists()? {
+            return Ok(());
+        }
+        let mut doc: Value = serde_json::from_str(crate::config::DEFAULT_PROFILE)?;
+        let rules = doc.as_object_mut().context("个人配置必须为对象")?
+            .remove("service_rules").context("默认配置缺少服务分类")?;
+        doc[REFERENCE] = json!(FILE);
+        let create = |path: &Path, data: Vec<u8>| -> Result<()> {
+            let mut file = tempfile::NamedTempFile::new_in(path.parent().context("缺少配置目录")?)?;
+            file.write_all(&data)?;
+            file.as_file().sync_all()?;
+            match file.persist_noclobber(path) {
+                Ok(_) => Ok(()),
+                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                Err(e) => Err(e.into()),
+            }
+        };
+        create(&self.system_path(), serde_json::to_vec_pretty(&rules)?)?;
+        create(self.profile_location(), serde_json::to_vec_pretty(&doc)?)
     }
 
     // 调用方持有平台配置锁。首次迁移只移动既有数组，不导入远端，也不重新分类。
@@ -175,12 +225,10 @@ impl Controller {
                     target = Some(name);
                 }
             }
-            ensure!(target.is_some() || [&before, &after].iter().any(|state|
-                serde_json::from_str::<Value>(state.personal.trim_start_matches('\u{feff}')).is_ok()
-            ), "规则事务缺少有效的个人配置");
-            self.publish_files(&before, &after, target.unwrap_or(FILE))?;
+            self.publish_files(&before, &after, target.context("规则事务缺少有效的规则文件引用")?)?;
             fs::remove_file(self.journal_path())?;
         }
+        self.create_default_profile()?;
         let personal = fs::read_to_string(self.profile_location())?;
         let Ok(mut doc) = serde_json::from_str::<Value>(personal.trim_start_matches('\u{feff}'))
         else {
@@ -190,18 +238,16 @@ impl Controller {
         if uses_system_file(&doc)? {
             return Ok(());
         }
-        let Some(rules) = doc.get("service_rules").filter(|v| v.is_array()) else {
+        if !doc.get("service_rules").is_some_and(Value::is_array) {
             return Ok(());
-        };
+        }
         let before = ProfileFiles {
             personal,
             rules: optional(&self.system_path())?,
         };
-        if let Some(existing) = &before.rules {
-            ensure!(
-                serde_json::from_str::<Value>(existing.trim_start_matches('\u{feff}'))? == *rules,
-                "{FILE} 与 profile.json 中的旧分类不同，请核对两个文件后再迁移"
-            );
+        if before.rules.is_some() {
+            // 让编辑器读取原文，待保存时再确认要使用的独立分类。
+            return Ok(());
         }
         let after = self.split_document(doc, &before)?;
         self.replace_files(&before, &after)
@@ -264,6 +310,8 @@ impl Controller {
             Some(doc) => uses_system_file(doc)?,
             None => false,
         };
+        ensure!(separate || before.rules.is_none() || doc.get("service_rules").is_some_and(Value::is_array),
+            "候选配置缺少已校验的服务分类");
         let mut rules = if separate { None } else { before.rules.clone() };
         if doc.get("service_rules").is_some_and(Value::is_array) {
             // 仅修改个人字段时保留独立文件原文，避免重排用户编辑的 JSON。
@@ -427,6 +475,57 @@ mod tests {
     const UNSUPPORTED_FILE: &str = "other.json";
 
     #[test]
+    fn interrupted_split_replays_with_an_embedded_before_image() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ctl = Controller::in_directory(dir.path());
+        ctl.initialize_system_files()?;
+        let after = ctl.stored_files()?;
+        let before = ProfileFiles { personal: DEFAULT_PROFILE.into(), rules: None };
+        fs::write(ctl.profile_location(), &before.personal)?;
+        fs::write(ctl.journal_path(), serde_json::to_vec(&(&before, &after))?)?;
+        fs::write(ctl.system_path(), "[external")?;
+        assert!(ctl.initialize_system_files().is_err());
+        assert_eq!(ctl.personal_text()?, before.personal);
+        assert!(ctl.journal_path().exists());
+        fs::write(ctl.system_path(), after.rules.as_ref().unwrap())?;
+        ctl.initialize_system_files()?;
+        assert!(ctl.stored_files()? == after);
+        assert!(!ctl.journal_path().exists());
+        Ok(())
+    }
+
+    #[test]
+    fn editor_repairs_personal_data_with_the_catalog_used_for_validation() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let ctl = crate::platform::storage::open(home.path())?;
+        let mut draft: Value = serde_json::from_str(DEFAULT_PROFILE)?;
+        draft.as_object_mut().unwrap().remove("service_rules");
+        let rules = r#"[{"domain":["model.test"],"outbound":"Models"}]"#;
+        for raw in [draft.to_string(), DEFAULT_PROFILE.to_owned(), "{broken".into()] {
+            fs::write(ctl.profile_location(), &raw)?;
+            fs::write(ctl.system_path(), rules)?;
+            let reopened = crate::platform::storage::open(home.path())?;
+            let editor = reopened.desktop_action("editor-profile", Value::Null)?;
+            assert_eq!(editor["text"], raw);
+            let replace = || PanelEdit::Replace { base: raw.clone(), text: draft.to_string() };
+            let candidate = replace().merge_personal(&reopened)?;
+            assert_eq!(serde_json::to_value(&candidate.service_rules)?, serde_json::from_str::<Value>(rules)?);
+            reopened.with_saved_profile(&reopened.stored_files()?, Some(&candidate), || Ok(()))?;
+            assert!(reopened.profile()?.service_rules == candidate.service_rules);
+            assert_eq!(serde_json::from_str::<Value>(&reopened.personal_text()?)?[REFERENCE], FILE);
+        }
+        fs::write(ctl.profile_location(), "{broken")?;
+        for bad in ["[broken", r#"[{"outbound":"unknown-group"}]"#] {
+            fs::write(ctl.system_path(), bad)?;
+            let edit = PanelEdit::Replace { base: "{broken".into(), text: draft.to_string() };
+            assert!(edit.merge_personal(&ctl).is_err());
+            assert_eq!(ctl.personal_text()?, "{broken");
+            assert_eq!(fs::read_to_string(ctl.system_path())?, bad);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn external_catalog_edit_during_candidate_validation_blocks_publication() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let ctl = Controller::in_directory(dir.path());
@@ -480,7 +579,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_keeps_missing_catalog_while_personal_edit_inherits_it() -> Result<()> {
+    fn restore_and_personal_edit_validate_the_retained_catalog() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let ctl = Controller::in_directory(dir.path());
         fs::write(ctl.profile_location(), DEFAULT_PROFILE)?;
@@ -494,10 +593,11 @@ mod tests {
             })
         };
         let restored = restore()?.merge_document(&ctl, true)?;
-        assert!(restored.pending_service_migration());
-        assert!(!restore()?.merge_personal(&ctl)?.pending_service_migration());
+        let expected = ctl.profile()?.service_rules;
+        assert!(expected.is_some() && restored.service_rules == expected);
+        assert!(restore()?.merge_personal(&ctl)?.service_rules == expected);
         ctl.with_saved_profile(&ctl.stored_files()?, Some(&restored), || Ok(()))?;
-        assert!(ctl.profile()?.pending_service_migration());
+        assert!(ctl.profile()?.service_rules == expected);
         Ok(())
     }
 
@@ -838,7 +938,9 @@ mod tests {
         fs::write(ctl.profile_location(), DEFAULT_PROFILE)?;
         let rules = r#"[{"outbound":"其他"}]"#;
         fs::write(ctl.system_path(), rules)?;
-        assert!(ctl.initialize_system_files().is_err());
+        ctl.initialize_system_files()?;
+        assert!(ctl.profile().is_err());
+        assert_eq!(ctl.desktop_action("editor-profile", Value::Null)?["text"], DEFAULT_PROFILE);
         assert_eq!(ctl.personal_text()?, DEFAULT_PROFILE);
         assert_eq!(fs::read_to_string(ctl.system_path())?, rules);
         fs::remove_file(ctl.system_path())?;

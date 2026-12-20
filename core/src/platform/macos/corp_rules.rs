@@ -150,7 +150,7 @@ mod tests {
         )?;
         let rules = serde_json::json!({"domain_suffix":["old.test"],"ip_cidr":[]});
         old.import_corp_rules("legacy".into(), serde_json::from_value(rules)?)?;
-        private_write(c.profile_location(), &serde_json::to_vec(&old)?)?;
+        c.persist_complete_profile(&serde_json::to_string(&old)?)?;
         private_write(
             &c.corp_path(),
             br#"{"domain_suffix":["new.test"],"ip_cidr":[]}"#,
@@ -209,7 +209,7 @@ mod tests {
             "internal-rules-v1.0.1".into(),
             serde_json::from_value(old.clone())?,
         )?;
-        private_write(c.profile_location(), &serde_json::to_vec(&original)?)?;
+        c.persist_complete_profile(&serde_json::to_string(&original)?)?;
         let initial = c.initialize_corp_document()?;
         assert_eq!(
             serde_json::from_str::<Value>(initial["text"].as_str().unwrap())?,

@@ -24,16 +24,9 @@ impl Controller {
         let dir = crate::layout::open(&crate::layout::home()?)?.join("config");
         fs::create_dir_all(&dir)?;
         let path = dir.join("profile.json");
-        if !path.try_exists()? {
-            let mut file = tempfile::NamedTempFile::new_in(&dir)?;
-            file.write_all(config::DEFAULT_PROFILE.as_bytes())?;
-            match file.persist_noclobber(&path) {
-                Ok(_) => {}
-                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Ok(Self { profile_path: path })
+        let ctl = Self { profile_path: path };
+        ctl.create_default_profile()?;
+        Ok(ctl)
     }
 
     pub(crate) fn platform_call(&self, command: &str, input: &[u8]) -> Result<String> {

@@ -57,27 +57,27 @@ impl PanelEdit {
         if let Self::SaveSystemRules { base, rules } = self {
             return files.edit_catalog(&base, rules);
         }
-        let replace = matches!(&self, Self::Replace { .. });
-        let raw = files.personal.trim_start_matches('\u{feff}');
-        let separate = crate::Controller::references_system_file(raw);
-        let current = files.resolve(raw)?;
-        let edit = match self {
-            Self::Replace { base, text } if separate => {
-                Self::Replace {
-                    base: if base == raw || base == files.personal { current.clone() } else { base },
-                    text: files.resolve(&text)?,
-                }
-            }
-            other => other,
+        let Self::Replace { base, text } = self else {
+            return self.merge(&files.resolved_personal()?);
         };
-        let mut p = edit.merge(&current)?;
-        if !replace {
-            return Ok(p);
-        }
-        if let Ok(stored) = serde_json::from_str::<Profile>(&current) {
-            ensure!(restore_catalog || p.service_rules.is_none() || p.service_rules == stored.service_rules,
-                "请在「系统服务」编辑 system-rules.json");
-            if !restore_catalog && p.service_rules.is_none() { p.service_rules = stored.service_rules; }
+        let current = if base == files.personal || base == files.personal.trim_start_matches('\u{feff}') {
+            base.clone()
+        } else {
+            files.resolved_personal()?
+        };
+        let text = if restore_catalog {
+            let mut doc = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+            config::RuleLists::read_backup_sources(&mut doc);
+            serde_json::to_string(&doc)?
+        } else {
+            text
+        };
+        let mut p = Self::Replace { base, text: files.resolve(&text)? }.merge(&current)?;
+        if !restore_catalog || p.service_rules.is_none() {
+            let retained = files.retained_rules()?;
+            ensure!(p.service_rules.as_ref().is_none_or(|rules| rules == &retained),
+                    "请在「系统服务」编辑 system-rules.json");
+            p.service_rules = Some(retained);
         }
         let path = ctl.corp_path();
         if path.try_exists()? {

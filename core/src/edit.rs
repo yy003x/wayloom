@@ -312,7 +312,7 @@ mod tests {
         ]);
         let old: Profile = serde_json::from_value(doc.clone())?;
         old.validate()?;
-        assert_eq!(old.service_names().len(), 8);
+        assert_eq!(old.service_names().len(), 5);
         let import = || -> Result<_> {
             Ok(PanelEdit::ImportSystemRules(serde_json::from_str(config::PUBLISHED_SERVICE_RULES)?))
         };

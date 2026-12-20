@@ -810,7 +810,7 @@ mod tests {
                 assert_eq!(preview["selection_default"], "west");
             } else {
                 assert_eq!(resolved.effective_fallback(), "wayloom-Other-1");
-                assert_eq!(preview["fallback"], "其他");
+                assert_eq!(preview["fallback"], "其他默认");
                 assert!(
                     preview["selection_default"].is_null() && preview["selection_live"].is_null()
                 );

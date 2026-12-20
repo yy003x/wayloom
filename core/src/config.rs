@@ -19,6 +19,8 @@ pub(crate) const PUBLISHED_SERVICE_RULES: &str =
 pub(crate) const TUN_V4: &str = "172.30.254.1";
 pub(crate) const TUN_V6: &str = "fd12:3456:789a::1";
 pub(crate) const SELECTOR_DNS: &str = "wayloom:selector:";
+// macOS 的独立测速进程必须按物理网卡向系统解析域名。Go 解析器可能读到 TUN 的 Fake-IP。
+pub(crate) const PROBE_DNS_PREFER_GO: bool = !cfg!(target_os = "macos");
 const REAL_IP_DOMAINS: &str = "wayloom:real-ip-domains";
 const MAX_GROUP_DEPTH: usize = 32;
 const LAN_CIDRS: [&str; 8] = [
@@ -683,7 +685,7 @@ impl Snapshot {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
             "控制令牌无效"
         );
-        let mut config = self.render_network(ipv6, cache_root, loopback)?;
+        let mut config = self.render_network(ipv6, cache_root, loopback, true)?;
         config["experimental"]["clash_api"] = json!({
             "external_controller":format!("127.0.0.1:{}",self.profile.api_port),"secret":self.secret
         });
@@ -691,7 +693,7 @@ impl Snapshot {
     }
 
     pub(crate) fn render_probe(&self, loopback: &str) -> Result<Value> {
-        let mut config = self.render_network(false, None, loopback)?;
+        let mut config = self.render_network(false, None, loopback, PROBE_DNS_PREFER_GO)?;
         Ok(json!({"log":{"level":"error"}, "dns":config["dns"].take(),
             "outbounds":config["outbounds"].take(), "route":config["route"].take()}))
     }
@@ -701,6 +703,7 @@ impl Snapshot {
         ipv6: bool,
         cache_root: Option<&std::path::Path>,
         loopback: &str,
+        prefer_go_for_uplink: bool,
     ) -> Result<Value> {
         let resolved = self.profile.with_services()?;
         let p = resolved.as_ref();
@@ -860,7 +863,7 @@ impl Snapshot {
         dns["servers"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"type":"local","tag":"uplink","prefer_go":true}));
+            .push(json!({"type":"local","tag":"uplink","prefer_go":prefer_go_for_uplink}));
         for (tag, initial) in selector_servers {
             let servers = dns["servers"].as_array_mut().unwrap();
             let mut transport = servers
@@ -1007,6 +1010,15 @@ mod probe_tests {
         assert!(snapshot.render_config(false, None, "").is_err());
         let config = snapshot.render_probe("")?;
         assert_eq!(config["route"]["final"], "direct");
+        assert_eq!(config["route"]["auto_detect_interface"], true);
+        let uplink = config["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tag"] == "uplink")
+            .unwrap();
+        assert_eq!(uplink["type"], "local");
+        assert_eq!(uplink["prefer_go"], !cfg!(target_os = "macos"));
         assert!(config.get("inbounds").is_none());
         assert!(config.get("experimental").is_none());
         Ok(())

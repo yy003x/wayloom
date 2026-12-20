@@ -303,7 +303,7 @@ impl Controller {
             via_outbound(
                 json!({
                     "log":{"level":"error"},
-                    "dns":{"servers":[{"type":"local","tag":"uplink","prefer_go":true,"bind_interface":iface}]},
+                    "dns":{"servers":[{"type":"local","tag":"uplink","prefer_go":crate::config::PROBE_DNS_PREFER_GO,"bind_interface":iface}]},
                     "route":{"default_interface":iface,"default_domain_resolver":"uplink"},
                     "outbounds":[{"type":"direct","tag":"direct","bind_interface":iface,"domain_resolver":"uplink"}]
                 }),

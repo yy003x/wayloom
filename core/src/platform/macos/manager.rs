@@ -35,25 +35,7 @@ const JOB_SCRIPT: &str = concat!(
     include_str!("../../../../scripts/sing-box-tun.sh")
 );
 const LIMIT: u64 = 8 << 20;
-const PROTOCOL_VERSION: &str = "28";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TunCapability {
-    Current,
-    CleanupOnly,
-    Unsupported,
-}
-
-impl TunCapability {
-    fn from_protocol(version: &str) -> Self {
-        match version {
-            PROTOCOL_VERSION => Self::Current,
-            // 旧后台仍可停止与清理，启动和替换需要支持地区分类及对应规则集。
-            "20" | "21" | "22" | "23" | "24" | "25" | "26" | "27" => Self::CleanupOnly,
-            _ => Self::Unsupported,
-        }
-    }
-}
+const PROTOCOL_VERSION: &str = "29";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -249,17 +231,30 @@ pub(crate) fn prepare_tun() -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn current_protocol() -> Result<bool> {
-    Ok(tun_capability()? == TunCapability::Current)
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum TunSupport {
+    Current,
+    CleanupOnly,
+    Unsupported,
 }
 
-pub(crate) fn tun_capability() -> Result<TunCapability> {
-    if !is_installed()? {
-        return Ok(TunCapability::Unsupported);
+impl TunSupport {
+    fn from_version(version: &str) -> Self {
+        match version {
+            PROTOCOL_VERSION => Self::Current,
+            "28" => Self::CleanupOnly,
+            _ => Self::Unsupported,
+        }
     }
-    Ok(TunCapability::from_protocol(
-        &Request::ProtocolVersion.call()?,
-    ))
+}
+
+pub(super) fn tun_support() -> Result<TunSupport> {
+    if !is_installed()? { return Ok(TunSupport::Unsupported); }
+    Ok(TunSupport::from_version(&Request::ProtocolVersion.call()?))
+}
+
+pub(crate) fn current_protocol() -> Result<bool> {
+    Ok(tun_support()? == TunSupport::Current)
 }
 
 pub(crate) fn running_tun_supports_proxies() -> Result<bool> {
@@ -268,7 +263,7 @@ pub(crate) fn running_tun_supports_proxies() -> Result<bool> {
 
 pub(super) fn repair_routes() -> Result<()> {
     ensure!(
-        tun_capability()? != TunCapability::Unsupported,
+        tun_support()? != TunSupport::Unsupported,
         "请在「设置 → TUN 后台服务」点击安装后重试清理"
     );
     Request::RepairRoutes.call().map(|_| ())
@@ -276,7 +271,7 @@ pub(super) fn repair_routes() -> Result<()> {
 
 pub(crate) fn refresh_dns() -> Result<()> {
     ensure!(
-        tun_capability()? != TunCapability::Unsupported,
+        tun_support()? != TunSupport::Unsupported,
         "请在「设置 → TUN 后台服务」点击安装后重试清理 DNS 缓存"
     );
     Request::RefreshDns.call().map(|_| ())
@@ -519,8 +514,6 @@ fn check_tun_site(owner: u32, group: u32, interface: &str, url: &str) -> Result<
             "--globoff",
             "--noproxy",
             "*",
-            "--interface",
-            &format!("if!{interface}"),
             "--proto",
             "=http,https",
             "--connect-timeout",
@@ -571,7 +564,7 @@ fn verify_handoff(source: &Path, owner: u32, uplink: &ipv6::Uplink) -> Result<()
     let uplink = uplink.clone();
     let source = source.to_owned();
     let log_path = Path::new(tun::CONFIG).with_file_name("service.log");
-    // 绑定受管内核持有的 utun，站点仍通过系统 DNS 和 TUN 解析；接口消失时取消。
+    // 用普通应用的系统 DNS 和默认路由建立连接，再核对对端是否经由受管 TUN。
     thread::Builder::new()
         .name("tun-handoff-check".into())
         .spawn(move || {
@@ -645,6 +638,9 @@ fn refresh_network(
     // 后台完成更新时，活动内核也必须使用同一构建并重新验收。
     let repair = !candidate.ready(active.ipv6, routes, reported.as_deref())
         || ((!automatic || reported.is_none()) && !tun::matches_build(&installed_build()?)?);
+    if !repair {
+        service::sync_tun_dns()?;
+    }
     match recovery.action(&candidate, repair, automatic, Instant::now()) {
         NetworkAction::Keep => {}
         NetworkAction::Verify => verify_handoff(&source, owner, &candidate.network[0])?,
@@ -1059,42 +1055,9 @@ mod tests {
 
     #[test]
     fn manager_accepts_only_the_fixed_protocol() {
-        assert_eq!(
-            TunCapability::from_protocol("27"),
-            TunCapability::CleanupOnly
-        );
-        assert_eq!(
-            TunCapability::from_protocol("26"),
-            TunCapability::CleanupOnly
-        );
-        assert_eq!(
-            TunCapability::from_protocol("25"),
-            TunCapability::CleanupOnly
-        );
-        assert_eq!(
-            TunCapability::from_protocol("24"),
-            TunCapability::CleanupOnly
-        );
-        assert_eq!(
-            TunCapability::from_protocol("22"),
-            TunCapability::CleanupOnly
-        );
-        assert_eq!(
-            TunCapability::from_protocol("21"),
-            TunCapability::CleanupOnly
-        );
-        assert_eq!(
-            TunCapability::from_protocol("20"),
-            TunCapability::CleanupOnly
-        );
-        assert_eq!(
-            TunCapability::from_protocol(PROTOCOL_VERSION),
-            TunCapability::Current
-        );
-        assert_eq!(
-            TunCapability::from_protocol("unknown"),
-            TunCapability::Unsupported
-        );
+        assert_eq!(TunSupport::from_version("28"), TunSupport::CleanupOnly);
+        assert_eq!(TunSupport::from_version(PROTOCOL_VERSION), TunSupport::Current);
+        assert_eq!(TunSupport::from_version("unknown"), TunSupport::Unsupported);
         assert!(matches!(
             serde_json::from_str::<Request<Snapshot>>(r#""logs""#),
             Ok(Request::Logs)

@@ -286,15 +286,12 @@ impl Controller {
         let cleanup_detail = if let Some(record) = &record {
             match record.pending() {
                 Ok(None) if !tracked && record.refresh_dns => {
-                    Some(match manager::tun_capability() {
-                        Ok(manager::TunCapability::Current) => {
-                            can_resume_tun = true;
+                    Some(match manager::tun_support() {
+                        Ok(support @ (manager::TunSupport::Current | manager::TunSupport::CleanupOnly)) => {
+                            can_resume_tun = support == manager::TunSupport::Current;
                             "等待刷新系统 DNS 缓存".into()
                         }
-                        Ok(manager::TunCapability::CleanupOnly) => {
-                            "可重试清理 DNS 缓存。恢复 TUN 前请更新后台。".into()
-                        }
-                        Ok(manager::TunCapability::Unsupported) => {
+                        Ok(manager::TunSupport::Unsupported) => {
                             needs_helper_update = true;
                             "请更新 TUN 后台后重试清理或恢复 TUN".into()
                         }
@@ -318,8 +315,13 @@ impl Controller {
             .as_ref()
             .map(|p| release::effective_proxy(p.mixed_port))
             .transpose();
+        let dns_error = (tracked && record.is_none() && live_tun.as_ref().is_ok_and(|on| *on))
+            .then(super::dns::check_default)
+            .and_then(Result::err);
         let state = if (record.is_some() && tracked) || cleanup_detail.is_some() {
             "cleanup_required"
+        } else if dns_error.is_some() {
+            "unhealthy"
         } else if api.is_some() && matches!(live_tun, Ok(false)) && matches!(proxy, Ok(Some(false)))
         {
             "local_only"
@@ -337,8 +339,8 @@ impl Controller {
             .map(|n| n.tag.as_str())
             .collect();
         Ok(
-            json!({"state":state,"ready":api.is_some(),"tun":live_tun.as_ref().ok(),"tun_ipv6":tun_ipv6,
-           "tun_error":live_tun.err().map(|e| format!("{e:#}")),
+            json!({"state":state,"ready":api.is_some() && dns_error.is_none(),"tun":live_tun.as_ref().ok(),"tun_ipv6":tun_ipv6,
+           "tun_error":live_tun.err().map(|e| format!("{e:#}")).or_else(|| dns_error.map(|e| format!("{e:#}"))),
            "cleanup_detail":cleanup_detail,"can_resume_tun":can_resume_tun,
            "needs_helper_update":needs_helper_update,
            "system_proxy":proxy.as_ref().ok().map(|v| v.unwrap_or(false)),

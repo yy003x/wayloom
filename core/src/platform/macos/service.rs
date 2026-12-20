@@ -360,6 +360,7 @@ pub fn ready(job: &str, config: &Path) -> Result<()> {
                 super::ipv6::matches_default(&uplinks, reported.as_deref()),
                 "TUN 内核尚未切换到系统当前的物理出口"
             );
+            sync_tun_dns()?;
         }
         if let Some(inbound) = inbounds.iter().find(|v| v["set_system_proxy"] == true) {
             let port: u16 = inbound["listen_port"]
@@ -381,6 +382,11 @@ pub fn ready(job: &str, config: &Path) -> Result<()> {
 
 const TUN_SOCKET: &str = "/private/var/run/io.localproxy.singbox-tun.sock";
 
+pub(super) fn sync_tun_dns() -> Result<()> {
+    tun_api("dns")?;
+    super::dns::check_default()
+}
+
 pub fn serve_tun_api(config: &Path) -> Result<()> {
     ensure!(tun::managed_config(config), "未知的系统 TUN 配置路径");
     let uid = fs::read_to_string(Path::new(tun::CONFIG).with_file_name("owner"))?
@@ -393,6 +399,7 @@ pub fn serve_tun_api(config: &Path) -> Result<()> {
     let listener = UnixListener::bind(TUN_SOCKET)?;
     fs::set_permissions(TUN_SOCKET, fs::Permissions::from_mode(0o600))?;
     chown(TUN_SOCKET, Some(uid), None)?;
+    let mut dns = super::dns::TunDns::default();
     for stream in listener.incoming() {
         let mut stream = stream?;
         stream.set_read_timeout(Some(Duration::from_secs(1)))?;
@@ -402,17 +409,20 @@ pub fn serve_tun_api(config: &Path) -> Result<()> {
             continue;
         }
         let endpoint = match op[0] {
-            b'v' => "version",
+            b'v' | b'd' => "version",
             b'c' => "connections",
             b'p' => "proxies",
             _ => continue,
         };
         let reply = config_api(tun::JOB, config, endpoint)
-            .map(|mut value| {
+            .and_then(|mut value| {
                 if endpoint == "version" && value.is_object() {
                     value["wayloom_proxies"] = Value::Bool(true);
                 }
-                value
+                if op[0] == b'd' {
+                    dns.publish()?;
+                }
+                Ok(value)
             })
             .map_err(|e| format!("{e:#}"));
         let _ = serde_json::to_writer(&mut stream, &reply);
@@ -423,6 +433,7 @@ pub fn serve_tun_api(config: &Path) -> Result<()> {
 pub(crate) fn tun_api(endpoint: &str) -> Result<Value> {
     let op = match endpoint {
         "version" => b'v',
+        "dns" => b'd',
         "connections" => b'c',
         "proxies" => b'p',
         _ => anyhow::bail!("未知的 TUN 查询"),

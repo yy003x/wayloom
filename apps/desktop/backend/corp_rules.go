@@ -76,10 +76,6 @@ func fetchGitLabRules(ctx context.Context, file, label string, viaCorp bool) (st
 		return "", fmt.Errorf("下载 GitLab %s失败：%w", label, err)
 	}
 	defer response.Body.Close()
-	// 规则包可以独立于客户端发布。远端尚无新文件名时，沿用同一 stable 包的旧文件。
-	if response.StatusCode == http.StatusNotFound && file == systemRulesFile {
-		return fetchGitLabRules(ctx, "system_rules.json", label, viaCorp)
-	}
 	if response.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("下载 GitLab %s失败：HTTP %d", label, response.StatusCode)
 	}

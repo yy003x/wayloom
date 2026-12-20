@@ -16,7 +16,6 @@ interface RuleDocument {
   path: string
   exists: boolean
   issue?: string
-  pending_migration?: boolean
 }
 const fields = Object.keys(labels) as Field[]
 const maxBytes = 256 * 1024
@@ -130,7 +129,6 @@ export function CorpRuleEditor({ active, viaCorp, onGitLabImported }: CorpRuleEd
         : doc?.path || 'corplink-rules.json'
     } />
     {error && <p role="alert">{error}</p>}
-    {doc?.pending_migration && <p role="alert">独立文件和旧配置中都有内网清单。保存后将采用本页清单，并移除旧副本。</p>}
     {!doc ? <button disabled={busy} onClick={() => perform(async () => load(await read()))}>重新读取规则</button> : <>
       <div className="actions">
         <button disabled={busy} onClick={() => perform(importFromGitLab)}>从 GitLab 导入</button>
@@ -164,7 +162,7 @@ export function CorpRuleEditor({ active, viaCorp, onGitLabImported }: CorpRuleEd
             onChange={e => edit(pretty({ ...parsed, [k]: e.target.value.split('\n') }))} />
         </label>)}
       <div className="actions">
-        <button className="primary" disabled={busy || (!dirty && !incoming && doc.exists && !doc.pending_migration)} onClick={save}>保存并应用</button>
+        <button className="primary" disabled={busy || (!dirty && !incoming && doc.exists)} onClick={save}>保存并应用</button>
         <button disabled={busy} onClick={() => perform(async () => load(await read()))}>{dirty || incoming ? '放弃草稿并重新读取' : '重新读取'}</button>
       </div>
       {saved && fields.some(k => saved[k].length) && <div className="actions">

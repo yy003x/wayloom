@@ -8,14 +8,11 @@ pub struct RuleLists {
     pub internal: Vec<Rule>,
     pub ordinary: Vec<Rule>,
     pub system: Vec<Rule>,
-    pub(crate) legacy_layout: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 struct StoredRules {
     rules: Vec<StoredRule>,
-    #[serde(default, skip_serializing)]
-    local_rules: Option<Vec<Rule>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     internal_rules: Option<Vec<Rule>>,
     system_rules: Option<Vec<Rule>>,
@@ -39,28 +36,16 @@ enum Source {
 
 impl From<StoredRules> for RuleLists {
     fn from(stored: StoredRules) -> Self {
-        let legacy = stored.local_rules.is_some()
-            || (stored.internal_rules.is_none() && stored.system_rules.is_none());
-        let mut lists = Self {
-            legacy_layout: legacy,
-            ..Self::default()
-        };
-        for rule in stored.local_rules.into_iter().flatten() {
-            if rule.corplink_rules_tag.is_some() {
-                lists.internal.push(rule);
-            } else {
-                lists.personal.push(rule);
-            }
-        }
+        let unlayered = stored.internal_rules.is_none() && stored.system_rules.is_none();
+        let mut lists = Self::default();
         lists
             .internal
             .extend(stored.internal_rules.into_iter().flatten());
         lists.system = stored.system_rules.unwrap_or_default();
         for entry in stored.rules {
-            // 旧普通规则没有逐条来源，保持原来的优先级和刷新行为。
             match entry.source {
                 Some(Source::Import) => lists.ordinary.push(entry.rule),
-                None if legacy => lists.ordinary.push(entry.rule),
+                None if unlayered => lists.ordinary.push(entry.rule),
                 _ => lists.personal.push(entry.rule),
             }
         }
@@ -83,22 +68,11 @@ impl From<RuleLists> for StoredRules {
             rules,
             internal_rules: (!lists.internal.is_empty()).then_some(lists.internal),
             system_rules: Some(lists.system),
-            local_rules: None,
         }
     }
 }
 
 impl RuleLists {
-    pub(crate) fn read_backup_sources(doc: &mut serde_json::Value) {
-        // 完整备份未区分系统层、内网层时，普通规则随订阅刷新。保留逐条指定的来源。
-        if doc.get("system_rules").is_none() && doc.get("internal_rules").is_none()
-            && let Some(rules) = doc.get_mut("rules").and_then(serde_json::Value::as_array_mut) {
-            for rule in rules.iter_mut().filter_map(serde_json::Value::as_object_mut) {
-                rule.entry("source").or_insert_with(|| "import".into());
-            }
-        }
-    }
-
     pub fn ordered(&self) -> impl Iterator<Item = &Rule> {
         self.personal
             .iter()
@@ -119,28 +93,23 @@ impl RuleLists {
 mod tests {
     use crate::{Profile, Snapshot};
     use anyhow::Result;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     #[test]
-    fn legacy_profile_migrates_by_ownership_and_preserves_rule_priority() -> Result<()> {
+    fn stored_sources_preserve_rule_priority() -> Result<()> {
         let rule =
             |label: &str| json!({"label":label,"domain":["collision.test"],"outbound":"direct"});
         let mut company = rule("company");
-        company["corplink_rules_tag"] = json!("internal-rules-v1.0.1");
-        let mut old: Value = serde_json::from_str(crate::config::DEFAULT_PROFILE)?;
-        let obj = old.as_object_mut().unwrap();
-        obj.remove("system_rules");
-        obj.remove("internal_rules");
-        obj.remove("service_groups");
-        obj.insert("local_rules".into(), json!([company, rule("personal")]));
-        obj.insert("rules".into(), json!([rule("ordinary")]));
-        let mut profile: Profile = serde_json::from_value(old)?;
+        company["corplink_rules_tag"] = json!("corplink-rules.json");
+        let mut profile: Profile = serde_json::from_str(crate::config::DEFAULT_PROFILE)?;
+        profile.routes.personal.push(serde_json::from_value(rule("personal"))?);
+        profile.routes.internal.push(serde_json::from_value(company.clone())?);
+        profile.routes.ordinary.push(serde_json::from_value(rule("ordinary"))?);
         profile
             .routes
             .system
             .push(serde_json::from_value(rule("system"))?);
         let saved = serde_json::to_value(&profile)?;
-        assert!(saved.get("local_rules").is_none());
         assert_eq!(saved["rules"][0]["label"], "personal");
         assert!(saved["rules"][0].get("source").is_none());
         assert_eq!(saved["rules"][1]["source"], "import");

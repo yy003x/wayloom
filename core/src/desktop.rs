@@ -104,11 +104,12 @@ impl Controller {
             "template" => {
                 let mut p: crate::Profile =
                     serde_json::from_str(request["text"].as_str().context("缺少编辑草稿")?)?;
-                let separate = Self::references_system_file(&self.personal_text()?);
-                if separate { p.service_rules = self.profile()?.service_rules; }
                 let t: Template = serde_json::from_value(request["template"].clone())?;
+                if t == Template::Services {
+                    p.service_rules = Some(self.stored_files()?.retained_rules()?);
+                }
                 template_draft(&mut p, t)?;
-                if separate { p.service_rules = None; }
+                p.service_rules = None;
                 Ok(json!(serde_json::to_string_pretty(&p)?))
             }
             "start" | "stop" | "restart" => {

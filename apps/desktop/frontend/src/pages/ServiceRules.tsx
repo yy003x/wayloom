@@ -11,10 +11,7 @@ interface LiveSelection {
 }
 const latencyURLs: Record<string, string> = {
   Anthropic: 'https://claude.ai/robots.txt',
-  Models: 'https://www.google.com/generate_204',
-  General: 'https://github.com/robots.txt',
-  Leisure: 'https://www.netflix.com/robots.txt',
-  Checks: 'https://speed.cloudflare.com/robots.txt',
+  Models: 'https://api.ipify.org/',
   Mainland: 'https://www.baidu.com/robots.txt',
   Overseas: 'https://www.wikipedia.org/robots.txt',
   Other: 'https://www.apple.com/robots.txt'
@@ -63,29 +60,35 @@ const readRules = () => action<RulesDocument>('system-rules-read')
 
 export default function ServiceRules({ profile: p, ready, active }: { profile?: Profile; ready: boolean; active: boolean }) {
   const { busy, perform, status } = useDesk()
-  const [skip, setSkip] = useState(false)
   const [doc, setDoc] = useState<RulesDocument>()
   const [text, setText] = useState('')
-  const [incoming, setIncoming] = useState<string>()
-  const dirty = !!doc && (text !== doc.text || incoming !== undefined)
+  const [confirmImport, setConfirmImport] = useState(false)
+  const dirty = !!doc && text !== doc.text
   useDraft('system-rules', dirty)
-  function load(next: RulesDocument) { setDoc(next); setText(next.text); setIncoming(undefined) }
+  function load(next: RulesDocument) { setDoc(next); setText(next.text) }
   const open = () => perform(async () => { if (!doc) load(await readRules()) })
-  const fetchRules = () => perform(async () => {
-    const base = doc || await readRules()
-    const value: unknown = JSON.parse(await call<string>('FetchSystemRules'))
-    if (!Array.isArray(value) || !value.length) throw new Error('下载的服务分类必须是非空规则数组')
-    if (!doc) load(base)
-    setIncoming(JSON.stringify(value, null, 2))
-  })
+  async function saveRules(base: string, rules: unknown[]) {
+    const message = await action<string>('edit', { save_system_rules: { base, rules } })
+    setDoc(undefined)
+    return message
+  }
+  const importRules = () => perform(async () => {
+    const { base } = doc ?? await readRules()
+    let rules: unknown
+    try {
+      rules = JSON.parse(await call<string>('FetchSystemRules'))
+      if (!Array.isArray(rules) || !rules.length) throw new Error('下载的服务分类必须是非空规则数组')
+    } catch (e) {
+      throw new Error(`${describe(e)}。已保留原系统服务规则。`)
+    }
+    const message = await saveRules(base, rules)
+    return `已导入 ${rules.length} 条系统服务规则。${message}`
+  }, true)
   const save = () => perform(async () => {
     if (!doc) return
-    const rules: unknown = JSON.parse(incoming ?? text)
+    const rules: unknown = JSON.parse(text)
     if (!Array.isArray(rules)) throw new Error('系统服务规则必须是 JSON 数组')
-    const message = await action<string>('edit', { save_system_rules: { base: doc.base, rules } })
-    setDoc(undefined)
-    setIncoming(undefined)
-    return message
+    return saveRules(doc.base, rules)
   }, true)
   const [live, setLive] = useState<Record<string, LiveSelection>>()
   const [error, setError] = useState('')
@@ -121,26 +124,29 @@ export default function ServiceRules({ profile: p, ready, active }: { profile?: 
   }, [active, ready, configured, p?.revision])
   if (!active) return null
   const labels = new Map((p ? endpoints(p) : []).map((entry) => [entry.value, entry.label]))
-  const options = [
-    { value: 'direct', label: '直连' },
-    ...(p?.nodes ?? []).filter((n) => !n.corplink).map((n) => ({ value: n.tag, label: n.label || n.tag }))
-  ]
+  const groupTags = new Set(p?.group_entries.map((g) => g.tag))
+  const options = (p?.service_outlets ?? []).map((value) => ({
+    value,
+    label: value === 'direct' ? '直连' :
+      (groupTags.has(value) ? '个人组 · ' : '节点 · ') + (labels.get(value) || value)
+  }))
   const imported = p?.imported_service_rule_count != null
+  let description = '尚未导入服务分类'
+  if (!p) description = '可打开系统配置文件修正分类，或重新导入。'
+  else if (imported) description = `已导入 ${p.imported_service_rule_count} 条分类规则`
   const services = p?.service_entries.filter((service) => service.rules.length > 0 || service.node) ?? []
   return (
     <section>
       <SectionTitle
         title="系统服务规则"
-        subtitle={!p ? '可打开系统配置文件修正分类，或重新导入。' : imported ? `已导入 ${p.imported_service_rule_count} 条分类规则` : '尚未导入服务分类'}
+        subtitle={description}
         icon="signpost-split"
         tone="mint"
       >
-        <button disabled={busy} onClick={fetchRules}>
+        <button disabled={busy} title="用 GitLab 最新规则替换全部本地系统服务规则"
+          onClick={() => dirty ? setConfirmImport(true) : void importRules()}>
           从 GitLab 导入服务规则
         </button>
-        {p?.pending_service_migration && (
-          <button disabled={busy} onClick={() => setSkip(true)}>继续使用现有规则</button>
-        )}
         {imported && !p.service_entries.length && (
           <button disabled={busy} onClick={() => perform(
             () => action('edit', { changes: { enable_service_groups: true } }), true
@@ -152,24 +158,17 @@ export default function ServiceRules({ profile: p, ready, active }: { profile?: 
       </div>
       {doc && <fieldset className="editor-fields" disabled={busy}>
         {doc.issue && <p role="alert">{doc.issue}</p>}
-        <label className="field">{incoming === undefined ? '系统服务规则 JSON' : '从 GitLab 导入的规则草稿'}
-          <textarea rows={16} spellCheck={false} value={incoming ?? text}
-            onChange={e => incoming === undefined ? setText(e.target.value) : setIncoming(e.target.value)} />
+        <label className="field">系统服务规则 JSON
+          <textarea rows={16} spellCheck={false} value={text} onChange={e => setText(e.target.value)} />
         </label>
         <div className="actions">
           <button className="primary" disabled={!dirty} onClick={save}>保存并应用</button>
-          {incoming !== undefined && <button onClick={() => setIncoming(undefined)}>取消导入</button>}
           <button onClick={() => perform(async () => load(await readRules()))}>放弃草稿并重新读取</button>
           {!dirty && <button onClick={() => setDoc(undefined)}>关闭编辑器</button>}
         </div>
       </fieldset>}
-      {p && <ConfirmAction
-        title="跳过导入并按现有规则分流？" label="确认切换"
-        open={skip} dismiss={() => setSkip(false)}
-        confirm={() => perform(
-          () => action('edit', { confirm_service_migration: { revision: p.revision } }), true
-        )}
-      />}
+      <ConfirmAction title="用 GitLab 规则替换全部系统服务规则并放弃当前草稿？" label="替换并导入"
+        open={confirmImport} dismiss={() => setConfirmImport(false)} confirm={importRules} />
       {services.length > 0 && runningMode && runningMode !== 'rule' && <p role="status">
         当前运行「{modes[runningMode]}」，服务出口将在进入规则分流后使用。
       </p>}
@@ -178,8 +177,12 @@ export default function ServiceRules({ profile: p, ready, active }: { profile?: 
         const current = live?.[service.name]
         const node = current?.chain?.at(-1)
         const target = service.node ? service.tag : service.default_outlet
-        const defaultLabel = service.default_outlet === 'selected' ? '规则共用出口' :
-          labels.get(service.default_outlet || '') || service.default_outlet
+        let followLabel = '跟随默认'
+        const fallback = service.default_outlet
+        if (!fallback) followLabel = '不指定出口，继续匹配'
+        else if (!p.service_outlets.includes(fallback)) {
+          followLabel += ' · ' + (fallback === 'selected' ? '规则共用出口' : labels.get(fallback) || fallback)
+        }
         return (
           <div className="service-choice" key={service.tag}>
             <div>
@@ -206,13 +209,8 @@ export default function ServiceRules({ profile: p, ready, active }: { profile?: 
               name={service.name}
               label={service.label + '的出口'}
               value={service.node ?? ''}
-              options={[
-                { value: '', label: defaultLabel ? '默认 · ' + defaultLabel : '不指定出口，继续匹配' },
-                ...options,
-                ...(service.name === 'Overseas'
-                  ? p.overseas_groups.map((tag) => ({ value: tag, label: '出口组 · ' + (labels.get(tag) || tag) }))
-                  : [])
-              ]}
+              defaultOutlet={fallback}
+              options={[{ value: '', label: followLabel }, ...options]}
             />
           </div>
         )

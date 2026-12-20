@@ -218,7 +218,7 @@ export default function Import() {
                 disabled={busy || !!applyError || pending.preview.issues.length > 0}
                 onClick={() => perform(apply, true)}
               >
-                {pending.preview.empty_refresh ? '确认移除订阅节点' : pending.preview.pending_service_migration ? '保存配置' : '应用配置'}
+                {pending.preview.empty_refresh ? '确认移除订阅节点' : '应用配置'}
               </button>
             </div>
           </>

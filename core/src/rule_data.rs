@@ -38,6 +38,7 @@ pub(crate) fn bundled_contents(tag: &str) -> Option<&'static [u8]> {
             "futu",
             "github",
             "google",
+            "google-gemini",
             "hbo",
             "homebrew",
             "huggingface",

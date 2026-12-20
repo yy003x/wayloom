@@ -294,13 +294,6 @@ impl Rule {
         Ok(())
     }
 
-    pub(crate) fn with_implicit_route(&self) -> Self {
-        Self {
-            action: self.action.clone().filter(|action| action != "route"),
-            ..self.clone()
-        }
-    }
-
     pub(crate) fn lan_addresses() -> Self {
         Self {
             label: "局域网".into(),
@@ -310,7 +303,7 @@ impl Rule {
         }
     }
     fn is_lan_template(&self) -> bool {
-        // 旧配置及可视化编辑器可能省略或显式保存 route，也允许用户改分类名。
+        // 可视化编辑器可以省略或显式保存 route，分类名可由用户编辑。
         self.no_resolve.is_none()
             && self.outbound == "direct"
             && self.action.as_deref().unwrap_or("route") == "route"
@@ -673,10 +666,6 @@ impl Snapshot {
         cache_root: Option<&std::path::Path>,
         loopback: &str,
     ) -> Result<Value> {
-        ensure!(
-            !self.profile.mode.is_rule() || !self.profile.pending_service_migration(),
-            "请先在「分流规则 → 系统服务」确认服务规则，再应用配置"
-        );
         ensure!(
             (32..=128).contains(&self.secret.len())
                 && self

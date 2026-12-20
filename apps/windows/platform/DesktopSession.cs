@@ -183,7 +183,7 @@ namespace Wayloom {
             return true;
         }
 
-        static bool IsLegacyHost(string path) {
+        static bool IsNativePanelHost(string path) {
             try { AssemblyName.GetAssemblyName(path); return true; }
             catch(BadImageFormatException) { return false; }
         }
@@ -210,7 +210,7 @@ namespace Wayloom {
                         if(first && !needsOwner) { Runtime.Init(); return Dispatch(new Runtime(),action,request["input"]); }
                     }
                     string host=Path.Combine(Runtime.Base,"Wayloom.exe");
-                    if((first && IsLegacyHost(host)) || (!first && !SharedOwnerExists()))
+                    if((first && IsNativePanelHost(host)) || (!first && !SharedOwnerExists()))
                         throw new IOException("当前 WinForms 托盘不支持会话命令。请在原生面板操作，或退出后使用共享桌面包。");
                     if(needsOwner && first) {
                         if(Environment.GetEnvironmentVariable("WAYLOOM_DESKTOP_MANAGED")=="1")

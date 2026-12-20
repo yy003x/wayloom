@@ -96,7 +96,7 @@ func startOwner(_ context.Context, cli string) (io.Closer, error) {
 		if json.Unmarshal([]byte(ready), &failure) == nil && failure.Error != "" {
 			return nil, errors.New(failure.Error)
 		}
-		return nil, errors.New("无法启动当前用户的 Wayloom 控制进程，请先退出已打开的旧托盘")
+		return nil, errors.New("无法启动当前用户的 Wayloom 控制进程，请先退出正在运行的托盘")
 	}
 	return owner, nil
 }

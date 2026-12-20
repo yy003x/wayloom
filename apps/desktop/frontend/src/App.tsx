@@ -31,6 +31,20 @@ interface OperationStatus {
   stopping: boolean
 }
 
+function FeedbackMessage({ text, error = false, dismiss }: {
+  text: string
+  error?: boolean
+  dismiss?: () => void
+}) {
+  return (
+    <div className={error ? 'feedback error' : 'feedback'}>
+      <Icon name={error ? 'exclamation-triangle' : 'info-circle'} />
+      <span role={error ? 'alert' : 'status'}>{text}</span>
+      {dismiss && <button aria-label="关闭提示" onClick={dismiss}><Icon name="x-lg" size={12} /></button>}
+    </div>
+  )
+}
+
 function useWindowVisible() {
   const [visible, setVisible] = useState(() => !document.hidden)
   useEffect(() => {
@@ -86,6 +100,8 @@ export default function App() {
   const main = useRef<HTMLElement>(null)
   const [prefs, setPrefs] = useState<Preferences>({ theme: 'system', daily: false })
   const [busy, setBusy] = useState(false),
+    [showBusy, setShowBusy] = useState(false),
+    [quitPending, setQuitPending] = useState(false),
     [dirty, setDirty] = useState(false),
     [notice, setNotice] = useState(''),
     [error, setError] = useState('')
@@ -143,6 +159,7 @@ export default function App() {
       setBusy(true)
       setError('')
       setNotice('')
+      const timer = window.setTimeout(() => setShowBusy(true), 400)
       try {
         const message = await op()
         if (typeof message === 'string' && message) setNotice(message)
@@ -154,6 +171,8 @@ export default function App() {
           if (refresh) await reload().catch(failure => setError(describe(failure)))
         } else setError(message)
       } finally {
+        window.clearTimeout(timer)
+        setShowBusy(false)
         active.current = false
         setBusy(false)
       }
@@ -227,7 +246,7 @@ export default function App() {
       if (alive && !receivedOperation && current.phase) setOperation(current)
     }).catch(e => { if (alive) setError(describe(e)) })
     const onQuit = window.wails.Events.On('wayloom:quit-pending', () =>
-      setError('当前有操作或未保存的编辑。右键状态栏或托盘图标可立即退出 Wayloom，未保存的编辑会丢失。')
+      setQuitPending(active.current || drafts.current.size > 0)
     )
     return () => {
       alive = false
@@ -264,6 +283,7 @@ export default function App() {
     }
   }, [visible])
   useEffect(() => {
+    if (!dirty && !busy) setQuitPending(false)
     void call('SetActivity', dirty, busy).catch((e) => setError(describe(e)))
   }, [dirty, busy])
   const showHelper =
@@ -294,6 +314,12 @@ export default function App() {
     setVisited((v) => (v.includes(next) ? v : [...v, next]))
     setNotice('')
   }
+  const phase = operation?.stopping ? '正在强制停止并清理' : operation?.phase || tunCloseProgress
+  const showQuit = quitPending && (dirty || busy)
+  const tray = profile?.platform === 'macos' ? '菜单栏' : profile?.platform === 'windows' ? '托盘' : '状态栏或托盘'
+  const quitHint = busy ? '请等当前操作结束后再退出。' : '请先保存或放弃编辑，再退出。'
+  const statusHint = !phase && !showQuit && (busy ? showBusy && '操作进行中…' : dirty && '有未保存的编辑')
+  const feedback = error || notice || statusHint
   return (
     <ThemeProvider mode={prefs.theme} prefersDark={prefersDark} locale="zh-CN">
       <Context.Provider
@@ -353,47 +379,6 @@ export default function App() {
               </div>
               {page === 'proxy' && <ProxyActions />}
             </header>
-            <div className="feedback-stack">
-              {profile?.pending_service_migration && !(page === 'rules' && rulesView === 'services') && (
-                <div className="feedback" role="alert">
-                  <button onClick={() => { setRulesView('services'); select('rules') }}>确认服务规则</button>
-                </div>
-              )}
-              {operation && (
-                <div className="feedback">
-                  <progress className="operation-progress" aria-label="操作进行中" />
-                  <span role="status">{operation.stopping ? '正在强制停止并清理' : operation.phase}</span>
-                  <span>已用 {operation.seconds} 秒</span>
-                  <button disabled={operation.stopping} onClick={() =>
-                    void call('CancelOperation', operation.id).catch(e => setError(describe(e)))
-                  }>强制停止</button>
-                </div>
-              )}
-              {(error || (!operation && (notice || busy || dirty))) && (
-                <div
-                  className={'feedback' + (error ? ' error' : '')}
-                  role={error ? 'alert' : 'status'}
-                >
-                  <Icon name={error ? 'exclamation-triangle' : 'info-circle'} />
-                  <span>
-                    {[error || notice || tunCloseProgress || (busy && '操作进行中'), dirty && '有未保存的编辑']
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </span>
-                  {(error || notice) && (
-                    <button
-                      aria-label="关闭提示"
-                      onClick={() => {
-                        setError('')
-                        setNotice('')
-                      }}
-                    >
-                      <Icon name="x-lg" size={12} />
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
             {visited.map((k) => {
               const View = views[k]
               return (
@@ -412,6 +397,23 @@ export default function App() {
               onClose={() => page === 'rules' ? setRulesView('overview') : setConfigView('overview')}
             />
           </main>
+          <div className="feedback-stack">
+            {phase && <div className="feedback">
+              <progress className="operation-progress" aria-label="操作进度" />
+              <span role="status">{phase}</span>
+              {operation && <>
+                <small>已用 {operation.seconds} 秒</small>
+                <button disabled={operation.stopping} onClick={() =>
+                  void call('CancelOperation', operation.id).catch(e => setError(describe(e)))
+                }>强制停止</button>
+              </>}
+            </div>}
+            {showQuit && <FeedbackMessage
+              text={quitHint + `右键${tray}图标可强制退出。` + (dirty ? '强制退出会丢失未保存的修改。' : '')}
+              dismiss={() => setQuitPending(false)} />}
+            {feedback && <FeedbackMessage text={feedback} error={!!error}
+              dismiss={error ? () => setError('') : notice ? () => setNotice('') : undefined} />}
+          </div>
         </div>
       </Context.Provider>
     </ThemeProvider>

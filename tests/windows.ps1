@@ -16,6 +16,11 @@ $previousJournal = $null
 try {
     $env:USERPROFILE = "$fixture/user"
     $env:LOCALAPPDATA = "$fixture/local"
+    $originalData = [IO.Directory]::CreateDirectory("$env:LOCALAPPDATA/Wayloom")
+    [IO.File]::WriteAllText("$originalData/profile.json",'{}')
+    $blocked = Start-Process "$bundle/wayloom-cli.exe" 'init-storage' -Wait -PassThru -NoNewWindow -RedirectStandardError "$fixture/init-error"
+    if (!$blocked.ExitCode -or (Test-Path "$env:USERPROFILE/.wayloom/config/profile.json")) { throw '已有用户数据时不应创建默认个人配置' }
+    Move-Item -LiteralPath "$originalData/profile.json" -Destination "$fixture/archived-profile.json"
     & "$bundle/wayloom-cli.exe" init-storage
     if ($LASTEXITCODE) { throw '存储初始化失败' }
     $dest = "$env:USERPROFILE/.wayloom"

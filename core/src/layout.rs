@@ -355,6 +355,13 @@ fn adopt_service_dirs(root: &Path) -> Result<()> {
 
 pub fn open(home: &Path) -> Result<PathBuf> {
     let root = home.join(".wayloom");
+    if !root.join("config/profile.json").try_exists()? {
+        #[cfg(unix)]
+        let previous = home.join(".config/wayloom");
+        #[cfg(windows)]
+        let previous = PathBuf::from(env::var_os("LOCALAPPDATA").context("缺少 LOCALAPPDATA")?).join("Wayloom");
+        check_previous_data(&previous, &root)?;
+    }
     #[cfg(target_os = "macos")]
     adopt_service_dirs(&root)?;
     let marker = root.join("config/.storage-v2");
@@ -475,11 +482,44 @@ pub fn open(home: &Path) -> Result<PathBuf> {
     Ok(root)
 }
 
+fn check_previous_data(previous: &Path, root: &Path) -> Result<()> {
+    let config = root.join("config");
+    if !previous.try_exists()? || (config.try_exists()? && previous.canonicalize()? == config.canonicalize()?) {
+        return Ok(());
+    }
+    // 安装目录和空目录本身不代表有配置；只识别保存用户数据的条目。
+    for name in ["profile.json", "preferences.json", "corplink", "corplink-state", "system-proxy.json", "service"] {
+        let path = previous.join(name);
+        if path.try_exists()? && (!path.is_dir() || fs::read_dir(&path)?.next().transpose()?.is_some()) {
+            anyhow::bail!(
+                "检测到已有 Wayloom 数据 {}。请先停止原实例，备份并归档 {} 中的用户数据，再启动 Wayloom。可在「导入」中恢复备份的 profile.json；独立规则文件放入 {}，飞连可在「飞连」中重新登录。",
+                path.display(), previous.display(), config.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::io::{Read, Seek, Write};
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn existing_user_data_is_reported_before_creating_a_default_profile() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let old = home.path().join(".config/wayloom/corplink");
+        directory(&old)?;
+        fs::write(old.join("config.json"), "{}")?;
+        let error = open(home.path()).unwrap_err().to_string();
+        assert!(error.contains(old.to_str().unwrap()) && error.contains("备份"));
+        assert!(!home.path().join(".wayloom").exists());
+        fs::rename(old, home.path().join("saved-company"))?;
+        assert!(open(home.path())?.join("config").is_dir());
+        Ok(())
+    }
+
 
     #[cfg(target_os = "macos")]
     #[test]

@@ -24,16 +24,9 @@ impl Controller {
         let dir = crate::layout::open(&crate::layout::home()?)?.join("config");
         fs::create_dir_all(&dir)?;
         let path = dir.join("profile.json");
-        if !path.try_exists()? {
-            let mut file = tempfile::NamedTempFile::new_in(&dir)?;
-            file.write_all(config::DEFAULT_PROFILE.as_bytes())?;
-            match file.persist_noclobber(&path) {
-                Ok(_) => {}
-                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Ok(Self { profile_path: path })
+        let ctl = Self { profile_path: path };
+        ctl.create_default_profile()?;
+        Ok(ctl)
     }
 
     pub(crate) fn platform_call(&self, command: &str, input: &[u8]) -> Result<String> {
@@ -104,15 +97,10 @@ impl Controller {
     pub fn panel_update(&self, input: &str) -> Result<String> {
         use crate::edit::PanelEdit;
         match serde_json::from_str::<PanelEdit>(input)? {
-            PanelEdit::ImportCorpRules { rules, .. } => {
-                let change = serde_json::json!({"base":self.corp_document()?["base"], "text":serde_json::to_string(&rules)?});
-                self.submit_corp_rules(&change)
-            }
             PanelEdit::SaveCorpRules(change) => self.submit_corp_rules(&change),
             PanelEdit::Dns(_)
             | PanelEdit::ImportSystemRules(_)
-            | PanelEdit::SaveSystemRules { .. }
-            | PanelEdit::ConfirmServiceMigration { .. } => {
+            | PanelEdit::SaveSystemRules { .. } => {
                 self.platform_call("apply-routing-edit", input.as_bytes())
             }
             PanelEdit::Changes {
@@ -229,16 +217,11 @@ impl Controller {
         ipv6: bool,
         loopback: &str,
         rules_path: &Path,
-        import_check: bool,
     ) -> Result<Profile> {
         let mut profile = self.profile()?;
         Self::overlay_corp(&mut profile, rules_path)?;
         // 用户代理设置由桌面进程单独保存和释放。内核只负责转发。
         let system_proxy = std::mem::take(&mut profile.system_proxy);
-        let deferred = import_check && profile.pending_service_migration();
-        if deferred {
-            profile.service_rules = Some(Vec::new());
-        }
         let snapshot = Snapshot {
             profile,
             secret,
@@ -252,9 +235,6 @@ impl Controller {
         }
         private_write(target, &serde_json::to_vec(&cfg)?)?;
         let mut active = snapshot.profile;
-        if deferred {
-            active.service_rules = None;
-        }
         active.system_proxy = system_proxy;
         Ok(active)
     }

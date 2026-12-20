@@ -562,12 +562,6 @@ impl Controller {
                 if let PanelEdit::SaveCorpRules(change) = edit {
                     return self.save_corp_rules(change);
                 }
-                if let PanelEdit::ImportCorpRules { rules, .. } = edit {
-                    let change = serde_json::from_value(serde_json::json!({
-                        "base":self.corp_document()?["base"], "text":serde_json::to_string(&rules)?
-                    }))?;
-                    return self.save_corp_rules(change);
-                }
                 let files = self.stored_files()?;
                 let profile = edit.merge_files(self, &files, false)?;
                 if profile.tun
@@ -1033,11 +1027,11 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let home = tmp.path();
         let cache = home.join(".wayloom/cache");
-        fs::create_dir_all(cache.join("sing-box"))?;
-        fs::write(cache.join("sing-box/enabled"), b"1")?;
-        fs::write(cache.join("sing-box/last-start-mode"), b"mixed")?;
-        fs::write(cache.join("panel-state.json"), b"{}")?;
         let c = storage::open(home)?;
+        fs::create_dir_all(&cache)?;
+        fs::write(c.path("enabled"), b"1")?;
+        fs::write(c.path("last-start-mode"), b"mixed")?;
+        fs::write(home.join(".wayloom/run/panel-state.json"), b"{}")?;
         let snapshot = c.snapshot(c.profile()?)?;
         let runtime = snapshot.render_in(&c.state_dir)?;
         private_write(&c.path("runtime.json"), &serde_json::to_vec(&runtime)?)?;

@@ -169,12 +169,6 @@ pub(crate) fn open(home: &Path) -> Result<crate::Controller> {
         private_write(&ctl.path("token"), token.as_bytes())?;
     }
     // 状态与停服使用生效记录。个人配置不可写时仍能释放代理。
-    let prepare = || -> Result<()> {
-        if !ctl.profile_path.try_exists()? {
-            private_write(&ctl.profile_path, crate::config::DEFAULT_PROFILE.as_bytes())?;
-        }
-        ctl.initialize_system_files()
-    };
-    ctl.profile_issue = prepare().err().map(|e| format!("{e:#}"));
+    ctl.profile_issue = ctl.initialize_system_files().err().map(|e| format!("{e:#}"));
     Ok(ctl)
 }

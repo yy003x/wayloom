@@ -113,6 +113,7 @@ textarea:focus-visible {
   --main-pad: 24px;
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
@@ -156,6 +157,7 @@ textarea:focus-visible {
   left: 12px;
 }
 .sidebar {
+  grid-row: 1 / -1;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -1099,18 +1101,16 @@ section > p {
   background: var(--accent);
 }
 .feedback-stack {
+  grid-column: -2 / -1;
+  grid-row: 2;
   display: grid;
   gap: 6px;
-  position: fixed;
-  z-index: 4;
-  bottom: 10px;
-  left: calc(var(--sidebar-width) + 18px);
-  right: 18px;
+  padding: 0 var(--main-pad) 10px;
   max-height: 30vh;
   overflow: auto;
 }
-[data-collapsed='true'] .feedback-stack {
-  left: 18px;
+.feedback-stack:empty {
+  display: none;
 }
 .feedback {
   display: flex;
@@ -1124,13 +1124,22 @@ section > p {
 }
 .feedback > span {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.feedback small {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .feedback button {
+  flex: none;
   border: 0;
   background: transparent;
   padding: 3px;
 }
 .feedback.error {
+  color: color-mix(in srgb, var(--rose) 70%, var(--ink));
   background: color-mix(in srgb, var(--rose) 9%, var(--panel));
 }
 [role='alert'] {

@@ -48,10 +48,9 @@ export interface Profile {
   ordinary_rule_count: number
   personal_rule_count: number
   service_names: string[]
-  overseas_groups: string[]
+  service_outlets: string[]
   uses_shared_outlet: boolean
   imported_service_rule_count: number | null
-  pending_service_migration: boolean
   service_entries: { name: string; label: string; tag: string; node: string | null; default_outlet: string | null; rules: Record<string, unknown>[] }[]
   rule_entries: Record<string, unknown>[]
   local_rules: Record<string, unknown>[]
@@ -106,7 +105,6 @@ export interface Preview {
   selection_live: string | null
   selection_note: string | null
   empty_refresh: boolean
-  pending_service_migration: boolean
   issues: string[]
   missing: { tag: string; account: string; server: string; port: number }[]
 }

@@ -48,7 +48,6 @@ impl Controller {
     pub(crate) fn overlay_corp(p: &mut crate::Profile, path: &std::path::Path) -> Result<()> {
         if let Some(text) = Self::read_corp_text(path)? {
             p.set_corp_rules(
-                CORP_FILE.into(),
                 CorpRules::parse(&text).context("读取 corplink-rules.json 失败")?,
             )?;
         }
@@ -61,7 +60,7 @@ impl Controller {
         let exists = stored.is_some();
         let text = match stored {
             Some(text) => text,
-            None => CorpRules::from_legacy(&self.profile()?)?.file_text()?,
+            None => CorpRules::default().file_text()?,
         };
         let issue = CorpRules::parse(&text).err().map(|e| e.to_string());
         Ok(
@@ -69,30 +68,14 @@ impl Controller {
         )
     }
 
-    // 调用方持有平台配置锁。先落盘等价清单，再移除旧副本，中断后可继续迁移。
+    // 调用方持有配置锁；首次打开时建立空清单。
     pub fn initialize_corp_document(&self) -> Result<Value> {
-        let files = self.stored_files()?;
         let mut doc = self.corp_document()?;
-        let profile = files.profile()?;
         if doc["exists"] == false {
             let text = doc["text"].as_str().context("缺少内网规则正文")?;
             CorpRules::parse(text)?;
             crate::private_write(&self.corp_path(), text.as_bytes())?;
             doc["exists"] = json!(true);
-        }
-        if !profile.routes.internal.is_empty() {
-            let old = CorpRules::from_legacy(&profile)?;
-            if CorpRules::parse(doc["text"].as_str().unwrap())
-                .ok()
-                .as_ref()
-                != Some(&old)
-            {
-                doc["pending_migration"] = json!(true);
-                return Ok(doc);
-            }
-            let mut personal = profile;
-            personal.routes.internal.clear();
-            self.replace_files(&files, &self.files_for(&personal, &files)?)?;
         }
         Ok(doc)
     }
@@ -114,10 +97,9 @@ impl Controller {
         );
         let rules = CorpRules::parse(&edit.text)?;
         let text = rules.file_text()?;
-        let migrate = !profile.routes.internal.is_empty();
         let nodes_before = profile.nodes.len();
-        profile.import_corp_rules(CORP_FILE.into(), rules)?;
-        let update_profile = migrate || nodes_before != profile.nodes.len();
+        profile.import_corp_rules(rules)?;
+        let update_profile = nodes_before != profile.nodes.len();
         Ok((profile, text, update_profile))
     }
 
@@ -334,44 +316,12 @@ impl CorpRules {
         Ok(rules)
     }
 
-    fn from_legacy(profile: &crate::Profile) -> Result<Self> {
-        let mut rules = Self::default();
-        for r in &profile.routes.internal {
-            if r.outbound == "corplink" && r.network.as_deref() == Some("tcp") {
-                rules.domain.extend(r.domain.clone());
-                rules.domain_suffix.extend(r.domain_suffix.clone());
-                rules.ip_cidr.extend(r.ip_cidr.clone());
-            } else if r.outbound == "direct" {
-                rules.direct_domain_suffix.extend(r.domain_suffix.clone());
-            }
-        }
-        // 仅迁移能等价还原的旧规则，避免丢失额外动作或改变匹配顺序。
-        let mut rebuilt = profile.clone();
-        rebuilt.set_corp_rules(CORP_FILE.to_owned(), rules.clone())?;
-        let semantic = |r: &crate::config::Rule| crate::config::Rule {
-            label: String::new(),
-            corplink_rules_tag: None,
-            ..r.with_implicit_route()
-        };
-        ensure!(
-            rebuilt.routes.internal.iter().map(semantic).eq(profile
-                .routes
-                .internal
-                .iter()
-                .map(semantic)),
-            "旧内网规则包含无法等价迁移的自定义动作，请先核对 profile.json 的 internal_rules"
-        );
-        Ok(rules)
-    }
-
-    fn route_pair(self, tag: Option<String>) -> [crate::config::Rule; 2] {
+    fn route_pair(self) -> [crate::config::Rule; 2] {
         use crate::config::Rule;
         let tcp = Rule {
-            label: tag
-                .as_ref()
-                .map_or_else(|| "飞连内网".into(), |v| format!("公司内网 · {v}")),
-            no_resolve: tag.as_ref().map(|_| true),
-            corplink_rules_tag: tag,
+            label: format!("公司内网 · {CORP_FILE}"),
+            no_resolve: Some(true),
+            corplink_rules_tag: Some(CORP_FILE.into()),
             domain: self.domain,
             domain_suffix: self.domain_suffix,
             ip_cidr: self.ip_cidr,
@@ -400,7 +350,7 @@ impl crate::Profile {
             _ => bail!("未知规则字段"),
         }
         let mut copy = self.clone();
-        copy.import_corp_rules(CORP_FILE.into(), rules)?;
+        copy.import_corp_rules(rules)?;
         for mut r in copy.routes.internal.into_iter().rev() {
             if r.outbound == "corplink" {
                 self.ensure_corp_node()?;
@@ -425,12 +375,12 @@ impl crate::Profile {
         Ok(())
     }
 
-    pub(crate) fn import_corp_rules(&mut self, tag: String, rules: CorpRules) -> Result<()> {
-        self.set_corp_rules(tag, rules)?;
+    pub(crate) fn import_corp_rules(&mut self, rules: CorpRules) -> Result<()> {
+        self.set_corp_rules(rules)?;
         self.validate()
     }
 
-    fn set_corp_rules(&mut self, tag: String, mut rules: CorpRules) -> Result<()> {
+    fn set_corp_rules(&mut self, mut rules: CorpRules) -> Result<()> {
         // 仅替换先前导入的规则。手动规则保留原顺序，同名标签也不能作为归属依据。
         self.routes.internal.clear();
         let direct = std::mem::take(&mut rules.direct_domain_suffix);
@@ -439,12 +389,12 @@ impl crate::Profile {
             self.ensure_corp_node()?;
             self.routes
                 .internal
-                .extend(rules.route_pair(Some(tag.clone())));
+                .extend(rules.route_pair());
         }
         if !direct.is_empty() {
             self.routes.internal.push(crate::config::Rule {
-                label: format!("公司直连 · {tag}"),
-                corplink_rules_tag: Some(tag),
+                label: format!("公司直连 · {CORP_FILE}"),
+                corplink_rules_tag: Some(CORP_FILE.into()),
                 domain_suffix: direct,
                 outbound: "direct".into(),
                 ..Default::default()
@@ -453,49 +403,12 @@ impl crate::Profile {
         Ok(())
     }
 
-    pub(crate) fn add_corp_routes(&mut self, domains: &str, cidrs: &str) -> Result<()> {
-        use crate::config::Rule;
-        fn values(text: &str) -> Vec<String> {
-            let mut result: Vec<_> = text
-                .split(|c: char| c.is_whitespace() || c == ',' || c == '，')
-                .filter(|s| !s.is_empty())
-                .map(str::to_ascii_lowercase)
-                .collect();
-            result.sort();
-            result.dedup();
-            result
-        }
-        let suffixes = values(domains);
-        let networks = values(cidrs);
-        ensure!(
-            !suffixes.is_empty() || !networks.is_empty(),
-            "请填写公司域名或网段"
-        );
-        self.ensure_corp_node()?;
-        let rules = CorpRules {
-            domain: Vec::new(),
-            domain_suffix: suffixes,
-            ip_cidr: networks,
-            direct_domain_suffix: Vec::new(),
-        };
-        for rule in rules.route_pair(None) {
-            if !self.routes.personal.iter().any(|r| {
-                Rule {
-                    label: rule.label.clone(),
-                    ..r.clone()
-                } == rule
-            }) {
-                self.routes.personal.insert(0, rule);
-            }
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Profile, edit::PanelEdit};
+    use crate::Profile;
 
     #[test]
     fn corp_phase_distinguishes_a_running_vm_from_a_running_client() -> Result<()> {
@@ -517,12 +430,13 @@ mod tests {
         Ok(())
     }
 
-    fn import(profile: &Profile, tag: &str, cidr: &str) -> Result<Profile> {
-        let edit: PanelEdit = serde_json::from_value(json!({"import_corp_rules":{
-            "tag": tag, "rules": {"domain":["vpn.example.test"],"domain_suffix":["corp.example"],
-                "ip_cidr":[cidr],"direct_domain_suffix":["example.test"]}
-        }}))?;
-        edit.merge(&serde_json::to_string(profile)?)
+    fn import(profile: &Profile, cidr: &str) -> Result<Profile> {
+        let mut candidate = profile.clone();
+        candidate.import_corp_rules(serde_json::from_value(json!({
+            "domain":["vpn.example.test"], "domain_suffix":["corp.example"],
+            "ip_cidr":[cidr], "direct_domain_suffix":["example.test"]
+        }))?)?;
+        Ok(candidate)
     }
 
     #[test]
@@ -544,41 +458,22 @@ mod tests {
     }
 
     #[test]
-    fn legacy_explicit_route_migrates_but_a_changed_reject_does_not() -> Result<()> {
-        let mut profile = import(
-            &serde_json::from_str(crate::config::DEFAULT_PROFILE)?,
-            "legacy",
-            "192.0.2.0/24",
-        )?;
-        let original = CorpRules::from_legacy(&profile)?;
-        for rule in &mut profile.routes.internal {
-            if rule.action.is_none() {
-                rule.action = Some("route".into());
-            }
-        }
-        assert!(CorpRules::from_legacy(&profile)? == original);
-        profile.routes.internal[1].action = Some("route".into());
-        assert!(CorpRules::from_legacy(&profile).is_err());
-        Ok(())
-    }
-
-    #[test]
     fn tagged_import_only_replaces_managed_rules() -> Result<()> {
         let mut p: Profile =
             serde_json::from_str(include_str!("../../config/sing-box/profile.default.json"))?;
-        p.add_corp_routes("personal.example", "")?;
+        p.copy_corp_rule("domain_suffix", "personal.example".into())?;
         let manual = p.routes.personal.clone();
-        let first = import(&p, "internal-rules-v1.0.0", "192.0.2.0/24")?;
-        let same = import(&first, "internal-rules-v1.0.0", "192.0.2.0/24")?;
+        let first = import(&p, "192.0.2.0/24")?;
+        let same = import(&first, "192.0.2.0/24")?;
         assert!(first.routes.internal == same.routes.internal);
-        let next = import(&same, "internal-rules-v1.1.0", "198.51.100.0/24")?;
+        let next = import(&same, "198.51.100.0/24")?;
         assert!(next.routes.personal == manual);
         let managed = &next.routes.internal;
         assert_eq!(managed.len(), 3);
         for rule in managed {
             assert_eq!(
                 rule.corplink_rules_tag.as_deref(),
-                Some("internal-rules-v1.1.0")
+                Some(CORP_FILE)
             );
         }
         assert_eq!(managed[0].outbound, "corplink");
@@ -587,7 +482,7 @@ mod tests {
         assert_eq!(managed[1].action.as_deref(), Some("reject"));
         assert_eq!(managed[2].outbound, "direct");
         assert_eq!(managed[2].domain_suffix, ["example.test"]);
-        assert!(import(&next, "internal-rules-v1.2.0", "invalid").is_err());
+        assert!(import(&next, "invalid").is_err());
         Ok(())
     }
 }

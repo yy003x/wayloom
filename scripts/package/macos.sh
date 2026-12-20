@@ -13,7 +13,8 @@ case ${WAYLOOM_SHARED_DESKTOP-1} in
     0) shared_desktop=0; echo '桌面界面：SwiftUI' ;;
     *) fail 'WAYLOOM_SHARED_DESKTOP 只接受 1（React）或 0（SwiftUI）。' ;;
 esac
-prepare_signing "$mode" "$root/packaging/macos/local-signing.sha1"
+release_dir=${WAYLOOM_RELEASE_DIR:-"$HOME/.wayloom/release"}
+prepare_signing "$mode" "$root/packaging/macos/local-signing.sha1" "$release_dir"
 stage=$(mktemp -d "$TMPDIR/package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 source "$root/scripts/package/inputs.sh"
@@ -81,7 +82,7 @@ out=${WAYLOOM_DIST_DIR:-"$WAYLOOM_DEV_ROOT/dist"}
 name=wayloom-arm64.zip
 mkdir "$stage/feed"
 ditto -c -k --sequesterRsrc --keepParent --noqtn "$app" "$stage/feed/$name"
-key=${WAYLOOM_UPDATE_KEY_FILE:-"$HOME/.wayloom/release/sparkle/ed25519.key"}
+key="$release_dir/ed25519.key"
 feed_url=$(plutil -extract SUFeedURL raw "$app/Contents/Info.plist")
 "$sparkle/bin/generate_appcast" --ed-key-file "$key" --maximum-deltas 0 \
     --download-url-prefix "${feed_url%/stable/appcast.xml}/${version#wayloom }/" "$stage/feed"

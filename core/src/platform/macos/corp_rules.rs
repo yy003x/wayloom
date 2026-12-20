@@ -45,7 +45,7 @@ impl Controller {
         };
         Self::protect_config_transaction()?;
         private_write(&path, text.as_bytes())?;
-        // 只有确认采用独立清单的事务可以移除仍保存在个人配置里的旧副本。
+        // 候选配置含用于校验的内网规则，写入个人文件前剔除。
         let personal = changed_profile.cloned().map(|mut p| {
             p.routes.internal.clear();
             p
@@ -71,7 +71,6 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edit::PanelEdit;
     use anyhow::bail;
 
     #[test]
@@ -141,75 +140,14 @@ mod tests {
     }
 
     #[test]
-    fn personal_saves_preserve_conflicting_corp_rules_until_confirmed() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let c = storage::open(dir.path())?;
-        let mut old = c.profile()?;
-        old.nodes = serde_json::from_value(
-            serde_json::json!([{"tag":"edge","server":"192.0.2.1","port":1080,"username":"user"}]),
-        )?;
-        let rules = serde_json::json!({"domain_suffix":["old.test"],"ip_cidr":[]});
-        old.import_corp_rules("legacy".into(), serde_json::from_value(rules)?)?;
-        private_write(c.profile_location(), &serde_json::to_vec(&old)?)?;
-        private_write(
-            &c.corp_path(),
-            br#"{"domain_suffix":["new.test"],"ip_cidr":[]}"#,
-        )?;
-        assert_eq!(c.initialize_corp_document()?["pending_migration"], true);
-        c.update_password("edge", &old.nodes[0].endpoint_key()?, Some("updated"))?;
-        assert!(c.profile()?.routes.internal == old.routes.internal);
-
-        let editor = c.desktop_action("editor-profile", Value::Null)?;
-        let mut native_draft: Value = serde_json::from_str(editor["base"].as_str().unwrap())?;
-        native_draft["internal_rules"][0]["action"] = "route".into();
-        let native = PanelEdit::Replace {
-            base: editor["base"].as_str().unwrap().into(),
-            text: native_draft.to_string(),
-        }
-        .merge_personal(&c)?;
-        assert!(native.routes.internal == old.routes.internal);
-        let mut draft: Value = serde_json::from_str(editor["text"].as_str().unwrap())?;
-        assert!(draft.get("internal_rules").is_none());
-        draft["mixed_port"] = (old.api_port + 1).into();
-        let personal = PanelEdit::Replace {
-            base: editor["base"].as_str().unwrap().into(),
-            text: draft.to_string(),
-        }
-        .merge_personal(&c)?;
-        c.with_saved_profile(&c.stored_files()?, Some(&personal), || Ok(()))?;
-        assert!(c.profile()?.routes.internal == old.routes.internal);
-        assert_eq!(
-            c.snapshot(personal)?.profile.routes.internal[0].domain_suffix,
-            ["new.test"]
-        );
-        let doc = c.initialize_corp_document()?;
-        assert_eq!(doc["pending_migration"], true);
-        let edit =
-            serde_json::from_value(serde_json::json!({"base": doc["base"], "text": doc["text"]}))?;
-        let (adopted, text, update) = c.prepare_corp_edit(edit)?;
-        assert!(update);
-        c.with_saved_corp_rules(&c.stored_files()?, &text, Some(&adopted), || Ok(()))?;
-        assert!(c.profile()?.routes.internal.is_empty());
-        assert!(
-            c.initialize_corp_document()?
-                .get("pending_migration")
-                .is_none()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn independent_corp_file_migrates_previews_and_rolls_back() -> Result<()> {
+    fn independent_corp_file_previews_and_rolls_back() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let c = storage::open(dir.path())?;
         let mut original = c.profile()?;
-        original.add_corp_routes("manual.test", "")?;
+        original.copy_corp_rule("domain_suffix", "manual.test".into())?;
         let old = serde_json::json!({"domain":["vpn.test"],"domain_suffix":["corp.test"],"ip_cidr":["192.0.2.0/24"],"direct_domain_suffix":["outside.test"]});
-        original.import_corp_rules(
-            "internal-rules-v1.0.1".into(),
-            serde_json::from_value(old.clone())?,
-        )?;
-        private_write(c.profile_location(), &serde_json::to_vec(&original)?)?;
+        c.persist_complete_profile(&serde_json::to_string(&original)?)?;
+        private_write(&c.corp_path(), &serde_json::to_vec(&old)?)?;
         let initial = c.initialize_corp_document()?;
         assert_eq!(
             serde_json::from_str::<Value>(initial["text"].as_str().unwrap())?,

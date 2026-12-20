@@ -303,7 +303,7 @@ mod tests {
         p["groups"] =
             json!([{"tag":"group","outbounds":["elsewhere","office"],"selected":"elsewhere"}]);
         p["selected"] = json!("group");
-        p["local_rules"] = json!([{"domain":["office.example"],"outbound":"group"}]);
+        p["rules"] = json!([{"domain":["office.example"],"outbound":"group"}]);
         p["final"] = json!("group");
         fs::write(controller.profile_location(), serde_json::to_vec(&p)?)?;
         fs::write(controller.path("token"), "a".repeat(32))?;

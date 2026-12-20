@@ -19,12 +19,38 @@ launch_colima() {
     done
 }
 
+clean_colima_apt_cache() {
+    # Lima 冷启动时可能重新下载索引。/run 随来宾重启清空，同一次开机只清理一次。
+    operation_phase '正在回收 Colima 系统盘的 APT 缓存空间'
+    /usr/bin/perl "$(dirname "${BASH_SOURCE[0]}")/corplink/bounded-command.pl" 45 \
+        colima ssh --profile default -- sudo -n sh -ec '
+            [ ! -f /run/wayloom-apt-distclean ] || exit 0
+            apt-get distclean
+            sync -f /
+            fstrim /
+            touch /run/wayloom-apt-distclean
+        ' </dev/null || echo 'Colima 缓存清理未完成，下次启动重试。' >&2
+}
+
+configure_new_runtime_guest() {
+    operation_phase '正在精简新建的飞连虚拟机'
+    # 构建和 Compose 在宿主机发起。只调整新建的专用实例，保留已有实例的工具和日志设置。
+    /usr/bin/perl "$(dirname "${BASH_SOURCE[0]}")/corplink/bounded-command.pl" 45 \
+        colima ssh --profile default -- sudo -n sh -ec '
+            mkdir -p /etc/systemd/journald.conf.d
+            printf "[Journal]\nSystemMaxUse=32M\n" >/etc/systemd/journald.conf.d/wayloom.conf
+            systemctl restart systemd-journald
+            dpkg --remove docker-buildx-plugin docker-compose-plugin docker-model-plugin
+        ' </dev/null || echo '飞连虚拟机磁盘优化未全部完成。' >&2
+}
+
 start_colima() {
     local state
     require_tool colima
     require_tool jq
     state=$(profile_state)
     if [[ $state == Running ]]; then
+        clean_colima_apt_cache
         echo 'Colima default 已运行。'
         return 0
     fi
@@ -38,7 +64,9 @@ start_colima() {
         *) echo "Colima default 当前为 $state，请用 colima status 查看。" >&2; return 1 ;;
     esac
     operation_phase '等待 Colima 中的 Docker 就绪'
-    docker --context colima info --format '{{.ServerVersion}}' >/dev/null
+    docker --context colima info --format '{{.ServerVersion}}' >/dev/null || return 1
+    if [[ $state == Absent ]]; then configure_new_runtime_guest; fi
+    clean_colima_apt_cache
     echo 'Colima default 和 Docker 已就绪。'
 }
 

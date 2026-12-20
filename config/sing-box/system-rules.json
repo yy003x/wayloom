@@ -1,13 +1,26 @@
 [
-  {"label":"Claude 与 Anthropic API","outbound":"Anthropic","domain":["downloads.claude.ai","servd-anthropic-website.b-cdn.net","fuck-claude.vercel.app"],"domain_suffix":["anthropic.com","claude.ai","claude.com","claudeusercontent.com","claude.app","claudemcpcontent.com","claudemcpclient.com","clau.de","claude.dev"],"rule_set":["geosite-preset-anthropic"]},
-  {"label":"网站连通性验证","outbound":"AI 模型","domain":["www.apple.com","www.github.com","www.google.com","www.youtube.com","apple.com","github.com","google.com","youtube.com"]},
-  {"label":"OpenAI、ChatGPT 与 Codex","outbound":"AI 模型","domain":["openaiapi-site.azureedge.net","openaiassets.blob.core.windows.net","openaicom-api-bdcpf8c6d2e9atf6.z01.azurefd.net","openaicomproductionae4b.blob.core.windows.net","production-openaicom-storage.azureedge.net","openaicom.imgix.net","openai-api.arkoselabs.com","cdn.openaimerge.com"],"domain_suffix":["openai.com","chatgpt.com","oaistatic.com","oaiusercontent.com","chat.com","sora.com","oaistatsig.com","openai.com.cdn.cloudflare.net","chatgpt.livekit.cloud"],"rule_set":["geosite-preset-openai"]},
-  {"label":"Google、Gemini 与 Antigravity","outbound":"AI 模型","domain_suffix":["google.com","google.cn","google.dev","googleapis.com","googleapis.cn","googleusercontent.com","gstatic.com","gmail.com","googlemail.com","ggpht.com","gvt1.com","google","goog","ai.studio"],"rule_set":["geosite-preset-google"]},
-  {"label":"Grok 与 xAI","outbound":"AI 模型","domain_suffix":["grok.com","x.ai","grok.x.com"]},
-  {"label":"Cursor","outbound":"AI 模型","domain_suffix":["cursor.com","cursor.sh"],"rule_set":["geosite-preset-cursor"]},
+  {"label":"A社分流 · Claude 与 Anthropic API","outbound":"Anthropic","domain":["downloads.claude.ai","servd-anthropic-website.b-cdn.net","fuck-claude.vercel.app"],"domain_suffix":["anthropic.com","claude.ai","claude.com","claudeusercontent.com","claude.app","claudemcpcontent.com","claudemcpclient.com","clau.de","claude.dev"],"rule_set":["geosite-preset-anthropic"]},
+  {"label":"Grok 与 xAI","outbound":"Models","domain_suffix":["grok.com","x.ai","grok.x.com"]},
+  {
+    "label":"Gemini 与 AI Studio",
+    "outbound":"Models",
+    "domain_suffix":["gemini.google.com","gemini.google","gemini.gstatic.com","bard.google.com","aistudio.google.com","ai.studio","makersuite.google.com"],
+    "domain":["ai.google.dev","generativelanguage.googleapis.com","geminiweb-pa.clients.google.com","geminiweb-pa.clients6.google.com","alkalimakersuite-pa.clients6.google.com","webchannel-alkalimakersuite-pa.clients6.google.com"]
+  },
+  {
+    "label":"Antigravity 与 Gemini 编程服务",
+    "outbound":"Models",
+    "domain_suffix":["antigravity.google","antigravity-unleash.goog"],
+    "domain":["antigravity.googleapis.com","antigravity-pa.googleapis.com","cloudaicompanion.googleapis.com","cloudcode-pa.googleapis.com","daily-cloudcode-pa.googleapis.com","aicode.googleapis.com","businessaicode.googleapis.com","businessaicode.us.rep.googleapis.com","businessaicode.eu.rep.googleapis.com","businessaicode.mtls.googleapis.com","antigravity-hub-auto-updater-974169037036.us-central1.run.app","antigravity-cli-auto-updater-974169037036.us-central1.run.app"]
+  },
+  {
+    "label":"AI模型登录、授权与验证",
+    "outbound":"Models",
+    "domain":["accounts.google.com","oauth2.googleapis.com","accounts.spacexsi.com","auth.grokusercontent.com","auth.grokipedia.com","challenges.cloudflare.com","api.ipify.org"]
+  },
   {"label":"大陆域名","outbound":"大陆网站","domain_suffix":["cn"],"rule_set":["geosite-builtin-cn"]},
   {"label":"海外域名","outbound":"海外网站","rule_set":["geosite-preset-geolocation-!cn"]},
   {"label":"大陆 IPv4 / IPv6","outbound":"大陆网站","rule_set":["geoip-builtin-cn"],"no_resolve":true},
   {"label":"海外 IPv4 / IPv6","outbound":"海外网站","rule_set":["geoip-builtin-overseas"],"no_resolve":true},
-  {"label":"规则之外的地址","outbound":"其他"}
+  {"label":"其他默认","outbound":"Other"}
 ]

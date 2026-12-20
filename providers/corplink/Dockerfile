@@ -1,3 +1,6 @@
+# 固定多架构基础镜像，使相邻飞连版本共用系统层。更新 Debian 时一起更新此摘要。
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS debian
+
 FROM rust:1-bookworm AS source
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
@@ -11,7 +14,7 @@ FROM source AS build
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target \
     cargo build --release --locked -p feilian-cli && install -s target/release/feilian-cli /usr/local/bin/corplink
 
-FROM debian:bookworm-slim AS runtime
+FROM debian AS runtime
 LABEL io.wayloom.corplink.password-file="1"
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /usr/local/bin/corplink /usr/local/bin/corplink
@@ -35,7 +38,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
       --no-run --message-format=json > /tmp/gateway-build.json && \
     bin=$(sed -n 's/.*"executable":"\([^"]*\/gateway-[^"]*\)".*/\1/p' /tmp/gateway-build.json) && \
     install "$bin" /usr/local/bin/feilian-it-tests
-FROM debian:bookworm-slim AS recovery
+FROM debian AS recovery
 RUN apt-get update && apt-get install -y --no-install-recommends libssl3 iproute2 wireguard-tools && rm -rf /var/lib/apt/lists/*
 COPY --from=recovery-build /usr/local/bin/feilian-cli /usr/local/bin/feilian-testkit /usr/local/bin/feilian-it-tests /usr/local/bin/
 COPY tests/gateway.sh /usr/local/bin/feilian-it-gateway

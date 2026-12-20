@@ -8,14 +8,19 @@ interface Props {
   name: string
   label: string
   value: string
+  defaultOutlet?: string | null
   options: { value: string; label: string }[]
 }
 
-export function ImmediateOutletSelect({ field, name, label, value, options }: Props) {
+export function ImmediateOutletSelect({ field, name, label, value, defaultOutlet, options }: Props) {
   const { busy, perform, reload } = useDesk()
   const id = useId()
   const [failed, setFailed] = useState(false)
   const optionLabel = (tag: string) => options.find((option) => option.value === tag)?.label ?? tag
+  const displayedOptions = field === 'service_selections' ? options.map((option) => ({
+    value: option.value,
+    label: (option.value === value ? '✓ ' : '') + option.label + (option.value === defaultOutlet ? '（默认）' : '')
+  })) : options
 
   function select(next: string) {
     if (next === value) return
@@ -47,7 +52,7 @@ export function ImmediateOutletSelect({ field, name, label, value, options }: Pr
 
   return (
     <div>
-      <Select id={id} label={label} value={value} options={options} disabled={busy} onChange={select} />
+      <Select id={id} label={label} value={value} options={displayedOptions} disabled={busy} onChange={select} />
       <small>{failed ? `当前保存的选择 · ${optionLabel(value)}` : '选择后立即保存'}</small>
     </div>
   )

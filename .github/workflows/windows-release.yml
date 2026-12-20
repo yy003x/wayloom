@@ -26,6 +26,8 @@ jobs:
         if: steps.guest.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          export DOCKER_CONFIG="$HOME/.wayloom/docker/build/client"
+          mkdir -p -m 700 "$DOCKER_CONFIG"
           mkdir -p guest-cache "$RUNNER_TEMP/input"
           docker build --platform linux/amd64 --target runtime --build-arg BUILD_JOBS=2 -t wayloom-guest providers/corplink
           cid=$(docker create wayloom-guest)

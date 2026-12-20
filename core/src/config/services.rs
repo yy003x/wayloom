@@ -148,11 +148,6 @@ impl Profile {
             .is_some_and(|rules| !rules.is_empty())
     }
 
-    pub fn pending_service_migration(&self) -> bool {
-        // 旧版保存分组但省略分类，表示使用当时内置的规则。新版用空数组表示尚未导入。
-        self.service_groups.is_some() && self.service_rules.is_none()
-    }
-
     pub(crate) fn enable_service_groups(&mut self) {
         if self.service_groups.is_none() {
             let previous = self.default_selection().to_owned();
@@ -182,7 +177,7 @@ impl Profile {
         if self.service_groups.is_none() {
             return;
         }
-        // 按旧配置解释生成标签，先固定其服务身份，再合并订阅中的同名出口。
+        // 按当前配置解释生成标签，先固定其服务身份，再合并订阅中的同名出口。
         let names: BTreeMap<_, _> = self
             .service_tags()
             .into_iter()
@@ -195,7 +190,7 @@ impl Profile {
         }
     }
 
-    pub(crate) fn overseas_groups(&self) -> Vec<&str> {
+    pub(crate) fn service_outlet_groups(&self) -> Vec<&str> {
         let mut public: HashSet<_> = self
             .nodes
             .iter()
@@ -227,35 +222,36 @@ impl Profile {
             .collect()
     }
 
-    pub(crate) fn is_service_outlet(&self, service: &str, tag: &str) -> bool {
-        tag == "direct"
-            || self.nodes.iter().any(|n| n.tag == tag && !n.is_corplink())
-            || (service == "Overseas" && self.overseas_groups().contains(&tag))
+    fn personal_service_outlets(&self) -> impl Iterator<Item = &str> {
+        self.service_outlet_groups().into_iter().chain(
+            self.nodes
+                .iter()
+                .filter(|node| !node.is_corplink())
+                .map(|node| node.tag.as_str()),
+        )
+    }
+
+    pub(crate) fn service_outlets(&self) -> impl Iterator<Item = &str> {
+        std::iter::once("direct").chain(self.personal_service_outlets())
+    }
+
+    pub(crate) fn is_service_outlet(&self, tag: &str) -> bool {
+        self.service_outlets().any(|outlet| outlet == tag)
     }
 
     pub(crate) fn service_default(&self, name: &str) -> Option<&str> {
         // 有地区分类时，未指定出口的产品仍应先匹配，以免被地区规则或 Other 接管。
         let rules = self.service_rules.as_ref()?;
-        // 已退役的服务仍可由旧个人规则引用，移除分类后应继续跳过未指定出口的引用。
         if RETIRED.iter().any(|(id, _)| *id == name)
             && !rules.iter().any(|rule| rule.service_id() == name)
         {
+            // 曾经未启用的个人引用继续跳过，只有明确的出口才需要接续。
             return None;
         }
         rules.last().filter(|r| r.service_id() == "Other")?;
         Some(match name {
             "Mainland" => "direct",
-            "Overseas" => self
-                .overseas_groups()
-                .first()
-                .copied()
-                .or_else(|| {
-                    self.nodes
-                        .iter()
-                        .find(|n| !n.is_corplink())
-                        .map(|n| n.tag.as_str())
-                })
-                .unwrap_or("direct"),
+            "Overseas" => self.personal_service_outlets().next().unwrap_or("direct"),
             _ => &self.fallback,
         })
     }
@@ -297,7 +293,7 @@ impl Profile {
                             i + 1 == rules.len()
                                 && !rule.has_conditions()
                                 && rule.no_resolve.is_none(),
-                            "「其他」必须是分类文件末尾唯一一条无条件的兜底规则"
+                            "「其他默认」必须是分类文件末尾唯一一条无条件的兜底规则"
                         );
                         continue;
                     }
@@ -314,7 +310,7 @@ impl Profile {
             }
             ensure!(
                 !regional || rules.last().is_some_and(|r| r.service_id() == "Other"),
-                "地区分类需要末尾的「其他」规则"
+                "地区分类需要末尾的「其他默认」规则"
             );
         }
         let Some(pins) = &self.service_groups else {
@@ -323,8 +319,8 @@ impl Profile {
         ensure!(
             pins.iter()
                 .all(|(name, outlet)| service_info(name).is_some()
-                    && self.is_service_outlet(name, outlet)),
-            "服务出口必须是直连或非飞连节点，海外网站也可使用个人出口组"
+                    && self.is_service_outlet(outlet)),
+            "请选择直连、非飞连节点或可用的个人出口组"
         );
         let mut p = self.clone();
         p.service_groups = None;
@@ -441,7 +437,7 @@ impl Profile {
             "未知服务组"
         );
         ensure!(
-            node.is_empty() || self.is_service_outlet(service, &node),
+            node.is_empty() || self.is_service_outlet(&node),
             "请选择可用的服务出口"
         );
         let pins = self.service_groups.as_mut().unwrap();

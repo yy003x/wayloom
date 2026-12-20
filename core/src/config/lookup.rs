@@ -277,7 +277,7 @@ mod tests {
     use crate::config::DEFAULT_PROFILE;
 
     #[test]
-    fn overseas_groups_and_rule_overview_follow_the_rendered_order() -> Result<()> {
+    fn service_outlets_and_rule_overview_follow_the_rendered_order() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let ctl = Controller::in_directory(dir.path());
         let mut doc: Value = serde_json::from_str(DEFAULT_PROFILE)?;
@@ -294,20 +294,32 @@ mod tests {
         doc["selected"] = json!("direct");
         doc["service_rules"] = serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?;
         let mut p: Profile = serde_json::from_value(doc)?;
-        assert_eq!(p.overseas_groups(), ["travel", "auto"]);
+        assert_eq!(p.service_outlets().collect::<Vec<_>>(), ["direct", "travel", "auto", "n"]);
         assert_eq!(p.service_default("Overseas"), Some("travel"));
-        assert!(p.select_service("Overseas", "nested-mixed".into()).is_err());
-        assert!(p.select_service("Models", "auto".into()).is_err());
-        p.select_service("Overseas", "auto".into())?;
+        for service in p.service_names() {
+            for tag in ["corplink", "mixed", "nested-mixed"] {
+                assert!(p.select_service(service, tag.into()).is_err());
+            }
+            p.select_service(service, "travel".into())?;
+        }
         p.validate()?;
         let save = |profile: &Profile| std::fs::write(ctl.profile_location(), serde_json::to_vec(profile).unwrap());
         save(&p)?;
         let summary = ctl.desktop_profile()?;
+        assert_eq!(summary["service_outlets"], json!(["direct", "travel", "auto", "n"]));
+        let overseas = &summary["service_entries"][3];
+        assert_eq!(overseas["node"], overseas["default_outlet"]);
+        assert_eq!(overseas["node"], "travel");
         assert_eq!(summary["uses_shared_outlet"], false);
         let lookup = p.lookup("www.disneyplus.com", "tcp")?;
         let row = &summary["rule_entries"][lookup["first"].as_u64().unwrap() as usize - 1];
         assert_eq!(row["service"], "Overseas");
         assert_eq!(row["outbound"], "Overseas");
+        p.select_service("Overseas", String::new())?;
+        save(&p)?;
+        let followed = &ctl.desktop_profile()?["service_entries"][3];
+        assert_eq!(followed["node"], Value::Null);
+        assert_eq!(followed["default_outlet"], "travel");
         p.routes.ordinary = serde_json::from_value(json!([{"domain":["example.org"],"outbound":"selected"}]))?;
         save(&p)?;
         let updated = ctl.desktop_profile()?;
@@ -333,7 +345,7 @@ mod tests {
         let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
         p.select_service("Models", "direct".into())?;
         p.routes.personal = serde_json::from_value(json!([
-            {"domain":["disabled.test"],"outbound":"service:General"},
+            {"domain":["disabled.test"],"outbound":"service:Overseas"},
             {"domain":["personal.test"],"outbound":"service:Models"}
         ]))?;
         p.routes.ordinary = serde_json::from_value(json!([{"domain":["import.test"],"outbound":"Models"}]))?;
@@ -360,12 +372,20 @@ mod tests {
         let expanded = p.with_services()?;
         for (host, expected) in [
             ("api.anthropic.com", "Anthropic"), ("bridge.claudeusercontent.com", "Anthropic"),
-            ("gemini.google.com", "Models"), ("mail.google.com", "Models"), ("www.google.co.jp", "Models"), ("antigravity.google","Models"),
+            ("gemini.google.com", "Models"), ("generativelanguage.googleapis.com", "Models"),
+            ("aistudio.google.com", "Models"), ("antigravity.google", "Models"),
+            ("daily-cloudcode-pa.googleapis.com", "Models"), ("businessaicode.eu.rep.googleapis.com", "Models"),
+            ("accounts.google.com", "Models"), ("oauth2.googleapis.com", "Models"),
+            ("mail.google.com", "Overseas"), ("drive.google.com", "Overseas"), ("www.google.co.jp", "Overseas"),
             ("antigravity-pa.googleapis.com","Models"), ("api.x.ai","Models"), ("grok.com", "Models"),
-            ("grok.x.com", "Models"), ("cursor.com", "Models"), ("chatgpt.com", "Models"),
-            ("api.openai.com", "Models"), ("auth.openai.com","Models"), ("codex.openai.com", "Models"),
-            ("www.apple.com","Models"), ("www.github.com","Models"), ("github.com","Models"),
-            ("www.google.com","Models"), ("www.youtube.com","Models"),
+            ("grok.x.com", "Models"), ("accounts.spacexsi.com", "Models"), ("auth.grokusercontent.com", "Models"),
+            ("auth.grokipedia.com", "Models"), ("challenges.cloudflare.com", "Models"), ("api.ipify.org", "Models"),
+            ("cursor.com", "Overseas"), ("chatgpt.com", "Overseas"),
+            ("api.openai.com", "Overseas"), ("auth.openai.com", "Overseas"), ("codex.openai.com", "Overseas"),
+            ("www.github.com", "Overseas"), ("github.com", "Overseas"), ("www.google.com", "Overseas"),
+            ("www.youtube.com", "Overseas"), ("www.apple.com", "Mainland"),
+            ("notebooklm.google.com", "Overseas"), ("jules.google.com", "Overseas"), ("flow.google.com", "Overseas"),
+            ("www.cloudflare.com", "Overseas"), ("sub.accounts.google.com", "Overseas"),
             ("x.com", "Overseas"), ("api.github.com","Overseas"), ("netflix.com", "Overseas"),
             ("www.taobao.com", "Mainland"), ("223.5.5.5", "Mainland"), ("2400:3200::1", "Mainland"),
             ("wikipedia.org", "Overseas"), ("8.8.8.8", "Overseas"), ("2606:4700:4700::1111", "Overseas"),
@@ -377,9 +397,9 @@ mod tests {
                 .unwrap_or(expanded.effective_fallback());
             assert_eq!(target, expected, "{host}");
         }
-        p.select_service("Models", String::new())?;
+        p.select_service("AI模型", String::new())?;
         let expanded = p.with_services()?;
-        assert_eq!(expanded.routes.system.iter().find(|r| r.rule_set.contains(&"geosite-preset-openai".into())).unwrap().outbound, "direct");
+        assert_eq!(expanded.routes.system.iter().find(|r| r.domain.iter().any(|host| host == "api.ipify.org")).unwrap().outbound, "direct");
         let rules = p.service_rules.as_mut().unwrap();
         let last = rules.len() - 1;
         rules.swap(0, last);
@@ -418,7 +438,7 @@ mod tests {
         ]))?);
         p.routes.personal = serde_json::from_value(json!([
             {"domain":["example.world.test"],"outbound":"service:Mainland"},
-            {"domain":["legacy.world.test"],"outbound":"wayloom-Mainland-1"},
+            {"domain":["selector.world.test"],"outbound":"wayloom-Mainland-1"},
             {"domain":["node.world.test"],"outbound":"Mainland"}
         ]))?;
         for (pin, expected) in [("direct", "wayloom-Mainland-1"), ("", "direct")] {
@@ -443,9 +463,10 @@ mod tests {
         p["service_rules"] = serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?;
         p["service_groups"] = json!({"Anthropic":"direct","Models":"node"});
         p["nodes"] = json!([{"tag":"node","server":"localhost","port":1081}]);
-        p["local_rules"] =
-            json!([{"domain":["api.anthropic.com"],"network":"tcp","outbound":"direct"}]);
-        p["rules"] = json!([{"domain_suffix":[".anthropic.com"],"outbound":"Models"}]);
+        p["rules"] = json!([
+            {"domain":["api.anthropic.com"],"network":"tcp","outbound":"direct"},
+            {"source":"import","domain_suffix":[".anthropic.com"],"outbound":"Models"}
+        ]);
         std::fs::write(controller.profile_location(), serde_json::to_vec(&p)?)?;
         let lookup = |host, network| {
             controller.desktop_action("lookup-rule", json!({ "host":host, "network":network }))

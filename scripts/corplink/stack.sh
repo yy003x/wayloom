@@ -5,7 +5,6 @@ source "$root/scripts/colima.sh"
 source "$root/scripts/corplink/storage-guard.sh"
 
 if [[ ${1:-} == status ]]; then
-    check_legacy_proxy
     vm=$(profile_state)
     container=stopped
     auth=
@@ -44,10 +43,8 @@ case "${1:-}" in
         mv -f "$next" "$generation_file"
         touch "$settings/stopped" "$settings/colima-paused"
         rm -f "$settings/enabled" "$control/misses"
-        lock="$settings/service.lock"
-        if [[ $settings == "$HOME/.wayloom/corplink/state" ]]; then lock="$docker_root/service.lock"; fi
         # 守护任务可能正持锁等待无响应的来宾。超时后仍能停止本实例。
-        if /usr/bin/lockf -k -t 2 "$lock" /bin/bash "$0" --locked force-stop; then exit 0; else rc=$?; fi
+        if /usr/bin/lockf -k -t 2 "$docker_state_dir/service.lock" /bin/bash "$0" --locked force-stop; then exit 0; else rc=$?; fi
         [[ $rc == 75 ]] || exit "$rc"
         # 先中断来宾以唤醒旧启动，再在服务锁内确认最终状态。
         /bin/bash "$0" --locked force-stop
@@ -55,32 +52,20 @@ case "${1:-}" in
         exit
         ;;
     start|init|reconfigure)
-        remember_start
-        if [[ $settings == "$HOME/.wayloom/corplink/state" &&
-            $CORPLINK_DATA_DIR == "$HOME/.wayloom/corplink/data" ]]; then
-            exec /usr/bin/lockf -k "$HOME/.wayloom/docker/service.lock" /bin/bash "$0" --storage-locked "$@"
-        fi ;;
+        remember_start ;;
 esac
 case "${1:-}" in
-    --locked|--storage-locked|--settings-locked) ;;
+    --locked) ;;
     *) locked "$0" --locked "$@"; exit ;;
 esac
 case "${2:-}" in
     start|init|reconfigure)
         remember_start
         guard_start
-        if [[ $1 == --storage-locked ]]; then
-            # 修复旧锁后，完整迁移的配置与当前进程共用同一个锁文件。
-            prepare_storage_links "$HOME/.wayloom/corplink" "$HOME/.wayloom/docker"
-            mkdir -p "$control" "$settings"
-            if [[ ! $settings/service.lock -ef $HOME/.wayloom/docker/service.lock ]]; then
-                locked "$0" --settings-locked "${@:2}"
-                exit
-            fi
-        fi
         start_colima </dev/null
         check_start
-        if [[ $1 != --locked && $CORPLINK_DATA_DIR -ef $HOME/.wayloom/corplink/data ]]; then
+        if [[ $settings == "$HOME/.wayloom/corplink/state" && $CORPLINK_DATA_DIR == "$HOME/.wayloom/corplink/data" ]]; then
+            mkdir -p "$CORPLINK_DATA_DIR"
             recover_storage_directory "$HOME/.wayloom/corplink" "$HOME/.wayloom/docker" Running
         fi
         rm -f "$settings/colima-paused"

@@ -52,7 +52,7 @@ fn local_http_and_socks_clients_use_the_configured_shadowsocks_exit() -> Result<
         profile: serde_json::from_value(
             json!({"tun":true,"system_proxy":false,"mixed_port":mixed,"api_port":api,
             "nodes":[{"tag":"exit","protocol":"shadowsocks","server":"127.0.0.1","port":upstream,"options":{"method":method},"password":password}],
-            "real_ip_domains":["real.wayloom.test"],"rules":[],"local_rules":[
+            "real_ip_domains":["real.wayloom.test"],"rules":[
                 {"domain_suffix":["wayloom.test"],"outbound":"direct"},
                 {"ip_cidr":["127.0.0.1/32"],"outbound":"exit"}],"final":"direct"}),
         )?,
@@ -252,7 +252,7 @@ fn address_rule_controls_a_domain_sent_to_the_mixed_port() -> Result<()> {
             profile: serde_json::from_value(
                 json!({"tun":false,"system_proxy":false,"mixed_port":mixed,"api_port":api,
                 "nodes":[{"tag":"otherwise","server":"127.0.0.1","port":proxy_port}],
-                "rules":[{"ip_cidr":["127.0.0.1/32"],"outbound":"direct","no_resolve":no_resolve}],
+                "rules":[{"source":"import","ip_cidr":["127.0.0.1/32"],"outbound":"direct","no_resolve":no_resolve}],
                 "final":"otherwise"}),
             )?,
             secret: "0123456789abcdef0123456789abcdef".into(),

@@ -99,8 +99,8 @@ namespace Wayloom {
                 (n.NetworkInterfaceType==NetworkInterfaceType.Ethernet || n.NetworkInterfaceType==NetworkInterfaceType.Wireless80211) &&
                 n.GetIPProperties().UnicastAddresses.Any(a=>a.Address.AddressFamily==AddressFamily.InterNetworkV6 && !a.Address.IsIPv6LinkLocal));
         }
-        static string Render(string profile,string runtime,string secret,string rules=null,bool snapshot=false,bool importCheck=false) {
-            var args=new List<string>{snapshot?"render-context":importCheck?"render-import-check":"render",profile,runtime,HasIPv6()?"true":"false",Loopback()};
+        static string Render(string profile,string runtime,string secret,string rules=null,bool snapshot=false) {
+            var args=new List<string>{snapshot?"render-context":"render",profile,runtime,HasIPv6()?"true":"false",Loopback()};
             if(rules!=null) args.Add(rules);
             string context=Run(Helper,args.ToArray(),secret);
             Run(Kernel,new[]{"check","-c",runtime});
@@ -150,8 +150,7 @@ namespace Wayloom {
             using(ProfileLock()) {
                 var files=new ProfileTransaction();
                 if(importBase!=null) {
-                    if(SaveLocked(files,Candidate("restore-import",Json.Serialize(new { @base=importBase,text=text })),importCheck:true))
-                        return "配置已保存，确认服务规则后生效";
+                    SaveLocked(files,Candidate("restore-import",Json.Serialize(new { @base=importBase,text=text })));
                 } else {
                     SaveLocked(files,Candidate("edit",Json.Serialize(new { replace=new { @base=baseline,text=text } })));
                 }
@@ -175,8 +174,8 @@ namespace Wayloom {
         internal string ApplyDesktopImport(string request) {
             // 版本核对、内核校验和替换在同一锁内，防止其他会话覆盖已预览的配置。
             using(ProfileLock()) {
-                bool deferred=SaveLocked(new ProfileTransaction(),Candidate("import",request),importCheck:true);
-                return deferred?"配置已保存，确认服务规则后生效":"配置已保存，启动后生效";
+                SaveLocked(new ProfileTransaction(),Candidate("import",request));
+                return "配置已保存，启动后生效";
             }
         }
         internal string ApplyRoutingEdit(string request) {
@@ -186,20 +185,17 @@ namespace Wayloom {
                 return running?"分流配置已应用":"分流配置已保存，启动后生效";
             }
         }
-        bool SaveLocked(ProfileTransaction files,string text,bool restart=false,bool importCheck=false) {
-            if (Running && !restart && !importCheck) throw new StopRequiredException();
+        void SaveLocked(ProfileTransaction files,string text,bool restart=false) {
+            if (Running && !restart) throw new StopRequiredException();
             string candidate=Path.Combine(Temp,"candidate.json"), check=Path.Combine(Temp,"check.json");
             try {
                 Write(candidate,text);
-                string result=Render(candidate,check,Guid.NewGuid().ToString("N"),CorpRules,importCheck:importCheck);
-                bool deferred=importCheck && Boolean.Parse(result);
-                if (Running && !restart && !deferred) throw new StopRequiredException();
+                Render(candidate,check,Guid.NewGuid().ToString("N"),CorpRules);
                 files.Save(text);
                 if(restart) {
                     try { StartLocked(true); }
                     catch { files.Rollback(); throw; }
                 }
-                return deferred;
             } finally { File.Delete(candidate); File.Delete(check); }
         }
         internal string Import(string content,string url,bool refresh,string sourceId=null) {

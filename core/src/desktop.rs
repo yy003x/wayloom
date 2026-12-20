@@ -67,18 +67,8 @@ impl Controller {
             "raw-profile" => Ok(json!(self.profile_text()?)),
             "editor-profile" => {
                 let base = self.personal_text()?;
-                let separate = Self::references_system_file(&base);
-                let complete = self.resolve_service_file(base.clone())?;
-                // 旧配置的原文用于并发校验；无法解析的草稿仍可在 JSON 编辑器中修正。
-                let draft = match serde_json::from_str::<crate::Profile>(&complete) {
-                    Ok(mut profile) => {
-                        if separate { profile.service_rules = None; }
-                        if self.corp_path().try_exists()? {
-                            String::from_utf8(Self::separate_profile_bytes(&profile)?)?
-                        } else { serde_json::to_string_pretty(&profile)? }
-                    }
-                    Err(_) => base.clone(),
-                };
+                // 磁盘上的配置原文用于并发校验；无法解析的草稿仍可在 JSON 编辑器中修正。
+                let draft = self.personal_editor_text(&base)?;
                 Ok(json!({"base":base,"text":draft}))
             }
             "edit" => Ok(json!(self.panel_update(&request.to_string())?)),
@@ -114,11 +104,10 @@ impl Controller {
             "template" => {
                 let mut p: crate::Profile =
                     serde_json::from_str(request["text"].as_str().context("缺少编辑草稿")?)?;
-                let separate = Self::references_system_file(&self.personal_text()?);
-                if separate { p.service_rules = self.profile()?.service_rules; }
+                p.service_rules = self.profile()?.service_rules;
                 let t: Template = serde_json::from_value(request["template"].clone())?;
                 template_draft(&mut p, t)?;
-                if separate { p.service_rules = None; }
+                p.service_rules = None;
                 Ok(json!(serde_json::to_string_pretty(&p)?))
             }
             "start" | "stop" | "restart" => {

@@ -50,7 +50,6 @@ struct ProfileDraft: Identifiable, Codable {
   }
 
   init() {}
-  private enum LegacyKeys: String, CodingKey { case localRules = "local_rules" }
 
   init(text: String) throws {
     guard let data = text.data(using: .utf8) else {
@@ -79,13 +78,6 @@ struct ProfileDraft: Identifiable, Codable {
     rules = try container.decodeIfPresent([RuleDraft].self, forKey: .rules) ?? []
     internalRules = try container.decodeIfPresent([RuleDraft].self, forKey: .internalRules) ?? []
     systemRules = try container.decodeIfPresent([RuleDraft].self, forKey: .systemRules) ?? []
-    let legacy = try decoder.container(keyedBy: LegacyKeys.self)
-    if legacy.contains(.localRules) || (!container.contains(.internalRules) && !container.contains(.systemRules)) {
-      for i in rules.indices where rules[i].source == nil { rules[i].source = "import" }
-    }
-    let previous = try legacy.decodeIfPresent([RuleDraft].self, forKey: .localRules) ?? []
-    rules.insert(contentsOf: previous.filter { $0.corpRulesTag == nil }, at: 0)
-    internalRules.insert(contentsOf: previous.filter { $0.corpRulesTag != nil }, at: 0)
     serviceGroups = try container.decodeIfPresent([String: String].self, forKey: .serviceGroups)
     serviceRules = try container.decodeIfPresent([RuleDraft].self, forKey: .serviceRules)
     subscription = try container.decodeIfPresent(SubscriptionInfo.self, forKey: .subscription)

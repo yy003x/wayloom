@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as work:
     archive = Path(work) / "release"
     archive.mkdir()
     (archive / "key").touch()
-    for name in ("build", "dist", "docker", "tmp"):
+    for name in ("build", "dist", "tmp"):
         (root / name).mkdir()
     (root / "build/archive").symlink_to(archive, target_is_directory=True)
     prepare_root(root, "boot-1")

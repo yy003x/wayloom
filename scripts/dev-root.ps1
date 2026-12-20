@@ -11,7 +11,7 @@ try {
         $marker = Join-Path $root '.boot-session'
         $previous = if ([IO.File]::Exists($marker)) { [IO.File]::ReadAllText($marker) }
         if ($previous -and $previous -ne $boot) {
-            foreach ($name in 'build','dist','docker','tmp') {
+            foreach ($name in 'build','dist','tmp') {
                 $path = Join-Path $root $name
                 if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
             }

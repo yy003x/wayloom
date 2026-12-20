@@ -1,5 +1,12 @@
 # Wayloom 发布说明
 
+## v1.0.1（构建 5）
+
+- 修复 macOS 开启 TUN 后直连测速可能超时的问题。「出口测速」和网站延迟测试现在通过物理网卡解析目标域名。
+- 五个系统服务组共用直连、个人组和节点列表。勾号显示当前选择，「默认」标出跟随默认时会使用的出口。
+- 从 GitLab 导入系统服务规则时，下载和校验成功后才替换本地清单。分文件保存会检查外部修改，避免覆盖刚在其他编辑器中保存的规则。
+- 改进 macOS 强制停止时的 TUN 清理，以及 Windows 会话异常退出后的系统代理恢复。
+
 ## v1.0.0（构建 4）
 
 Wayloom 支持本地代理、TUN、服务分流和飞连内网。飞连内网支持从 GitLab 匿名导入规则并预览差异。[下载内网规则 JSON](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom-rules/stable/corplink-rules.json)
@@ -12,6 +19,8 @@ Wayloom 支持本地代理、TUN、服务分流和飞连内网。飞连内网支
 - 系统服务分类保存在独立的 `system-rules.json`，飞连内网保存在 `corplink-rules.json`。升级保留已有规则及出口选择。规则模式依次匹配个人规则、飞连内网、普通导入、模板和系统服务，最后使用兜底出口。
 - 节点列表支持直接进入编辑器，切换到规则页再返回时会保留草稿和正在编辑的节点。
 - 系统服务和飞连规则均从 GitLab 的 `stable` 规则包导入。新版服务清单分为 Anthropic、AI 模型、大陆网站、海外网站和其他。可在「分流规则 → 系统服务」预览或编辑，点击「保存并应用」后生效。
+
+## 安装
 
 | 平台 | 发布附件 | 安装 |
 | --- | --- | --- |
@@ -29,4 +38,4 @@ app=/Applications/Wayloom.app
   /usr/bin/open "$app"
 ```
 
-两个安装包的 SHA-256 校验值见发布页。[GitLab 发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v1.0.0)
+两个安装包的 SHA-256 校验值见发布页。[v1.0.1 发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v1.0.1)

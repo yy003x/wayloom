@@ -6,7 +6,6 @@ source scripts/dev-env.sh
 tmp=$(mktemp -d "$TMPDIR/images.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 export CORPLINK_DATA_DIR="$tmp/data" CORPLINK_STATE_DIR="$tmp"
-export WAYLOOM_CALLER_DOCKER_CONFIG="${WAYLOOM_CALLER_DOCKER_CONFIG:-${DOCKER_CONFIG:-$HOME/.docker}}"
 HOME="$tmp/home" source scripts/corplink/common.sh
 source scripts/corplink/image.sh
 source "$root/scripts/corplink/build-context.sh"

@@ -19,7 +19,7 @@ fn example() -> Snapshot {
 }
 
 #[test]
-fn imported_service_rules_use_only_assigned_nodes_or_direct() {
+fn imported_service_rules_render_the_assigned_node_group_or_direct() {
     let mut s = example();
     let mut doc: serde_json::Value =
         serde_json::from_str(include_str!("../../config/sing-box/profile.default.json")).unwrap();
@@ -51,7 +51,7 @@ fn imported_service_rules_use_only_assigned_nodes_or_direct() {
     ]);
     doc["groups"] = json!([{"tag":"Home","outbounds":["office","travel"],"selected":"travel"}]);
     doc["service_groups"] =
-        json!({"Anthropic":"office","AI 模型":"direct","大陆网站":"direct","海外网站":"travel","其他":"travel"});
+        json!({"Anthropic":"office","AI模型":"direct","大陆网站":"direct","海外网站":"travel","其他默认":"travel"});
     s.profile = serde_json::from_value(doc.clone()).unwrap();
     let config = s.render_in(dir.path()).unwrap();
     check_kernel(&config);
@@ -71,7 +71,6 @@ fn imported_service_rules_use_only_assigned_nodes_or_direct() {
             member
         );
     }
-    assert!(!out.iter().any(|o| o["tag"] == "Leisure"));
     let sets = config["route"]["rule_set"].as_array().unwrap();
     assert!(sets.iter().all(|set| set["type"] == "local"
         && std::path::Path::new(set["path"].as_str().unwrap()).is_file()));
@@ -81,8 +80,8 @@ fn imported_service_rules_use_only_assigned_nodes_or_direct() {
         ("fuck-claude.vercel.app", "Anthropic"),
         ("grok.x.com", "Models"),
         ("api.x.ai", "Models"),
-        ("www.youtube.com", "Models"),
-        ("www.github.com", "Models"),
+        ("challenges.cloudflare.com", "Models"),
+        ("api.ipify.org", "Models"),
     ] {
         let found = routes.iter().find(|r| {
             r["outbound"].is_string()
@@ -109,6 +108,16 @@ fn imported_service_rules_use_only_assigned_nodes_or_direct() {
         .unwrap();
     assert_eq!(derived["default"], "direct");
     doc["service_groups"]["大陆网站"] = json!("Models");
+    s.profile = serde_json::from_value(doc.clone()).unwrap();
+    let grouped = s.render_in(dir.path()).unwrap();
+    check_kernel(&grouped);
+    let mainland = grouped["outbounds"]
+        .as_array().unwrap().iter()
+        .find(|o| o["tag"] == "Mainland").unwrap();
+    assert_eq!(mainland["outbounds"], json!(["Models"]));
+    doc["nodes"].as_array_mut().unwrap()
+        .push(json!({"tag":"corplink","server":"127.0.0.1","port":1080}));
+    doc["groups"][0]["outbounds"] = json!(["corplink", "travel"]);
     assert!(
         serde_json::from_value::<Profile>(doc)
             .unwrap()

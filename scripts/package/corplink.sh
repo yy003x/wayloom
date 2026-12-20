@@ -9,16 +9,15 @@ source "$root/scripts/package/inputs.sh"
 if [[ -z ${WAYLOOM_DOWNLOAD_INPUTS:-} ]]; then pin_build_downloads "$stage/downloads" corplink; fi
 prepare_build_context
 context=$DOCKER_CONTEXT
-if [[ -z ${CORPLINK_BUILD_CONTEXT:-} ]]; then
-    client_config=$DOCKER_CONFIG
-    export BUILDX_CONFIG="${BUILDX_CONFIG:-$client_config/buildx}"
-    export DOCKER_CONFIG="$stage/docker"
-    mkdir "$DOCKER_CONFIG"
-    for dir in contexts cli-plugins; do
-        if [[ -d $client_config/$dir ]]; then ln -s "$client_config/$dir" "$DOCKER_CONFIG/$dir"; fi
-    done
-    # 专用构建使用隔离配置；外部 context 原样使用调用者注册的插件和认证。
-    python3 - "$client_config/config.json" "$DOCKER_CONFIG/config.json" <<'PY'
+client_config=$DOCKER_CONFIG
+package_client=$(mktemp -d "$docker_root/package-client.XXXXXX")
+trap 'rm -rf "$stage" "$package_client"' EXIT
+export DOCKER_CONFIG="$package_client"
+for dir in contexts cli-plugins; do
+    if [[ -d $client_config/$dir ]]; then ln -s "$client_config/$dir" "$DOCKER_CONFIG/$dir"; fi
+done
+# 每次打包只带入拉取基础镜像需要的认证。
+python3 - "$client_config/config.json" "$DOCKER_CONFIG/config.json" <<'PY'
 import json
 import os
 import sys
@@ -36,7 +35,6 @@ os.umask(0o077)
 with target.open("x") as output:
     json.dump(config, output)
 PY
-fi
 builder=(docker --context "$context" buildx)
 if ! "${builder[@]}" version >/dev/null 2>&1; then
     builder=("$(brew --prefix)/lib/docker/cli-plugins/docker-buildx")

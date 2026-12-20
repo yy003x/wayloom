@@ -4,10 +4,15 @@ supports_login() {
 }
 
 start_client_image() {
-    local service=$1 query_state=$2 state deadline
+    local service=$1 query_state=$2 expected=$3 from=$4 state deadline id actual
+    local options=(up -d --no-build)
+    # Compose 按运行配置决定是否重建。发布 ID 改变时，即使共用全部镜像层也要切到目标版本。
+    if [[ -n $from && $from != "$expected" ]]; then options+=(--force-recreate); fi
     operation_phase '正在启动飞连容器'
     check_start || return
-    compose up -d --no-build "$service" || return
+    compose "${options[@]}" "$service" || return
+    id=$(compose ps -q "$service") && actual=$(dc inspect -f '{{.Image}}' "$id") || return 1
+    [[ $actual == "$expected" ]] || { echo '飞连容器使用的镜像与选定版本不一致。' >&2; return 1; }
     operation_phase '等待飞连授权服务就绪'
     deadline=$((SECONDS + 90))
     while (( SECONDS < deadline )); do
@@ -30,11 +35,7 @@ start_client_image() {
 }
 
 record_image_selection() {
-    local tmp selection="$settings/image-selection"
-    # 登录目录可被重建，迁移后的镜像选择应写到兼容链接指向的持久目录。
-    if [[ -L $selection && $(readlink "$selection") == "$HOME/.wayloom/docker/image-selection" ]]; then
-        selection="$HOME/.wayloom/docker/image-selection"
-    fi
+    local tmp selection="$docker_state_dir/image-selection"
     tmp=$(mktemp "${selection%/*}/.image-selection.XXXXXX") || return
     printf '%s %s\n' "$1" "$2" >"$tmp" && mv "$tmp" "$selection"
 }
@@ -45,8 +46,8 @@ start_bundle_image() {
     expected=$(cat "$bundle/image.id") || return
     [[ $expected =~ ^sha256:[[:xdigit:]]{64}$ ]] || { echo '随包镜像 ID 无效。' >&2; return 1; }
     current=$(dc image ls --no-trunc -q "$repo:local") || return
-    if [[ -f $settings/image-selection ]]; then
-        selection=$(cat "$settings/image-selection") || return
+    if [[ -f $docker_state_dir/image-selection ]]; then
+        selection=$(cat "$docker_state_dir/image-selection") || return
     fi
     if [[ -n $current && ( $selection == "manual $current" ||
           ( $selection == 'bundle '* && $selection != "bundle $current" && $current != "$expected" ) ) ]] && supports_login "$current"; then
@@ -86,7 +87,7 @@ switch_image() {
     if [[ -n $current && $current != "$target" ]]; then
         dc tag "$current" "$repo:previous" || return
     fi
-    if start_client_image "$service" "$query_state"; then
+    if start_client_image "$service" "$query_state" "$target" "$current"; then
         if [[ $op == rollback ]]; then
             record_image_selection manual "$target" || return
             echo "已切回镜像 ${target}，继续使用原登录态。"
@@ -98,7 +99,7 @@ switch_image() {
     fi
     if [[ -n $current && $current != "$target" ]] && supports_login "$current"; then
         echo '切换失败，正在恢复切换前运行的镜像。' >&2
-        dc tag "$current" "$repo:local" && start_client_image "$service" "$query_state" || {
+        dc tag "$current" "$repo:local" && start_client_image "$service" "$query_state" "$current" "$target" || {
             echo '原镜像恢复失败，已保留 previous 标签。' >&2; return 1;
         }
         if [[ -n $prior ]]; then

@@ -8,6 +8,7 @@ geosite-preset-cursor
 geosite-preset-futu
 geosite-preset-geolocation-!cn
 geosite-preset-github
+geosite-preset-google-gemini
 geosite-preset-google
 geosite-preset-hbo
 geosite-preset-homebrew

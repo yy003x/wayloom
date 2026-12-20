@@ -26,7 +26,6 @@ case "$1" in
     stop)
         rm -f "$settings/enabled" "$control/misses"
         touch "$settings/stopped"
-        check_legacy_proxy stop
         case $(profile_state) in Stopped|Absent) echo '已记录停止意图。'; exit 0 ;; esac
         stop_managed_if_running
         echo '飞连代理已停止。' ;;
@@ -34,7 +33,6 @@ case "$1" in
         remember_start
         guard_start
         operation_phase '正在准备飞连配置和登录数据'
-        check_legacy_proxy
         [[ ! -f $settings/colima-paused ]] || fail 'Colima 已主动停止，请先执行 make colima start。'
         dc info >/dev/null || fail 'Colima 未运行，请先执行 make colima start。'
         mkdir -p "$CORPLINK_DATA_DIR"
@@ -47,7 +45,6 @@ case "$1" in
             CORPLINK_PASSWORD_ID=$(password_id "$conf") || fail '飞连配置或凭据编号无效，请修复 config.json。'
             retry_password_cleanup
             company=$(jq -er '.company_name' "$conf")
-            if [[ -n $CORPLINK_PASSWORD_ID ]]; then import_login_password "$CORPLINK_PASSWORD_ID" "$company"; fi
             company_files restore "$company"
         else
             echo '请执行 make corplink auth 完成首次配置。'

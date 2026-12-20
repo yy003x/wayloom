@@ -18,23 +18,12 @@ pub(crate) enum PanelEdit {
         #[serde(default)]
         enable_service_groups: bool,
     },
-    CorpRoutes {
-        domains: String,
-        cidrs: String,
-    },
     SaveCorpRules(crate::corplink::CorpEdit),
     ImportSystemRules(Vec<config::Rule>),
     SaveSystemRules { base: String, rules: Vec<config::Rule> },
-    ConfirmServiceMigration {
-        revision: String,
-    },
     CopyCorpRule {
         field: String,
         value: String,
-    },
-    ImportCorpRules {
-        tag: String,
-        rules: crate::corplink::CorpRules,
     },
     Replace {
         base: String,
@@ -57,50 +46,32 @@ impl PanelEdit {
         if let Self::SaveSystemRules { base, rules } = self {
             return files.edit_catalog(&base, rules);
         }
-        let replace = matches!(&self, Self::Replace { .. });
-        let raw = files.personal.trim_start_matches('\u{feff}');
-        let separate = crate::Controller::references_system_file(raw);
-        let current = files.resolve(raw)?;
-        let edit = match self {
-            Self::Replace { base, text } if separate => {
-                Self::Replace {
-                    base: if base == raw || base == files.personal { current.clone() } else { base },
-                    text: files.resolve(&text)?,
-                }
-            }
-            other => other,
+        let Self::Replace { base, text } = self else {
+            return self.merge(&files.resolved_personal()?);
         };
-        let mut p = edit.merge(&current)?;
-        if !replace {
-            return Ok(p);
-        }
-        if let Ok(stored) = serde_json::from_str::<Profile>(&current) {
-            ensure!(restore_catalog || p.service_rules.is_none() || p.service_rules == stored.service_rules,
-                "请在「系统服务」编辑 system-rules.json");
-            if !restore_catalog && p.service_rules.is_none() { p.service_rules = stored.service_rules; }
-        }
-        let path = ctl.corp_path();
-        if path.try_exists()? {
-            // JSON 编辑器只展示个人字段；原生客户端也可能原样回传待迁移的旧清单。
-            let old = serde_json::from_str::<config::RuleLists>(&current)
-                .map(|v| v.internal)
-                .unwrap_or_default();
-            ensure!(
-                p.routes.internal.is_empty()
-                    || p.routes
-                        .internal
-                        .iter()
-                        .map(config::Rule::with_implicit_route)
-                        .eq(old.iter().map(config::Rule::with_implicit_route)),
-                "请在「飞连内网」编辑 corplink-rules.json"
-            );
-            p.routes.internal = old;
-            let mut effective = p.clone();
-            crate::Controller::overlay_corp(&mut effective, &path)?;
-            effective.validate()?;
+        let current = if base == files.personal || base == files.personal.trim_start_matches('\u{feff}') {
+            base.clone()
         } else {
-            p.validate()?;
+            files.resolved_personal()?
+        };
+        let text = if restore_catalog {
+            let mut doc = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+            config::RuleLists::read_backup_sources(&mut doc);
+            serde_json::to_string(&doc)?
+        } else {
+            text
+        };
+        let mut p = Self::Replace { base, text: files.resolve(&text)? }.merge(&current)?;
+        if !restore_catalog || p.service_rules.is_none() {
+            let retained = files.retained_rules()?;
+            ensure!(p.service_rules.as_ref().is_none_or(|rules| rules == &retained),
+                    "请在「系统服务」编辑 system-rules.json");
+            p.service_rules = Some(retained);
         }
+        ensure!(p.routes.internal.is_empty(), "请在「飞连内网」编辑 corplink-rules.json");
+        let mut effective = p.clone();
+        crate::Controller::overlay_corp(&mut effective, &ctl.corp_path())?;
+        effective.validate()?;
         Ok(p)
     }
 
@@ -118,15 +89,6 @@ impl PanelEdit {
                 Ok(p)
             }
             Self::SaveSystemRules { .. } => anyhow::bail!("保存系统服务规则需要原始文件版本"),
-            Self::ConfirmServiceMigration { revision } => {
-                let mut p: Profile = serde_json::from_str(current)?;
-                ensure!(
-                    revision == crate::profile_revision(current) && p.pending_service_migration(),
-                    "配置已变化，请重新读取后再确认服务分流"
-                );
-                p.service_rules = Some(Vec::new());
-                Ok(p)
-            }
             Self::SaveCorpRules(_) => anyhow::bail!("独立内网规则需要由配置保存事务处理"),
             Self::CopyCorpRule { field, value } => {
                 let mut p: Profile = serde_json::from_str(current)?;
@@ -170,16 +132,6 @@ impl PanelEdit {
                 for (service, node) in service_selections {
                     p.select_service(&service, node)?;
                 }
-                Ok(p)
-            }
-            Self::CorpRoutes { domains, cidrs } => {
-                let mut p: Profile = serde_json::from_str(current)?;
-                p.add_corp_routes(&domains, &cidrs)?;
-                Ok(p)
-            }
-            Self::ImportCorpRules { tag, rules } => {
-                let mut p: Profile = serde_json::from_str(current)?;
-                p.import_corp_rules(tag, rules)?;
                 Ok(p)
             }
             Self::Replace { base, text } => {
@@ -260,7 +212,6 @@ mod tests {
         let fresh: Profile = serde_json::from_str(config::DEFAULT_PROFILE)?;
         assert!(
             !fresh.has_service_rules()
-                && !fresh.pending_service_migration()
                 && fresh.with_services()?.routes.system.is_empty()
         );
         let rules: Vec<config::Rule> = serde_json::from_str(config::PUBLISHED_SERVICE_RULES)?;
@@ -269,6 +220,10 @@ mod tests {
         let reloaded: Profile = serde_json::from_slice(&serde_json::to_vec(&imported)?)?;
         reloaded.validate()?;
         assert!(reloaded.service_rules.as_deref() == Some(rules.as_slice()));
+        assert!(reloaded.nodes.is_empty() && reloaded.groups.is_empty());
+        assert!(reloaded.service_groups.as_ref().is_some_and(BTreeMap::is_empty));
+        assert!(reloaded.routes.ordered().next().is_none());
+        assert_eq!(reloaded.fallback, fresh.fallback);
         let defaults = reloaded.with_services()?.routes.system.clone();
         assert!(defaults.iter().any(|r| r.outbound == "direct"
             && r.rule_set.iter().any(|s| s == "geoip-builtin-overseas")));
@@ -288,47 +243,6 @@ mod tests {
         drop(enabled);
         configured.select_service("Models", String::new())?;
         assert!(configured.with_services()?.routes.system == defaults);
-        Ok(())
-    }
-
-    #[test]
-    fn five_group_import_preserves_explicit_routes_to_retired_selectors() -> Result<()> {
-        let mut doc: serde_json::Value = serde_json::from_str(config::DEFAULT_PROFILE)?;
-        doc["nodes"] = json!([
-            {"tag":"General","server":"192.0.2.1","port":1080},
-            {"tag":"hk","server":"192.0.2.2","port":1080}
-        ]);
-        doc["service_groups"] = json!({"Models":"direct","General":"hk","Checks":"hk"});
-        doc["service_rules"] = json!([
-            {"domain":["old.test"],"outbound":"Leisure"}, {"outbound":"Other"}
-        ]);
-        doc["groups"] = json!([{"tag":"home","outbounds":["Checks","hk"],"selected":"Checks"}]);
-        doc["final"] = json!("Checks");
-        doc["rules"] = json!([
-            {"domain":["personal.test"],"outbound":"service:General"},
-            {"domain":["alias.test"],"outbound":"wayloom-General-1"},
-            {"domain":["unpinned.test"],"outbound":"service:Leisure"},
-            {"domain":["node.test"],"outbound":"General"}
-        ]);
-        let old: Profile = serde_json::from_value(doc.clone())?;
-        old.validate()?;
-        assert_eq!(old.service_names().len(), 5);
-        let import = || -> Result<_> {
-            Ok(PanelEdit::ImportSystemRules(serde_json::from_str(config::PUBLISHED_SERVICE_RULES)?))
-        };
-        let next = import()?.merge(&doc.to_string())?;
-        next.validate()?;
-        assert_eq!(next.service_names(), ["Anthropic", "Models", "Mainland", "Overseas", "Other"]);
-        assert_eq!(next.service_groups.as_ref().unwrap(), &BTreeMap::from([("Models".into(), "direct".into())]));
-        assert_eq!(next.fallback, "hk");
-        assert_eq!(next.groups[0].outbounds, ["hk"]);
-        assert_eq!(next.groups[0].selected, "hk");
-        assert_eq!(next.routes.ordered().map(|r| r.outbound.as_str()).collect::<Vec<_>>(),
-            ["hk", "hk", "hk", "General"]);
-        let saved = serde_json::to_string(&next)?;
-        assert_eq!(serde_json::to_string(&import()?.merge(&saved)?)?, saved);
-        doc["service_groups"] = json!({"Models":"direct","AI 模型":"hk"});
-        assert!(serde_json::from_value::<Profile>(doc).is_err());
         Ok(())
     }
 
@@ -370,7 +284,7 @@ mod tests {
         for invalid in [
             json!({"domain":["x.test"],"outbound":"direct"}),
             json!({"domain":["x.test"],"action":"reject"}),
-            json!({"domain":["bad domain"],"outbound":"Checks"}),
+            json!({"domain":["bad domain"],"outbound":"Models"}),
         ] {
             assert!(import(&again, json!([invalid])).is_err());
         }

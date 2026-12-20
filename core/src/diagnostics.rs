@@ -243,9 +243,7 @@ impl Controller {
     fn desktop_selections(&self) -> Result<(Snapshot, Value, String)> {
         #[cfg(not(windows))]
         {
-            let (snap, proxies, revision) = self
-                .selection_context()?
-                .context("请在设置中更新运行中的 TUN 后台")?;
+            let (snap, proxies, revision) = self.selection_context()?;
             Ok((snap, proxies, revision.to_string()))
         }
         #[cfg(windows)]

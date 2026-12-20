@@ -105,19 +105,17 @@ try {
     Write-Host "首次启动 OK: $($p.MainWindowTitle)"
     $cli = Join-Path $bundle 'wayloom-cli.exe'
     if ($SharedDesktop) {
-        # 使用同一桌面会话和另一套旧数据，确保第二个 EXE 在单实例转交前没有迁移副作用。
+        # 第二个进程应将窗口交给已有会话，无需初始化另一套用户目录。
         $secondHome = Join-Path $env:TEMP ("wayloom-second-" + [guid]::NewGuid())
         try {
             $env:USERPROFILE = $secondHome
             $env:LOCALAPPDATA = "$secondHome/local"
-            $oldService = New-Item -ItemType Directory -Force "$secondHome/.wayloom/config/service"
-            New-Item -ItemType Directory -Force "$secondHome/.wayloom/cache/webview" | Out-Null
-            [IO.File]::WriteAllText("$oldService/system-proxy.json",$rolledBack)
+            New-Item -ItemType Directory -Force $secondHome | Out-Null
             Copy-Item "$bundle/Wayloom.exe","$bundle/wayloom-cli.exe" -Destination $secondHome
             $second = Start-Process "$secondHome/Wayloom.exe" -PassThru
             if (!$second.WaitForExit(15000)) { $second.Kill(); throw '第二个共享桌面没有退出' }
-            if ($second.ExitCode -or !(Test-Path "$oldService/system-proxy.json") -or (Test-Path "$secondHome/.wayloom/run/service")) {
-                throw '已有桌面会话运行时第二个 EXE 修改了旧服务数据'
+            if ($second.ExitCode -or (Test-Path "$secondHome/.wayloom/run/service")) {
+                throw '第二个 EXE 未能转交给现有桌面会话'
             }
         } finally {
             $env:USERPROFILE = $realHome
@@ -200,8 +198,8 @@ try {
         }
     } else {
         $elapsed = [Diagnostics.Stopwatch]::StartNew()
-        $legacy = & $cli status 2>&1 | Out-String
-        if (!$LASTEXITCODE -or $legacy -notmatch 'WinForms' -or $elapsed.Elapsed.TotalSeconds -gt 10) { throw '原生托盘未及时提示使用原生面板' }
+        $nativePanelStatus = & $cli status 2>&1 | Out-String
+        if (!$LASTEXITCODE -or $nativePanelStatus -notmatch 'WinForms' -or $elapsed.Elapsed.TotalSeconds -gt 10) { throw '原生托盘未及时提示使用原生面板' }
     }
 } finally { if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() } }
 if ($SharedDesktop) {

@@ -6,19 +6,20 @@ use std::{
 };
 
 const SERVICES: [(&str, &str); 5] = [
-    ("Anthropic", "Anthropic"),
-    ("Models", "AI 模型"),
+    ("Anthropic", "A社分流"),
+    ("Models", "AI模型"),
     ("Mainland", "大陆网站"),
     ("Overseas", "海外网站"),
-    ("Other", "其他"),
+    ("Other", "其他默认"),
 ];
-const RETIRED: [(&str, &str); 3] = [
-    ("General", "通用服务"),
-    ("Leisure", "休闲娱乐"),
-    ("Checks", "网络验证"),
-];
+const RETIRED: [(&str, &str); 3] = [("General", "通用服务"), ("Leisure", "休闲娱乐"), ("Checks", "网络验证")];
 
 fn service_info(name: &str) -> Option<(&'static str, &'static str)> {
+    let name = match name {
+        "AI 模型" => "Models",
+        "其他" => "Other",
+        name => name,
+    };
     SERVICES
         .into_iter()
         .chain(RETIRED)
@@ -74,16 +75,6 @@ impl Profile {
     pub(crate) fn service_names(&self) -> Vec<&'static str> {
         SERVICES
             .into_iter()
-            .chain(RETIRED.into_iter().filter(|(id, _)| {
-                self.service_groups
-                    .as_ref()
-                    .is_some_and(|pins| pins.contains_key(*id))
-                    || self
-                        .service_rules
-                        .iter()
-                        .flatten()
-                        .any(|r| r.service_id() == *id)
-            }))
             .map(|(id, _)| id)
             .collect()
     }
@@ -108,6 +99,9 @@ impl Profile {
             .collect();
         if let Some(node) = pinned.get(self.fallback.as_str()) {
             self.fallback.clone_from(node);
+        }
+        if let Some(selected) = &mut self.selected && let Some(node) = pinned.get(selected.as_str()) {
+            selected.clone_from(node);
         }
         for group in &mut self.groups {
             if let Some(node) = pinned.get(group.selected.as_str()) {

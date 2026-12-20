@@ -175,6 +175,9 @@ impl Controller {
                     target = Some(name);
                 }
             }
+            ensure!(target.is_some() || [&before, &after].iter().any(|state|
+                serde_json::from_str::<Value>(state.personal.trim_start_matches('\u{feff}')).is_ok()
+            ), "规则事务缺少有效的个人配置");
             self.publish_files(&before, &after, target.unwrap_or(FILE))?;
             fs::remove_file(self.journal_path())?;
         }
@@ -556,6 +559,52 @@ mod tests {
         ctl.initialize_system_files()?;
         assert!(ctl.profile_text().is_err());
         assert_eq!(fs::read_to_string(old_path)?, rules);
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_personal_repair_can_finish_or_restore_the_original_bytes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ctl = Controller::in_directory(dir.path());
+        fs::write(ctl.profile_location(), DEFAULT_PROFILE)?;
+        ctl.initialize_system_files()?;
+        let good = ctl.stored_files()?;
+        let broken = ProfileFiles { personal: "{incomplete".into(), rules: Some("[bad".into()) };
+        for (from, to) in [(&broken, &good), (&good, &broken)] {
+            fs::write(ctl.profile_location(), &from.personal)?;
+            fs::write(ctl.system_path(), to.rules.as_deref().unwrap())?;
+            fs::write(ctl.journal_path(), serde_json::to_vec(&(from, to))?)?;
+            ctl.initialize_system_files()?;
+            assert!(ctl.stored_files()? == *to);
+            assert!(!ctl.journal_path().exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn replacing_catalog_keeps_pinned_outlets_and_personal_tag_collisions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ctl = Controller::in_directory(dir.path());
+        fs::write(ctl.profile_location(), DEFAULT_PROFILE)?;
+        ctl.initialize_system_files()?;
+        let mut doc: Value = serde_json::from_str(DEFAULT_PROFILE)?;
+        doc["nodes"] = json!([{"tag":"hk","server":"proxy.example","port":1080},
+                              {"tag":"General","server":"other.example","port":1080}]);
+        doc["service_groups"] = json!({"General":"hk","AI 模型":"hk"});
+        doc["rules"] = json!([{"domain":["pin.test"],"outbound":"service:General"},
+                              {"domain":["keep.test"],"outbound":"General"}]);
+        doc["service_rules"] = json!([{"domain":["ai.test"],"outbound":"AI 模型"},{"outbound":"其他"}]);
+        ctl.persist_complete_profile(&doc.to_string())?;
+        let files = ctl.stored_files()?;
+        files.profile()?.validate()?;
+        let next = files.edit_catalog(&files.catalog_revision(&files.profile()?)?, serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?)?;
+        next.validate()?;
+        let pins = next.service_groups.as_ref().unwrap();
+        assert_eq!(pins.get("Models").map(String::as_str), Some("hk"));
+        assert!(!pins.contains_key("General"));
+        assert_eq!(next.routes.personal[0].outbound, "hk");
+        assert_eq!(next.routes.personal[1].outbound, "General");
+        assert_eq!(next.service_names().len(), 5);
         Ok(())
     }
 

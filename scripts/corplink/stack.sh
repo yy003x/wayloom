@@ -90,9 +90,31 @@ case "${2:-}" in
         # 在 Wayloom 专用的 Colima 环境内停止。来宾可响应时保留其他容器。
         touch "$settings/stopped" "$settings/colima-paused"
         rm -f "$settings/enabled" "$control/misses"
-        legacy_result=0
-        (check_legacy_proxy force-stop) || legacy_result=$?
-        [[ -d $COLIMA_HOME/default || -d $LIMA_HOME/colima ]] || exit "$legacy_result"
+        # 原实例可能同时运行其他项目，只查询有本项目名称和 Compose 标签的活动容器。
+        original_socket="$HOME/.colima/default/docker.sock"
+        original_status=0
+        if [[ ! -S $original_socket && ( -d $HOME/.colima/default || -d $HOME/.colima/_lima/colima ) ]]; then
+            original_vm=$(COLIMA_HOME="$HOME/.colima" LIMA_HOME="$HOME/.colima/_lima" \
+                bounded_command colima list --json | jq -rs 'map(select(.name=="default")) | .[0].status // "Absent"') || original_vm=Unknown
+            case "$original_vm" in
+                Stopped|Absent) ;;
+                *) echo "原 Colima 实例状态为 ${original_vm}，无法确认其中的飞连已停止。" >&2; original_status=1 ;;
+            esac
+        fi
+        if [[ -S $original_socket && ! $original_socket -ef $COLIMA_HOME/default/docker.sock ]]; then
+            if original=$(bounded_command docker --host "unix://$original_socket" ps -q \
+                --filter "name=^/${name}$" --filter label=com.docker.compose.project=local-proxy \
+                --filter label=com.docker.compose.service=corplink); then
+                if [[ -n $original ]]; then
+                    echo "原 Colima default 实例中的飞连仍在运行，请在该实例中停止 ${name}。" >&2
+                    original_status=1
+                fi
+            else
+                echo "无法确认原 Colima 实例的飞连是否已停止，请检查 ${original_socket}。" >&2
+                original_status=1
+            fi
+        fi
+        [[ -d $COLIMA_HOME/default || -d $LIMA_HOME/colima ]] || exit "$original_status"
         bounded_docker() {
             bounded_command docker --context colima "$@"
         }
@@ -103,13 +125,13 @@ case "${2:-}" in
                     if [[ -n $id && $id != "$ids" ]]; then
                         if [[ -n $ids && $remaining == *"$ids"* ]]; then fail '其他容器仍在运行，飞连容器未能停止。'; fi
                         echo '其他容器仍在运行，已保留虚拟机。'
-                        exit "$legacy_result"
+                        exit "$original_status"
                     fi
                 done <<<"$remaining"
             fi
         fi
         colima stop --force --profile default
-        exit "$legacy_result"
+        exit "$original_status"
         ;;
     stop)
         /bin/bash "$root/scripts/corplink/service.sh" --locked stop

@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-# 旧 LaunchAgent 将当时的默认路径固化到了环境里，重启任务也会再次传入它。
+# 已注册的守护任务会反复传入安装时写入的默认目录。
 if [[ ${CORPLINK_DATA_DIR:-} == "$HOME/.config/wayloom/corplink" ]]; then unset CORPLINK_DATA_DIR; fi
 source "$(dirname "$0")/common.sh"
 source "$root/scripts/colima.sh"
@@ -20,7 +20,11 @@ case "$1" in
         desired || exit 0
         dc info >/dev/null
         id=$(managed_id)
-        if [[ -z $id || $(dc inspect -f '{{.State.Running}}' "$id") != true ]]; then
+        mount=''
+        if [[ -n $id ]]; then
+            mount=$(dc inspect -f '{{if .State.Running}}{{range .Mounts}}{{if and (eq .Type "bind") (eq .Destination "/data")}}{{.Source}}{{end}}{{end}}{{end}}' "$id")
+        fi
+        if [[ -z $mount || ! $mount -ef $CORPLINK_DATA_DIR ]]; then
             /bin/bash "$root/scripts/corplink/service.sh" --locked start
             exit
         fi

@@ -11,6 +11,7 @@ use rustls::{Certificate, CertificateError, ClientConfig, Error, ServerName};
 pub(crate) fn certificate_failure(error: &anyhow::Error) -> bool {
     // Linux 上默认的 reqwest TLS 后端将 OpenSSL 校验原因保留在错误链中。
     error.chain().any(|cause| {
+        matches!(cause.downcast_ref::<rustls::Error>(), Some(rustls::Error::InvalidCertificate(_))) ||
         cause.downcast_ref::<openssl::error::ErrorStack>().is_some_and(|stack|
             stack.errors().iter().any(|e| e.reason() == Some("certificate verify failed")))
     })
@@ -118,7 +119,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn migration_distinguishes_an_untrusted_certificate_from_connection_refused() -> Result<()> {
+    async fn discovery_retry_distinguishes_an_untrusted_certificate_from_connection_refused() -> Result<()> {
         use openssl::ssl::{SslAcceptor, SslMethod};
         let (cert, key) = certificate_and_key(4_102_444_800, true)?;
         let mut tls = SslAcceptor::mozilla_intermediate(SslMethod::tls())?;

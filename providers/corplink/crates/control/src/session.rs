@@ -26,7 +26,6 @@ pub struct Session {
     api: Api,
     auth: AuthWeb,
     login: Login,
-    checked_directory: bool,
     /// 当前连接的节点接口地址。
     endpoint: Option<Url>,
 }
@@ -145,11 +144,10 @@ pub fn fastest<T>(results: Vec<(usize, Result<(Duration, T)>)>) -> Option<(usize
 impl Session {
     pub fn new(conf: Config, auth: AuthWeb, login: Login) -> Result<Session> {
         let api = Api::new(&conf)?;
-        Ok(Session { conf, api, auth, login, checked_directory: false, endpoint: None })
+        Ok(Session { conf, api, auth, login, endpoint: None })
     }
 
     pub fn use_directory(&mut self, company: &Company) -> Result<bool> {
-        self.checked_directory = true;
         if self.conf.directory_gateway_tls == Some(false) {
             return Ok(false);
         }
@@ -301,13 +299,13 @@ impl Session {
             bail!("没有可用节点（要求名称 {}）", wanted.as_deref().unwrap_or("任意"));
         }
         let (mut selected, certificate_failed) = self.select_node(&nodes, latency).await;
-        // 旧配置只在证书验证失败时试用发现服务的证书，探测实际成功后再迁移。
+        // 公有信任链失效时向企业发现服务核对网关证书，通过验证后才保存策略。
         if selected.is_none() && certificate_failed && server.scheme() == "https"
-            && !self.checked_directory && self.conf.directory_gateway_tls.is_none() {
+            && self.conf.directory_gateway_tls != Some(false) {
             let company = lookup_company(&self.conf.company_name).await.context("节点连接失败，查询企业网关证书")?;
             if self.use_directory(&company)? {
                 selected = self.select_node(&nodes, latency).await.0;
-                if selected.is_some() {
+                if selected.is_some() && self.conf.directory_gateway_tls.is_none() {
                     self.conf.directory_gateway_tls = Some(true);
                     self.conf.save()?;
                 }

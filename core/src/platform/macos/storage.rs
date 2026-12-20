@@ -74,6 +74,19 @@ impl crate::Controller {
 
     // 仅在持锁且服务已验收时发布这个文件。逐项发布被中断时，下次打开或变更会接着完成。
     pub(super) fn recover_records(&self) -> Result<()> {
+        let previous = self.dir.join("stop-network.json");
+        let current = self.path("stop-network.json");
+        if previous != current && let Some(bytes) = read_optional(&previous)?
+            && self.dir.canonicalize()? != self.state_dir.canonicalize()? {
+            if let Some(existing) = read_optional(&current)? {
+                anyhow::ensure!(existing == bytes ||
+                    serde_json::from_slice::<serde_json::Value>(&existing)? == serde_json::from_slice::<serde_json::Value>(&bytes)?,
+                    "两份停服清理记录冲突，请核对 {} 和 {}", previous.display(), current.display());
+            } else {
+                private_write(&current, &bytes)?;
+            }
+            fs::remove_file(previous)?;
+        }
         let journal = self.accepted_records();
         if let Some(bytes) = read_optional(&journal)? {
             let records: Vec<(Record, Option<String>)> = serde_json::from_slice(&bytes)?;
@@ -151,14 +164,6 @@ pub(crate) fn open(home: &Path) -> Result<crate::Controller> {
     }
     crate::desktop::operation_phase("正在读取配置，等待配置锁")?;
     let _lock = ctl.lock()?;
-    let legacy = ctl.dir.join("stop-network.json");
-    if let Some(bytes) = read_optional(&legacy)? {
-        let durable = ctl.path("stop-network.json");
-        if !durable.try_exists()? {
-            private_write(&durable, &bytes)?;
-        }
-        fs::remove_file(legacy)?;
-    }
     if !ctl.path("token").try_exists()? {
         let token = super::macos::output(&mut std::process::Command::new("/usr/bin/uuidgen"))?;
         private_write(&ctl.path("token"), token.as_bytes())?;

@@ -1042,13 +1042,18 @@ mod tests {
         let runtime = snapshot.render_in(&c.state_dir)?;
         private_write(&c.path("runtime.json"), &serde_json::to_vec(&runtime)?)?;
         c.save_applied(&snapshot)?;
-        let legacy = c.dir.join("stop-network.json");
-        private_write(&legacy, br#"{"routes":[],"proxy":null,"refresh_dns":true}"#)?;
-        let migrated = storage::open(home)?;
-        assert!(!legacy.exists());
-        assert!(migrated.stop_record()?.unwrap().refresh_dns);
+        let previous = c.dir.join("stop-network.json");
+        private_write(
+            &previous,
+            br#"{"routes":[],"proxy":null,"refresh_dns":true}"#,
+        )?;
+        private_write(&c.path("stop-network.json"), br#"{"routes":[],"proxy":null}"#)?;
+        assert!(storage::open(home).err().unwrap().to_string().contains("冲突"));
+        assert!(previous.exists() && c.path("stop-network.json").exists());
+        fs::remove_file(c.path("stop-network.json"))?;
         fs::remove_dir_all(cache)?;
         let reopened = storage::open(home)?;
+        assert!(!previous.exists());
         assert_eq!(fs::read(reopened.path("enabled"))?, b"1");
         assert_eq!(fs::read(reopened.path("last-start-mode"))?, b"mixed");
         assert_eq!(fs::read(home.join(".wayloom/run/panel-state.json"))?, b"{}");

@@ -416,7 +416,7 @@ pub fn serve_tun_api(config: &Path) -> Result<()> {
         };
         let reply = config_api(tun::JOB, config, endpoint)
             .and_then(|mut value| {
-                if endpoint == "version" && value.is_object() {
+                if op[0] == b'v' && value.is_object() {
                     value["wayloom_proxies"] = Value::Bool(true);
                 }
                 if op[0] == b'd' {

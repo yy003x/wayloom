@@ -7,8 +7,8 @@ require_tool() {
 }
 
 launch_colima() {
-    if [[ -z ${WAYLOOM_OPERATION_DIR:-} ]]; then colima start "$@"; return; fi
-    colima start "$@" 2>&1 | while IFS= read -r line; do
+    if [[ -z ${WAYLOOM_OPERATION_DIR:-} ]]; then start_colima_vm colima "$@"; return; fi
+    start_colima_vm colima "$@" 2>&1 | while IFS= read -r line; do
         printf '%s\n' "$line" >&2
         case "$line" in
             *[Dd]ownload*) operation_phase '正在下载 Colima 虚拟机镜像' ;;

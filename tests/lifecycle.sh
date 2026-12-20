@@ -28,6 +28,31 @@ jq -e '.force_protocol=="tcp" and .route_mode=="split" and .platform=="lark"' co
 sandbox=$(mktemp -d "$TMPDIR/lifecycle.XXXXXX")
 trap 'rm -rf "$sandbox"' EXIT
 export CORPLINK_DATA_DIR="$sandbox/config" CORPLINK_STATE_DIR="$sandbox/state"
+HOME="$sandbox/archive-home" /bin/bash -eu <<'CHECK_ARCHIVES'
+    source scripts/download-cache.sh
+    mkdir -p "$HOME/work"
+    work="$HOME/work"
+    printf '打包依赖\n' >"$work/source"
+    digest=$(archive_digest "$work/source")
+    packaging_archive "$digest" "$work/first" curl -qfsS "file://$work/source" -o
+    unused=$(printf unused | shasum -a 256 | cut -d' ' -f1)
+    touch "$HOME/.wayloom/cache/downloads/packaging/$unused"
+    pin_downloads "$work/inputs" "packaging/$digest"
+    test ! -e "$work/inputs/packaging/$unused"
+    rm -rf "$HOME/.wayloom/cache"
+    packaging_archive "$digest" "$work/from-pin" curl -qfsS "file://$work/missing" -o
+    cmp "$work/source" "$work/from-pin"
+    unset WAYLOOM_DOWNLOAD_INPUTS
+    cache_file="$HOME/.wayloom/cache/downloads/packaging/$digest"
+    mkdir -p "${cache_file%/*}"
+    echo damaged >"$cache_file"
+    packaging_archive "$digest" "$work/repaired" curl -qfsS "file://$work/source" -o
+    cmp "$work/source" "$cache_file"
+    rm -rf "$HOME/.wayloom/cache"
+    touch "$HOME/.wayloom/cache"
+    packaging_archive "$digest" "$work/uncached" curl -qfsS "file://$work/source" -o
+    cmp "$work/source" "$work/uncached"
+CHECK_ARCHIVES
 # 与 App 一样优先使用 macOS 自带的 jq，覆盖不同版本的表达式优先级差异。
 HOME="$sandbox/home" PATH="/usr/bin:/bin:$PATH" /bin/bash -eu <<'CHECK_COMPANY'
     source scripts/corplink/common.sh

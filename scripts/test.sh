@@ -30,6 +30,10 @@ case ${1:-} in
     *) echo '未知测试子命令，请运行 make test 查看用法。' >&2; exit 2 ;;
 esac
 
+source scripts/package/inputs.sh
+inputs=$(mktemp -d "$TMPDIR/test-downloads.XXXXXX")
+trap 'rm -rf "$inputs"' EXIT
+pin_build_downloads "$inputs" test
 python3 tests/dev-storage.py
 test_updates
 test_exit_ip

@@ -5,6 +5,8 @@ cd "$root"
 source scripts/dev-env.sh
 stage=$(mktemp -d "$LOCAL_PROXY_WORK_DIR/desktop.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
+source "$root/scripts/package/inputs.sh"
+pin_build_downloads "$stage/downloads" corplink
 app="$stage/Wayloom Desktop.app"
 bundle="$app/Contents"
 mkdir -p "$bundle"/{MacOS,Helpers,Resources}

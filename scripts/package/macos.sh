@@ -16,6 +16,8 @@ esac
 prepare_signing "$mode" "$root/packaging/macos/local-signing.sha1"
 stage=$(mktemp -d "$TMPDIR/package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
+source "$root/scripts/package/inputs.sh"
+pin_build_downloads "$stage/downloads" app
 prefix=$(/bin/bash scripts/package/bottle.sh sing-box "$stage/bottles")
 if [[ $mode == zip ]]; then
     if [[ -z ${SING_BOX_SOURCE_DIR:-} ]]; then

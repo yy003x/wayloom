@@ -4,7 +4,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/../dev-env.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/environment.sh"
 
 use_build_colima_environment() {
-    use_colima_environment "$WAYLOOM_DEV_ROOT/docker" "$TMPDIR"
+    use_colima_environment build
 }
 
 start_build_colima() {
@@ -12,8 +12,8 @@ start_build_colima() {
     state=$(profile_state "$profile")
     args=(--profile "$profile" --activate=false --ssh-config=false)
     case $state in
-        Absent) colima start "${args[@]}" --runtime docker --cpus 2 --memory 4 --disk 20 >&2 ;;
-        Stopped) colima start "${args[@]}" >&2 ;;
+        Absent) start_colima_vm "colima-$profile" "${args[@]}" --runtime docker --cpus 2 --memory 4 --disk 20 >&2 ;;
+        Stopped) start_colima_vm "colima-$profile" "${args[@]}" >&2 ;;
         Running) ;;
         *) echo "Colima $profile 当前为 $state，无法准备构建环境。" >&2; return 1 ;;
     esac

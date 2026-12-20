@@ -3,10 +3,12 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 source "$root/scripts/corplink/build-context.sh"
 dest=$1
-prepare_build_context
-context=$DOCKER_CONTEXT
 stage=$(mktemp -d "$TMPDIR/lima-runtime.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
+source "$root/scripts/package/inputs.sh"
+if [[ -z ${WAYLOOM_DOWNLOAD_INPUTS:-} ]]; then pin_build_downloads "$stage/downloads" corplink; fi
+prepare_build_context
+context=$DOCKER_CONTEXT
 if [[ -z ${CORPLINK_BUILD_CONTEXT:-} ]]; then
     client_config=$DOCKER_CONFIG
     export BUILDX_CONFIG="${BUILDX_CONFIG:-$client_config/buildx}"
@@ -54,16 +56,10 @@ for binary in colima docker docker-compose; do
 done
 # 使用同一上游发行版的宿主、guest agent 和模板，避免 Homebrew 新 SDK 抬高 App 最低系统要求。
 archive=lima-2.3.0-Darwin-arm64.tar.gz
-digest=b7af444bd8f91d3c307477e562f2cf3bd7595d62b9429185e4fa841563578cfc
-cached="$LOCAL_PROXY_WORK_DIR/$archive"
-verify() { [[ $(shasum -a 256 <"$1" | awk '{print $1}') == "$digest" ]]; }
-if [[ ! -f $cached ]] || ! verify "$cached"; then
-    curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 \
-        "https://github.com/lima-vm/lima/releases/download/v2.3.0/$archive" -o "$stage/$archive"
-    verify "$stage/$archive" || { echo 'Lima 发行包摘要不匹配。' >&2; exit 1; }
-    mv -f "$stage/$archive" "$cached"
-fi
-tar -xzf "$cached" -C "$stage" ./bin/limactl ./bin/lima ./share/lima/templates \
+digest=$lima_archive_digest
+packaging_archive "$digest" "$stage/$archive" curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 \
+    "https://github.com/lima-vm/lima/releases/download/v2.3.0/$archive" -o
+tar -xzf "$stage/$archive" -C "$stage" ./bin/limactl ./bin/lima ./share/lima/templates \
     ./share/lima/lima-guestagent.Linux-aarch64.gz ./share/doc/lima/LICENSE
 lima_prefix=$(/bin/bash "$root/scripts/package/bottle.sh" lima "$stage/bottles")
 install -m 755 "$lima_prefix/bin/limactl" "$dest/bin/limactl"
@@ -72,7 +68,7 @@ mv "$stage/share/lima/"* "$dest/share/lima/"
 install -m 644 "$stage/share/doc/lima/LICENSE" "$dest/licenses/lima-LICENSE"
 install -m 644 "$root/compose.yaml" "$dest/"
 install -m 644 "$root/config/corplink.example.json" "$dest/config/"
-install -m 644 "$root/scripts/colima.sh" "$dest/scripts/"
+install -m 644 "$root"/scripts/{colima,download-cache}.sh "$dest/scripts/"
 install -m 644 "$root"/scripts/corplink/{common,environment,image,service,stack,storage-guard}.sh "$dest/scripts/corplink/"
 install -m 644 "$root"/scripts/corplink/{image-input,bounded-command}.pl "$dest/scripts/corplink/"
 install -m 644 "$root/scripts/corplink/compose.password.yaml" "$dest/scripts/corplink/"

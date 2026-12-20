@@ -19,6 +19,8 @@ if (( ${#missing[@]} )); then
     brew install "${missing[@]}"
 fi
 /bin/bash "$(dirname "$0")/check-kernel.sh" "$(brew --prefix sing-box)/bin/sing-box"
+source "$(dirname "$0")/corplink/environment.sh"
+use_colima_environment
 colima version | sed '/^git commit:/d'
 docker --version
 sing-box version | sed '/^Tags:/d'

@@ -23,7 +23,7 @@ def prepare_root(root, boot):
         marker = root / ".boot-session"
         previous = marker.read_text().strip() if marker.exists() else None
         if previous is not None and previous != boot:
-            for name in ("build", "dist", "docker", "tmp"):
+            for name in ("build", "dist", "tmp"):
                 path = root / name
                 if path.is_symlink() or path.is_file():
                     path.unlink()

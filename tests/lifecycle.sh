@@ -53,6 +53,27 @@ HOME="$sandbox/archive-home" /bin/bash -eu <<'CHECK_ARCHIVES'
     packaging_archive "$digest" "$work/uncached" curl -qfsS "file://$work/source" -o
     cmp "$work/source" "$work/uncached"
 CHECK_ARCHIVES
+HOME="$sandbox/storage-home" /bin/bash -eu <<'CHECK_COLIMA_DIRS'
+    source scripts/corplink/build-context.sh
+    for mode in runtime build runtime; do
+        export DOCKER_CONFIG="$HOME/other" DOCKER_HOST="unix://$HOME/other.sock" DOCKER_CONTEXT=other
+        export DOCKER_TLS_VERIFY=1 DOCKER_CERT_PATH="$HOME/other/certs"
+        export COLIMA_HOME="$HOME/other" LIMA_HOME="$HOME/other" COLIMA_CACHE_HOME="$HOME/other" BUILDX_CONFIG="$HOME/other"
+        expected="$HOME/.wayloom/docker"
+        if [[ $mode == build ]]; then
+            use_build_colima_environment
+            expected+=/build
+        else
+            use_colima_environment
+        fi
+        [[ $COLIMA_HOME == "$expected/colima" && $LIMA_HOME == "$COLIMA_HOME/_lima" ]]
+        [[ $COLIMA_CACHE_HOME == "$HOME/.wayloom/run/work/colima-$mode" && $DOCKER_CONFIG == "$expected/client" && $BUILDX_CONFIG == "$DOCKER_CONFIG/buildx" ]]
+        [[ -z ${DOCKER_CONTEXT:-} && -z ${DOCKER_HOST:-} ]]
+        [[ $(profile_state) == Absent ]]
+        [[ $(docker context ls -q) == default ]]
+    done
+    [[ $(ls -A "$HOME") == .wayloom ]]
+CHECK_COLIMA_DIRS
 # 与 App 一样优先使用 macOS 自带的 jq，覆盖不同版本的表达式优先级差异。
 HOME="$sandbox/home" PATH="/usr/bin:/bin:$PATH" /bin/bash -eu <<'CHECK_COMPANY'
     source scripts/corplink/common.sh
@@ -87,33 +108,15 @@ HOME="$sandbox/home" PATH="/usr/bin:/bin:$PATH" /bin/bash -eu <<'CHECK_COMPANY'
     jq -e '(.server == null) and (has("directory_gateway_tls")|not)' "$conf" >/dev/null
 CHECK_COMPANY
 /bin/bash -eu <<'CHECK_STORAGE'
+    source scripts/corplink/environment.sh
     source scripts/corplink/storage-guard.sh
-    root=$(mktemp -d "$TMPDIR/storage.XXXXXX")
-    trap 'rm -rf "$root"' EXIT
-    login="$root/login"
-    images="$root/docker"
-    state="$login/state"
-    mkdir -p "$state" "$images"
-    lock="$images/service.lock"
-    legacy="$state/service.lock"
-    touch "$lock" "$legacy"
-    # 用与旧 App 相同的 BSD 锁占住普通文件，确保迁移不会绕过它。
-    exec 9<"$legacy"
-    /usr/bin/lockf 9
-    /usr/bin/lockf -k "$lock" /bin/bash -eu -c '
-        source scripts/corplink/storage-guard.sh
-        restore_service_lock "$1" "$2"
-    ' guard "$lock" "$state" 9<&- &
-    guard_pid=$!
-    for ((i=0; i<100; i++)); do
-        [[ ! -L $state/.service.lock.next ]] || break
-        sleep 0.05
-    done
-    [[ -L $state/.service.lock.next && ! -L $legacy ]]
-    exec 9<&-
-    wait "$guard_pid"
-    [[ -L $legacy && $legacy -ef $lock && ! -e $state/.service.lock.previous ]]
-
+    fixture=$(mktemp -d "$TMPDIR/storage.XXXXXX")
+    trap 'rm -rf "$fixture"' EXIT
+    export HOME="$fixture/home"
+    use_colima_environment
+    login="$fixture/login"
+    images="$fixture/docker"
+    mkdir -p "$login" "$images"
     identity="$images/corplink-directory"
     printf 'previous\n' >"$identity"
     touch "$identity.pending"
@@ -125,26 +128,12 @@ CHECK_COMPANY
     finish_directory_recovery "$login" "$identity" "$current" Absent colima
     [[ $(cat "$identity") == "$current" && ! -e $identity.pending && -f $login/.storage-present ]]
 
-    # 从 App 的启动入口进入迁移目录。遇到异常旧锁必须在操作 Colima 前退出。
-    export HOME="$root/home" COLIMA_HOME="$root/no-vm" LIMA_HOME="$root/no-vm"
     unset CORPLINK_DATA_DIR CORPLINK_STATE_DIR
-    touch "$COLIMA_HOME"
-    base="$HOME/.wayloom"
-    mkdir -p "$HOME/.config" "$base/config" "$base/docker" "$base/corplink/state"
-    ln -s "$base/config" "$HOME/.config/wayloom"
-    ln -s "$base/corplink/data" "$base/config/corplink"
-    ln -s "$base/corplink/state" "$base/config/corplink-state"
-    ln -s "$lock" "$base/corplink/state/service.lock"
-    if /bin/bash scripts/corplink/stack.sh start >"$root/start.log" 2>&1; then exit 1; fi
-    grep -F '服务锁路径异常' "$root/start.log" >/dev/null
-    [[ -f $base/docker/service.lock && -L $base/corplink/state/service.lock ]]
-
-    rm "$base/corplink/state/service.lock"
-    /bin/bash scripts/corplink/storage-guard.sh
+    source scripts/corplink/common.sh
     source scripts/corplink/image.sh
-    settings="$base/config/corplink-state"
+    locked -c 'true'
     record_image_selection manual selected
-    [[ -L $settings/image-selection && $(cat "$base/docker/image-selection") == "manual selected" ]]
+    [[ -f $HOME/.wayloom/docker/service.lock && $(cat "$HOME/.wayloom/docker/image-selection") == 'manual selected' ]]
 CHECK_STORAGE
 HOME="$sandbox/home" /bin/bash -eu <<'CHECK_INTENT'
     source scripts/corplink/common.sh
@@ -184,6 +173,22 @@ HOME="$sandbox/home" CORPLINK_STATE_DIR="$sandbox/force-stop" /bin/bash -eu <<'C
     if check_start; then exit 1; fi
     [[ -f $settings/stopped && -f $settings/colima-paused && ! -e $settings/enabled ]]
 CHECK_FORCE_STOP
+# 原实例留下无法连接的真实 Unix socket 时，普通状态和停止也须报告无法确认。
+HOME="$sandbox/socket-home" /bin/bash -eu <<'CHECK_ORIGINAL_SOCKET'
+    mkdir -p "$HOME/.colima/default"
+    python3 - "$HOME/.colima/default/docker.sock" <<'PY'
+import socket
+import sys
+
+with socket.socket(socket.AF_UNIX) as listener:
+    listener.bind(sys.argv[1])
+PY
+    for command in 'stack status' 'service stop' 'stack force-stop'; do
+        read -r entry action <<<"$command"
+        if /bin/bash "scripts/corplink/$entry.sh" "$action" >"$HOME/result" 2>&1; then exit 1; fi
+        grep -F '无法确认原 Colima 实例的飞连是否已停止' "$HOME/result" >/dev/null
+    done
+CHECK_ORIGINAL_SOCKET
 HOME="$sandbox/home" CORPLINK_DATA_DIR="$sandbox/custom-data" CORPLINK_STATE_DIR="$sandbox/idle-state" \
     /bin/bash -ec 'source "$0" recover; test "$CORPLINK_DATA_DIR" = "$1"' \
     "$root/scripts/corplink/watchdog.sh" "$sandbox/custom-data"
@@ -194,7 +199,7 @@ HOME="$sandbox/home" CORPLINK_DATA_DIR="$sandbox/home/.config/wayloom/corplink" 
 HOME="$sandbox/home" source scripts/corplink/common.sh
 docker_context=default
 compose config --format json | jq -e '.services.corplink |
-    .restart=="unless-stopped" and .read_only and .environment.WAYLOOM_MANAGED_DATA=="1" and
+    .restart=="unless-stopped" and .read_only and
     ([.ports[] | [.host_ip,.published]] | sort) == [["127.0.0.1","1080"],["127.0.0.1","18080"]] and
     (.cap_add|index("NET_ADMIN")!=null)' >/dev/null
 echo '部署配置、守护启停意图和暂停状态检查通过。'

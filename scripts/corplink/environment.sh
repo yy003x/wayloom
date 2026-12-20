@@ -2,7 +2,6 @@
 source "$(dirname "${BASH_SOURCE[0]}")/../download-cache.sh"
 
 use_colima_environment() {
-    export WAYLOOM_CALLER_DOCKER_CONFIG="${WAYLOOM_CALLER_DOCKER_CONFIG:-${DOCKER_CONFIG:-$HOME/.docker}}"
     case ${1:-runtime} in
         runtime) docker_root="$HOME/.wayloom/docker" ;;
         build) docker_root="$HOME/.wayloom/docker/build" ;;

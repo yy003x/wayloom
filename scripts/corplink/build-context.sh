@@ -22,14 +22,9 @@ start_build_colima() {
 # 在使用 Docker 的进程中选择配置和 context。相同名字可出现在不同客户端目录中。
 prepare_build_context() {
     local script=${BASH_SOURCE[0]}
-    if [[ -n ${CORPLINK_BUILD_CONTEXT:-} ]]; then
-        export DOCKER_CONFIG="${WAYLOOM_CALLER_DOCKER_CONFIG:-${DOCKER_CONFIG:-$HOME/.docker}}"
-        export DOCKER_CONTEXT="$CORPLINK_BUILD_CONTEXT"
-    else
-        use_build_colima_environment
-        /usr/bin/lockf -k "$docker_root/colima-build.lock" /bin/bash "$script" --locked || return 1
-        export DOCKER_CONTEXT=colima-wayloom-build
-    fi
+    use_build_colima_environment || return 1
+    /usr/bin/lockf -k "$docker_root/colima-build.lock" /bin/bash "$script" --locked || return 1
+    export DOCKER_CONTEXT=colima-wayloom-build
     docker --context "$DOCKER_CONTEXT" info --format '{{.ServerVersion}}' >/dev/null
 }
 

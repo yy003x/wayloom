@@ -32,7 +32,8 @@ fi
 umask 022
 app="$stage/Wayloom.app"
 bundle="$app/Contents"
-mkdir -p "$bundle"/{MacOS,Resources,Helpers}
+mkdir -p "$bundle"/{MacOS,Resources,Helpers,Library/LaunchDaemons}
+cp launchd/io.wayloom.*.plist "$bundle/Library/LaunchDaemons/"
 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$root=/src/wayloom --remap-path-prefix=$CARGO_HOME=/cargo --remap-path-prefix=$HOME=/build" \
     cargo build --locked --release --target aarch64-apple-darwin -p wayloom
 cp packaging/macos/info.plist "$bundle/Info.plist"
@@ -60,7 +61,9 @@ if [[ $shared_desktop == 1 ]]; then
         -file-prefix-map "$root=/src/wayloom" apps/macos/updates/{updatechecker,bridge}.swift \
         -o "$bundle/Frameworks/libWayloomUpdates.dylib"
 else
+    xcrun clang -mmacosx-version-min=14.0 -c apps/desktop/backend/services_darwin.m -o "$stage/services.o"
     xcrun --sdk macosx swiftc -O -target arm64-apple-macos14.0 -parse-as-library -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
+        -import-objc-header apps/desktop/backend/services_darwin.h "$stage/services.o" -framework ServiceManagement \
         -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' \
         -file-prefix-map "$root=/src/wayloom" apps/macos/ui/*.swift apps/macos/updates/updatechecker.swift apps/macos/health/{types,tool,ipcheck}.swift -o "$bundle/MacOS/Wayloom"
 fi

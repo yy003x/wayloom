@@ -1,4 +1,5 @@
 mod controller;
+mod bundled_service;
 mod corp_rules;
 mod credentials;
 pub(crate) mod storage;

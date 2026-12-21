@@ -9,7 +9,8 @@ source "$root/scripts/package/inputs.sh"
 pin_build_downloads "$stage/downloads" corplink
 app="$stage/Wayloom Desktop.app"
 bundle="$app/Contents"
-mkdir -p "$bundle"/{MacOS,Helpers,Resources}
+mkdir -p "$bundle"/{MacOS,Helpers,Resources,Library/LaunchDaemons}
+cp launchd/io.wayloom.*.plist "$bundle/Library/LaunchDaemons/"
 kernel=$(command -v sing-box)
 bash scripts/check-kernel.sh "$kernel"
 install -m 755 "$kernel" "$bundle/Helpers/sing-box"

@@ -125,7 +125,7 @@ pub(super) fn process_routes(job: &str) -> Result<Vec<Route>> {
 }
 
 pub(super) fn running_tun_interface() -> Result<Option<(String, u32)>> {
-    if !macos::job_loaded(super::tun::JOB)? {
+    if !super::tun::bundled_loaded()? {
         return Ok(None);
     }
     let job = output(Command::new("/bin/launchctl").args(["print", super::tun::JOB]))?;

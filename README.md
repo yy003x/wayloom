@@ -210,7 +210,7 @@ macOS 飞连专用实例在每次冷启动、Docker 就绪后清理 APT 缓存�
 
 `run/` 由应用管理，其中的恢复记录需要跨重启保留。Windows 使用 `run/service/system-proxy.json` 恢复系统代理。用户数据根目录下的 `cache/` 可在运行中清空，后续操作会按需重建。
 
-macOS 的 launchd 注册、`/private/var/db/io.localproxy.manager/`、`/private/var/db/io.localproxy.singbox-tun/`、系统代理设置和系统框架的缓存按平台要求保存。家目录较长时，测速通过短路径链接访问 `run/work/` 中的套接字。Windows 的系统代理注册表和内核设备由平台管理。
+macOS 在「系统设置 → 通用 → 登录项 → 后台 App 活动」用 Wayloom 开关管理随 App 注册的两个系统服务。管理服务处理配置和启停，TUN 服务运行 sing-box。首次安装需在系统设置中允许 Wayloom，并在应用的「TUN 后台服务」完成安装。升级旧版时，在用 TUN 会短暂交接，新服务通过路由和公网连通性检查后归档旧启动项。运行文件位于 `/private/var/db/io.wayloom.manager/` 和 `/private/var/db/io.wayloom.tun/`。家目录较长时，测速通过短路径链接访问 `run/work/` 中的套接字。Windows 的系统代理注册表和内核设备由平台管理。
 
 Wayloom 直接从个人 JSON 读取节点密码、UUID 和订阅地址。供内核运行的配置也包含连接所需的凭据。配置目录权限为 `0700`，个人配置和已验收的服务配置为 `0600`。需要分享节点与规则时，运行 `make sing-box profile > wayloom-share.json`，导出会省略节点密码及订阅信息。接收者可在导入预览中按具体端点补录凭据。
 

@@ -1,5 +1,6 @@
 use super::{
     macos::{SystemProxy, guard_network, output, system_proxy},
+    manager::TunManager,
     selector_dns, tun,
 };
 use anyhow::{Context, Result, ensure};
@@ -234,7 +235,7 @@ pub(super) fn reported_interface(config: &Path) -> Result<Option<String>> {
     }
 }
 
-fn job_pid(job: &str) -> Result<Option<u32>> {
+pub(super) fn job_pid(job: &str) -> Result<Option<u32>> {
     let job_info = output(Command::new("/bin/launchctl").args(["print", job]))?;
     Ok(job_info
         .lines()
@@ -342,7 +343,7 @@ pub fn check_route_coverage(ipv6: bool) -> Result<()> {
 
 pub fn ready(job: &str, config: &Path) -> Result<()> {
     let response = if job == tun::JOB {
-        let response = tun_api("version")?;
+        let response = tun_api(TunManager::Bundled, "version")?;
         // 候选 TUN 与系统代理同时启用时，两者都生效才允许替换开机启动项。
         let cfg: Value = serde_json::from_reader(File::open(config)?)?;
         let inbounds = cfg["inbounds"].as_array().context("缺少入站配置")?;
@@ -380,10 +381,10 @@ pub fn ready(job: &str, config: &Path) -> Result<()> {
     Ok(())
 }
 
-const TUN_SOCKET: &str = "/private/var/run/io.localproxy.singbox-tun.sock";
+const TUN_SOCKET: &str = "/private/var/run/io.wayloom.tun.sock";
 
 pub(super) fn sync_tun_dns() -> Result<()> {
-    tun_api("dns")?;
+    tun_api(TunManager::Bundled, "dns")?;
     super::dns::check_default()
 }
 
@@ -430,7 +431,7 @@ pub fn serve_tun_api(config: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn tun_api(endpoint: &str) -> Result<Value> {
+pub(super) fn tun_api(manager: TunManager, endpoint: &str) -> Result<Value> {
     let op = match endpoint {
         "version" => b'v',
         "dns" => b'd',
@@ -438,7 +439,10 @@ pub(crate) fn tun_api(endpoint: &str) -> Result<Value> {
         "proxies" => b'p',
         _ => anyhow::bail!("未知的 TUN 查询"),
     };
-    let mut stream = UnixStream::connect(TUN_SOCKET)?;
+    let mut stream = UnixStream::connect(match manager {
+        TunManager::Bundled => TUN_SOCKET,
+        TunManager::Legacy => "/private/var/run/io.localproxy.singbox-tun.sock",
+    })?;
     stream.set_read_timeout(Some(Duration::from_secs(4)))?;
     stream.write_all(&[op])?;
     let reply: Result<Value, String> = serde_json::from_reader(stream)?;

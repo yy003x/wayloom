@@ -26,9 +26,10 @@ install_phase() {
     fi
 }
 install_phase '已获授权，正在检查后台服务'
-label=io.localproxy.manager
+label=io.wayloom.manager
 dir=/private/var/db/$label
-plist=/Library/LaunchDaemons/$label.plist
+state=/private/var/db/io.wayloom.services
+plist=$state/manager
 socket=/private/var/run/$label.sock
 # 在管理员锁内复核，避免自动更新把刚由其他入口卸载的服务装回来。
 if [ "$op" = update ] && [ ! -e "$plist" ]; then fail 'TUN 服务已卸载'; fi
@@ -36,22 +37,25 @@ if [ ! -d "$dir" ]; then
     [ "$op" = install ] || fail '后台服务尚未安装'
     mkdir -m 700 "$dir"
 fi
+if [ ! -d "$state" ]; then mkdir -m 755 "$state"; fi
+[ ! -L "$state" ] && [ "$(stat -f '%u:%Lp' "$state")" = 0:755 ] || fail '后台服务状态目录权限异常'
 [ ! -L "$dir" ] && [ "$(stat -f '%u:%Lp' "$dir")" = 0:700 ] || fail '后台服务目录权限异常'
 cd "$dir"
 if [ -e owner ]; then [ "$(cat owner)" = "$owner" ] || fail '后台服务属于另一账户'; fi
-if [ -e "$plist" ]; then
-    [ ! -L "$plist" ] && [ "$(plutil -extract ProgramArguments.0 raw "$plist")" = "$dir/current/local-proxy" ] || fail '后台服务路径冲突'
-fi
 job=system/$label
 loaded=false
 if info=$(launchctl print "$job" 2>&1); then
-    printf '%s\n' "$info" | awk -v p="$dir/current/local-proxy" '$1=="program" && $2=="=" && $3==p {ok=1} END {exit !ok}' || fail '活动后台服务路径冲突'
-    loaded=true
+    printf '%s\n' "$info" | awk '/parent bundle identifier = io.localproxy\.(app|shared-desktop)$/ {ok=1} END {exit !ok}' || fail '后台服务未归属 Wayloom'
+    if printf '%s\n' "$info" | awk '$1=="pid" && $2=="=" {ok=1} END {exit !ok}'; then loaded=true; fi
+elif [ "$op" != uninstall ]; then
+    fail '请先在登录项中允许 Wayloom 后台服务'
 fi
 unload() {
-    launchctl bootout "$job"
+    rm -f "$plist"
+    if ! launchctl print "$job" | awk '$1=="pid" && $2=="=" {ok=1} END {exit !ok}'; then return; fi
+    launchctl kill SIGTERM "$job" || return 1
     i=0
-    while launchctl print "$job" >/dev/null 2>&1; do
+    while launchctl print "$job" | awk '$1=="pid" && $2=="=" {ok=1} END {exit !ok}'; do
         [ "$i" -lt 100 ] || return 1
         sleep 0.1; i=$((i+1))
     done
@@ -60,7 +64,16 @@ old=$(readlink current || :)
 case "$old" in ''|release.*) ;; *) fail '后台服务的版本目录异常' ;; esac
 case "$old" in */*) fail '后台服务的版本路径异常' ;; esac
 if [ "$op" = uninstall ]; then
-    [ ! -e /Library/LaunchDaemons/io.localproxy.singbox-tun.plist ] && ! launchctl print system/io.localproxy.singbox-tun >/dev/null 2>&1 || fail '请先关闭 TUN 再卸载后台服务'
+    [ ! -e "$state/tun.plist" ] || fail '请先关闭 TUN 再卸载后台服务'
+    # 首次启动的候选内核可能尚未发布启动项，不能仅按文件判断。
+    if tun_info=$(launchctl print system/io.wayloom.tun 2>&1); then
+        if printf '%s\n' "$tun_info" | awk '$1=="pid" && $2=="=" && $3>0 {found=1} END {exit !found}'; then
+            fail '请先关闭 TUN 再卸载后台服务'
+        fi
+    else
+        rc=$?
+        case "$tun_info" in *"Could not find service"*) ;; *) [ "$rc" = 113 ] || fail "$tun_info" ;; esac
+    fi
     [ ! -e tun-system-proxy.json ] || fail '后台仍持有系统代理租约，请先停止代理并完成清理'
     if "$loaded"; then unload; fi
     rm -f "$plist" "$socket" current owner
@@ -81,21 +94,19 @@ chmod 700 "$stage/local-proxy" "$stage/sing-box"
 codesign --verify --strict "$stage/local-proxy"
 codesign --verify --strict "$stage/sing-box"
 printf '%s\n%s\n' "$4" "$6" > "$stage/build"
-printf '%s\n' "$7" > "$stage/manager.plist"
-plutil -lint "$stage/manager.plist" >/dev/null
-chmod 644 "$stage/manager.plist"
 check_caller
 printf '%s\n' "$owner" > owner
 if "$loaded"; then unload; fi
 publish() {
     ln -s "$1" "$stage/next"
     mv -fh "$stage/next" current
-    install -m 644 current/manager.plist "$plist"
-    launchctl bootstrap system "$plist"
+    touch "$plist"
+    chmod 644 "$plist"
+    launchctl kickstart -k "$job"
 }
 rollback() {
     rc=$?; trap - EXIT
-    if launchctl print "$job" >/dev/null 2>&1; then unload || fail "无法卸载候选服务，保留 $stage"; fi
+    unload || fail "无法卸载候选服务，保留 $stage"
     if [ -n "$old" ]; then publish "$old" || fail "无法恢复原后台服务，保留 $stage"; else rm -f current "$plist" "$socket" owner; fi
     rm -rf "$stage"
     exit "$rc"
@@ -114,3 +125,7 @@ done
 check_caller
 trap - EXIT
 if [ -n "$old" ]; then rm -rf "$old"; fi
+# 旧服务仍在运行时，只在新管理服务就绪后交接现有配置。
+if [ -f /Library/LaunchDaemons/io.localproxy.manager.plist ]; then
+    "$stage/local-proxy" service-migrate-legacy
+fi

@@ -79,7 +79,7 @@ pub(crate) fn definition(tag: &str, cache_root: Option<&Path>) -> Result<Value> 
     let base = if let Some(dir) = cache_root {
         dir.to_owned()
     } else if unsafe { libc::geteuid() } == 0 {
-        PathBuf::from("/private/var/db/io.localproxy.manager")
+        PathBuf::from("/private/var/db/io.wayloom.manager")
     } else {
         crate::layout::home()?.join(".wayloom/run")
     };

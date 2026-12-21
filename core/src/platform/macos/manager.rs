@@ -24,18 +24,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-const ROOT: &str = "/private/var/db/io.localproxy.manager";
-const SOCKET: &str = "/private/var/run/io.localproxy.manager.sock";
-const INSTALLED: &str = "/Library/LaunchDaemons/io.localproxy.manager.plist";
-const MANAGER_PLIST: &str = include_str!("../../../../launchd/io.localproxy.manager.plist");
-const TUN_PLIST: &str = include_str!("../../../../launchd/io.localproxy.singbox-tun.plist");
+pub use super::bundled_service::run as run_bundled;
+mod migration;
+pub(super) use migration::JOURNAL as MIGRATION_JOURNAL;
+pub use migration::migrate_legacy;
+pub(super) const ROOT: &str = "/private/var/db/io.wayloom.manager";
+const SOCKET: &str = "/private/var/run/io.wayloom.manager.sock";
+pub(super) const INSTALLED: &str = "/private/var/db/io.wayloom.services/manager";
+const LEGACY: &str = "/Library/LaunchDaemons/io.localproxy.manager.plist";
+const TUN_PLIST: &str = include_str!("../../../../launchd/io.wayloom.tun.plist");
 const JOB_SCRIPT: &str = concat!(
     include_str!("../../../../scripts/sing-box-job.sh"),
     "\n",
     include_str!("../../../../scripts/sing-box-tun.sh")
 );
 const LIMIT: u64 = 8 << 20;
-const PROTOCOL_VERSION: &str = "29";
+// 后台严格解析配置快照。service_policy 从协议 30 开始传递，旧后台只能用于清理。
+const PROTOCOL_VERSION: &str = "30";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -68,15 +73,71 @@ fn peer_uid(socket: &UnixStream) -> Result<u32> {
     Ok(uid)
 }
 
-impl Request<&Snapshot> {
-    pub(super) fn call(&self) -> Result<String> {
-        self.call_with_timeout(Duration::from_secs(240))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TunManager {
+    Bundled,
+    Legacy,
+}
+
+impl TunManager {
+    pub(super) fn active() -> Result<Self> {
+        let legacy_tun = tun::legacy_registered()?;
+        if !legacy_tun && !Path::new(LEGACY).try_exists()? {
+            return Ok(Self::Bundled);
+        }
+        Self::during_migration(legacy_tun, tun::bundled_registered()?)
     }
 
-    fn call_with_timeout(&self, timeout: Duration) -> Result<String> {
-        let socket = UnixStream::connect(SOCKET).context("专用后台服务未连接")?;
+    fn during_migration(legacy_tun: bool, bundled_tun: bool) -> Result<Self> {
+        // 停止后旧 TUN 的 plist 已移除，旧管理服务仍持有路由清理记录，直到迁移完成。
+        match (legacy_tun, bundled_tun) {
+            (true, true) => bail!("新旧 TUN 正在交接，请稍后重试"),
+            (_, false) => Ok(Self::Legacy),
+            (false, true) => Ok(Self::Bundled),
+        }
+    }
+
+    fn call_with_timeout(self, request: Request<&Snapshot>, timeout: Duration) -> Result<String> {
+        let socket = match self {
+            Self::Bundled => UnixStream::connect(SOCKET).context("专用后台服务未连接")?,
+            Self::Legacy => UnixStream::connect("/private/var/run/io.localproxy.manager.sock")
+                .context("旧管理服务未连接")?,
+        };
         ensure!(peer_uid(&socket)? == 0, "后台服务身份异常");
-        self.send(socket, timeout)
+        request.send(socket, timeout)
+    }
+
+    pub(super) fn call(self, request: Request<&Snapshot>) -> Result<String> {
+        self.call_with_timeout(request, Duration::from_secs(240))
+    }
+
+    pub(super) fn stop_or_suspend(self, request: Request<&Snapshot>) -> Result<()> {
+        if self == Self::Bundled {
+            ensure_installed()?;
+        }
+        self.call(request).map(|_| ())
+    }
+
+    fn network_state(self) -> Result<Option<NetworkState>> {
+        Ok(serde_json::from_str(&self.call(Request::NetworkState)?)?)
+    }
+
+    fn support(self) -> Result<TunSupport> {
+        if self == Self::Bundled && !is_installed()? {
+            return Ok(TunSupport::Unsupported);
+        }
+        let support = TunSupport::from_version(&self.call(Request::ProtocolVersion)?);
+        Ok(match (self, support) {
+            (Self::Legacy, TunSupport::Current) => TunSupport::CleanupOnly,
+            (_, support) => support,
+        })
+    }
+}
+
+impl Request<&Snapshot> {
+    // 新配置和迁移验收始终发给 App 后台，旧协议仅用于管理已存在的 TUN。
+    pub(super) fn call(self) -> Result<String> {
+        TunManager::Bundled.call(self)
     }
 
     fn send(&self, mut socket: UnixStream, timeout: Duration) -> Result<String> {
@@ -100,7 +161,29 @@ fn digest(path: &Path) -> Result<String> {
     )
 }
 
+fn registration(action: &str) -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let app = app_bundle(&exe).unwrap_or(Path::new("/Applications/Wayloom.app"));
+    ensure!(
+        app.join("Contents/Library/LaunchDaemons/io.wayloom.tun.plist")
+            .is_file(),
+        "请先安装支持 App 后台服务的 Wayloom.app"
+    );
+    let name = output(
+        Command::new("/usr/bin/plutil")
+            .args(["-extract", "CFBundleExecutable", "raw", "-o", "-", "--"])
+            .arg(app.join("Contents/Info.plist")),
+    )?;
+    output(
+        Command::new(app.join("Contents/MacOS").join(name)).args(["--background-services", action]),
+    )?;
+    Ok(())
+}
+
 fn installer(action: &str) -> Result<()> {
+    if action != "uninstall" {
+        registration("register")?;
+    }
     let mut cmd = Command::new("/usr/bin/osascript");
     cmd.args([
         "-e",
@@ -116,9 +199,10 @@ fn installer(action: &str) -> Result<()> {
         let controller = std::env::current_exe()?;
         let kernel = kernel()?.canonicalize()?;
         let (app_hash, kernel_hash) = (digest(&controller)?, digest(&kernel)?);
-        if Request::Build
-            .call()
-            .is_ok_and(|build| build == format!("{app_hash} {kernel_hash}"))
+        if !Path::new(LEGACY).try_exists()?
+            && Request::Build
+                .call()
+                .is_ok_and(|build| build == format!("{app_hash} {kernel_hash}"))
         {
             return Ok(());
         }
@@ -126,7 +210,7 @@ fn installer(action: &str) -> Result<()> {
             .arg(app_hash)
             .arg(kernel)
             .arg(kernel_hash)
-            .arg(MANAGER_PLIST);
+            .arg("bundled");
         if let Some(dir) = std::env::var_os("WAYLOOM_OPERATION_DIR") {
             cmd.arg(std::process::id().to_string()).arg(dir);
         }
@@ -149,6 +233,10 @@ pub(crate) fn install_for_app() -> Result<()> {
 }
 
 pub(crate) fn update_if_installed() -> Result<bool> {
+    if !is_installed()? && Path::new(LEGACY).try_exists()? {
+        installer("install")?;
+        return Ok(true);
+    }
     match helper_status(None)? {
         HelperStatus::Missing => return Ok(false),
         _ => installer("update")?,
@@ -163,8 +251,11 @@ pub(super) fn is_installed() -> Result<bool> {
 pub fn uninstall() -> Result<()> {
     if is_installed()? {
         installer("uninstall")?;
+    } else {
+        ensure!(!tun::bundled_registered()?, "请先关闭 TUN 再卸载后台服务");
     }
-    Ok(())
+    // App 注册早于管理员授权。取消授权或上次注销失败时，安装标记可能已经不存在。
+    registration("unregister")
 }
 
 pub(crate) fn ensure_installed() -> Result<()> {
@@ -200,15 +291,16 @@ pub fn ready() -> Result<()> {
 
 pub(super) fn needs_queued_stop() -> Result<bool> {
     // Build 与启动请求串行。未能及时确认空闲时，直接在同一队列提交停止请求。
-    Ok(is_installed()?
-        && Request::Build
-            .call_with_timeout(Duration::from_secs(2))
+    let manager = TunManager::active()?;
+    Ok((manager == TunManager::Legacy || is_installed()?)
+        && manager
+            .call_with_timeout(Request::Build, Duration::from_secs(2))
             .is_err())
 }
 
 pub(super) fn stop_pending_tun() -> Result<()> {
-    Request::Stop
-        .call()
+    TunManager::active()?
+        .call(Request::Stop)
         .context("等待 TUN 后台结束先前操作并停止失败")?;
     // 排队期间才创建的网卡不会出现在停止前的快照里，由后台按停止时记录的归属清理。
     if !release::owned_routes()?.is_empty() {
@@ -226,7 +318,7 @@ pub(crate) fn prepare_tun() -> Result<()> {
     // 只有显式安装或升级才请求授权，普通启停只通过已批准的套接字执行。
     ensure!(
         current_protocol().context("请在「设置」检查 TUN 后台服务")?,
-        "请在「设置 → TUN 后台服务」点击安装后再应用配置"
+        "TUN 后台版本不支持当前配置。请在「设置 → TUN 后台服务」点击「安装」更新，然后重试"
     );
     Ok(())
 }
@@ -242,15 +334,14 @@ impl TunSupport {
     fn from_version(version: &str) -> Self {
         match version {
             PROTOCOL_VERSION => Self::Current,
-            "28" => Self::CleanupOnly,
+            "28" | "29" => Self::CleanupOnly,
             _ => Self::Unsupported,
         }
     }
 }
 
 pub(super) fn tun_support() -> Result<TunSupport> {
-    if !is_installed()? { return Ok(TunSupport::Unsupported); }
-    Ok(TunSupport::from_version(&Request::ProtocolVersion.call()?))
+    TunManager::active()?.support()
 }
 
 pub(crate) fn current_protocol() -> Result<bool> {
@@ -258,19 +349,21 @@ pub(crate) fn current_protocol() -> Result<bool> {
 }
 
 pub(super) fn repair_routes() -> Result<()> {
+    let manager = TunManager::active()?;
     ensure!(
-        tun_support()? != TunSupport::Unsupported,
+        manager.support()? != TunSupport::Unsupported,
         "请在「设置 → TUN 后台服务」点击安装后重试清理"
     );
-    Request::RepairRoutes.call().map(|_| ())
+    manager.call(Request::RepairRoutes).map(|_| ())
 }
 
 pub(crate) fn refresh_dns() -> Result<()> {
+    let manager = TunManager::active()?;
     ensure!(
-        tun_support()? != TunSupport::Unsupported,
+        manager.support()? != TunSupport::Unsupported,
         "请在「设置 → TUN 后台服务」点击安装后重试清理 DNS 缓存"
     );
-    Request::RefreshDns.call().map(|_| ())
+    manager.call(Request::RefreshDns).map(|_| ())
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -312,6 +405,9 @@ pub fn setup_status() -> Result<&'static str> {
 }
 
 pub fn helper_status(expected_build: Option<&str>) -> Result<HelperStatus> {
+    if Path::new(LEGACY).try_exists()? {
+        return Ok(HelperStatus::Update);
+    }
     if !is_installed()? {
         return Ok(HelperStatus::Missing);
     }
@@ -327,7 +423,7 @@ pub fn helper_status(expected_build: Option<&str>) -> Result<HelperStatus> {
         if !hashes.eq(build.split_ascii_whitespace()) {
             return Ok(HelperStatus::Update);
         }
-        if tun::loaded()? && !tun::matches_build(&installed)? {
+        if tun::bundled_loaded()? && !tun::matches_build(&installed)? {
             return Ok(HelperStatus::Reload);
         }
     }
@@ -389,7 +485,7 @@ pub(crate) struct NetworkState {
 }
 
 pub(crate) fn network_state() -> Result<Option<NetworkState>> {
-    Ok(serde_json::from_str(&Request::NetworkState.call()?)?)
+    TunManager::active()?.network_state()
 }
 
 pub(crate) fn match_runtime(next: &Snapshot) -> Result<bool> {
@@ -405,7 +501,7 @@ pub(crate) fn replace_with_proxy(next: &Snapshot) -> Result<()> {
 }
 
 pub(crate) fn set_system_proxy(enabled: bool) -> Result<()> {
-    Request::SetSystemProxy(enabled).call()?;
+    TunManager::active()?.call(Request::SetSystemProxy(enabled))?;
     Ok(())
 }
 
@@ -605,7 +701,7 @@ fn refresh_network(
 ) -> Result<bool> {
     let Some(active) = ActiveTun::load()? else {
         *recovery = NetworkRecovery::default();
-        if proxy_path.try_exists()? && !tun::registered()? {
+        if proxy_path.try_exists()? && !tun::bundled_registered()? {
             release::TunProxy::load(proxy_path)?.disable(proxy_path)?;
         }
         return Ok(false);
@@ -647,7 +743,7 @@ fn refresh_network(
             }
             let snapshot = serde_json::from_reader(File::open(source)?)?;
             if let Err(e) = install_snapshot(owner, "replace", &snapshot, candidate.ipv6) {
-                if service::tun_api("version").is_ok() {
+                if service::tun_api(TunManager::Bundled, "version").is_ok() {
                     recovery.attempted = Some(candidate);
                 }
                 if let Err(p) = proxy {
@@ -670,7 +766,7 @@ fn execute(
     recovery: &mut NetworkRecovery,
 ) -> Result<String> {
     let root = Path::new(ROOT);
-    let receipt = Path::new("/private/var/run/io.localproxy.singbox-tun.stop-routes.json");
+    let receipt = Path::new("/private/var/run/io.wayloom.tun.stop-routes.json");
     let proxy_path = root.join("tun-system-proxy.json");
     let action = match &request {
         Request::Build => return installed_build(),
@@ -682,7 +778,7 @@ fn execute(
             return Ok(active.matches(candidate)?.to_string());
         }
         Request::ReplaceWithProxy(candidate) => {
-            let running = tun::loaded()?;
+            let running = tun::bundled_loaded()?;
             let active = tun::installed_config()?
                 .map(ActiveTun::from_config)
                 .transpose()?;
@@ -758,13 +854,13 @@ fn execute(
         Request::Resume => "resume",
         Request::Stop => "stop",
         Request::RepairRoutes => {
-            ensure!(!job_loaded(tun::JOB)?, "TUN 服务仍在运行");
+            ensure!(!tun::loaded()?, "TUN 服务仍在运行");
             release::repair_routes(receipt)?;
             return Ok(String::new());
         }
         Request::Logs => "logs",
         Request::RefreshDns => {
-            ensure!(!job_loaded(tun::JOB)?, "TUN 仍在运行");
+            ensure!(!tun::loaded()?, "TUN 仍在运行");
             // 让系统解析器丢弃已失效的 Fake-IP，保留各网络服务原来的 DNS 服务器和搜索域。
             output(Command::new("/usr/bin/killall").args([
                 "-HUP",
@@ -779,17 +875,9 @@ fn execute(
     if matches!(request, Request::Stop | Request::Suspend) {
         detach_proxy(&proxy_path, ActiveTun::load()?.as_ref())?;
     }
-    if matches!(request, Request::Stop | Request::Suspend) && job_loaded(tun::JOB)? {
+    if matches!(request, Request::Stop | Request::Suspend) && tun::bundled_loaded()? {
         let info = output(Command::new("/bin/launchctl").args(["print", tun::JOB]))?;
-        let program = info
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("program = "));
-        ensure!(
-            program.is_some_and(|p| Path::new(p)
-                .parent()
-                .is_some_and(|dir| tun::managed_config(&dir.join("runtime.json")))),
-            "TUN 服务路径不符"
-        );
+        ensure!(tun::belongs_to_app(&info), "TUN 服务归属不符");
         let routes = release::process_routes(&info)?;
         crate::private_write(receipt, &serde_json::to_vec(&routes)?)?;
     }
@@ -811,7 +899,7 @@ fn job_command(owner: u32, action: &str) -> Command {
         "-k",
         "-t",
         "30",
-        "/private/var/run/io.localproxy.singbox-tun.lock",
+        "/private/var/run/io.wayloom.tun.lock",
         "/bin/sh",
         "-c",
         JOB_SCRIPT,
@@ -1050,9 +1138,23 @@ mod tests {
     }
 
     #[test]
+    fn legacy_manager_keeps_cleanup_until_handoff() -> Result<()> {
+        use TunManager::{Bundled, Legacy};
+        assert_eq!(TunManager::during_migration(true, false)?, Legacy);
+        assert_eq!(TunManager::during_migration(false, false)?, Legacy);
+        assert_eq!(TunManager::during_migration(false, true)?, Bundled);
+        assert!(TunManager::during_migration(true, true).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn manager_accepts_only_the_fixed_protocol() {
         assert_eq!(TunSupport::from_version("28"), TunSupport::CleanupOnly);
-        assert_eq!(TunSupport::from_version(PROTOCOL_VERSION), TunSupport::Current);
+        assert_eq!(TunSupport::from_version("29"), TunSupport::CleanupOnly);
+        assert_eq!(
+            TunSupport::from_version(PROTOCOL_VERSION),
+            TunSupport::Current
+        );
         assert_eq!(TunSupport::from_version("unknown"), TunSupport::Unsupported);
         assert!(matches!(
             serde_json::from_str::<Request<Snapshot>>(r#""logs""#),

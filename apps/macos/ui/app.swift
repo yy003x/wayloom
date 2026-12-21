@@ -654,6 +654,11 @@ struct ConnectionRow: Identifiable, Equatable {
 }
 
 @main struct WayloomApp: App {
+  init() {
+    if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--background-services" {
+      exit(WayloomServiceRegistration(CommandLine.arguments[2]))
+    }
+  }
   @StateObject var model = Model()
   @NSApplicationDelegateAdaptor(UpdateChecker.self) private var updates
   @Environment(\.openWindow) private var openWindow

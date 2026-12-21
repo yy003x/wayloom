@@ -66,6 +66,9 @@ func (s *DesktopService) stopForQuit() {
 
 func startOwner(_ context.Context, _ string) (io.Closer, error) { return nil, nil }
 func runHostCommand(dir string, args []string) (int, bool) {
+	if len(args) == 2 && args[0] == "--background-services" {
+		return registerServices(args[1]), true
+	}
 	if len(args) != 1 || args[0] != "--stop-for-quit" {
 		return 0, false
 	}

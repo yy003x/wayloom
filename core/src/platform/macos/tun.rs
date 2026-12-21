@@ -1,6 +1,6 @@
 use super::{
     macos::{job_loaded, output},
-    manager::{self, Request},
+    manager::{self, Request, TunManager},
 };
 use crate::Snapshot;
 use anyhow::{Result, ensure};
@@ -9,8 +9,10 @@ use std::{
     process::Command,
 };
 
-pub(crate) const JOB: &str = "system/io.localproxy.singbox-tun";
-pub(crate) const CONFIG: &str = "/private/var/db/io.localproxy.singbox-tun/runtime.json";
+pub(crate) const JOB: &str = "system/io.wayloom.tun";
+pub(super) const LEGACY_JOB: &str = "system/io.localproxy.singbox-tun";
+pub(super) const LEGACY_PLIST: &str = "/Library/LaunchDaemons/io.localproxy.singbox-tun.plist";
+pub(crate) const CONFIG: &str = "/private/var/db/io.wayloom.tun/runtime.json";
 pub(crate) fn managed_config(path: &Path) -> bool {
     let root = Path::new(CONFIG).parent().unwrap();
     path.strip_prefix(root).is_ok_and(|p| {
@@ -20,10 +22,20 @@ pub(crate) fn managed_config(path: &Path) -> bool {
         )
     })
 }
-const INSTALLED: &str = "/Library/LaunchDaemons/io.localproxy.singbox-tun.plist";
+pub(super) const INSTALLED: &str = "/private/var/db/io.wayloom.services/tun.plist";
+
+pub(super) fn belongs_to_app(info: &str) -> bool {
+    info.lines().any(|line| {
+        matches!(
+            line.trim(),
+            "parent bundle identifier = io.localproxy.app"
+                | "parent bundle identifier = io.localproxy.shared-desktop"
+        )
+    })
+}
 
 pub(super) fn running_config() -> Result<Option<PathBuf>> {
-    if !Path::new(INSTALLED).try_exists()? || !job_loaded(JOB)? {
+    if !Path::new(INSTALLED).try_exists()? || !bundled_loaded()? {
         return Ok(None);
     }
     installed_config()
@@ -45,12 +57,25 @@ pub(super) fn installed_config() -> Result<Option<PathBuf>> {
     Ok(Some(path))
 }
 
+// 新后台和迁移事务只检查自己的槽位，用户侧还要能停止尚未交接的旧服务。
+pub(super) fn bundled_loaded() -> Result<bool> {
+    Ok(job_loaded(JOB)? && super::service::job_pid(JOB)?.is_some())
+}
+
+pub(super) fn bundled_registered() -> Result<bool> {
+    Ok(Path::new(INSTALLED).try_exists()? || bundled_loaded()?)
+}
+
+pub(super) fn legacy_registered() -> Result<bool> {
+    Ok(Path::new(LEGACY_PLIST).try_exists()? || job_loaded(LEGACY_JOB)?)
+}
+
 pub(crate) fn loaded() -> Result<bool> {
-    job_loaded(JOB)
+    Ok(bundled_loaded()? || job_loaded(LEGACY_JOB)?)
 }
 
 pub(crate) fn registered() -> Result<bool> {
-    Ok(Path::new(INSTALLED).try_exists()? || job_loaded(JOB)?)
+    Ok(bundled_registered()? || legacy_registered()?)
 }
 
 pub(crate) fn current_build() -> Result<bool> {
@@ -93,26 +118,24 @@ pub(crate) fn install(s: &Snapshot, replace: bool) -> Result<()> {
 
 pub(crate) fn stop() -> Result<()> {
     if registered()? {
-        manager::ensure_installed()?;
-        Request::Stop.call()?;
+        TunManager::active()?.stop_or_suspend(Request::Stop)?;
     }
     Ok(())
 }
 
 pub(crate) fn suspend() -> Result<()> {
-    manager::ensure_installed()?;
-    Request::Suspend.call()?;
-    Ok(())
+    TunManager::active()?.stop_or_suspend(Request::Suspend)
 }
 
 pub(crate) fn resume() -> Result<()> {
-    Request::Resume.call()?;
+    TunManager::active()?.call(Request::Resume)?;
     Ok(())
 }
 
 pub(crate) fn logs() -> Result<String> {
-    if !manager::is_installed()? {
+    let manager = TunManager::active()?;
+    if manager == TunManager::Bundled && !manager::is_installed()? {
         return Ok("TUN 后台尚未安装，暂无可读取的系统日志".into());
     }
-    Request::Logs.call()
+    manager.call(Request::Logs)
 }

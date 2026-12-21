@@ -224,7 +224,7 @@ impl Controller {
     }
     pub(crate) fn api(&self, s: &Snapshot, endpoint: &str) -> Result<Value> {
         if s.profile.tun {
-            return service::tun_api(endpoint);
+            return service::tun_api(manager::TunManager::active()?, endpoint);
         }
         service::api(&os::mixed_job()?, s.profile.api_port, &s.secret, endpoint)
     }
@@ -690,7 +690,7 @@ impl Controller {
                 "当前网络服务已有其他系统代理，请解除冲突后再关闭 TUN"
             );
         }
-        let record = NetworkRelease::capture(os::job_loaded(tun::JOB)?, None, true)?;
+        let record = NetworkRelease::capture(tun::loaded()?, None, true)?;
         let path = self.path("stop-network.json");
         private_write(&path, &serde_json::to_vec(&record)?)?;
         let switch = (|| -> Result<()> {

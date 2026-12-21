@@ -31,6 +31,8 @@ fn run() -> Result<()> {
             return wayloom_backend::validate_latency_url(&read_input(16 << 10)?);
         }
         ["service-manager"] => return manager::serve(),
+        ["bundled-service", role] => return manager::run_bundled(role),
+        ["service-migrate-legacy"] => return manager::migrate_legacy(),
         ["service-manager-ready"] => return manager::ready(),
         ["sing-box", "helper-status"] => {
             println!("{}", manager::setup_status()?);

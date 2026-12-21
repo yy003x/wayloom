@@ -47,35 +47,66 @@ manage_job() (
         esac
     fi
     unload() {
-        launchctl bootout "$domain/$label" || return 1
+        if [ "$bundled" = true ]; then
+            select_slot off || return 1
+            if ! running; then return 0; fi
+            launchctl kill SIGTERM "$domain/$label" || return 1
+        else
+            launchctl bootout "$domain/$label" || return 1
+        fi
         i=0
-        while launchctl print "$domain/$label" >/dev/null 2>&1; do
+        while running; do
             [ "$i" -lt 50 ] || return 1
             sleep 0.1; i=$((i+1))
         done
     }
+    bundled=false
+    if [ "$domain/$label" = system/io.wayloom.tun ]; then bundled=true; fi
+    selector=/private/var/run/io.wayloom.tun.slot
+    select_slot() {
+        next=$(mktemp "$selector.XXXXXX") || return 1
+        printf '%s\n' "$1" > "$next" && mv -f "$next" "$selector"
+    }
+    running() {
+        info=$(launchctl print "$domain/$label" 2>/dev/null) || return 1
+        if "$bundled"; then printf '%s\n' "$info" | awk '$1=="pid" && $2=="=" {found=1} END {exit !found}'; fi
+    }
+    start_slot() {
+        if "$bundled"; then
+            select_slot "${1##*/}" && launchctl kickstart "$domain/$label"
+        else
+            launchctl bootstrap "$domain" "$2"
+        fi
+    }
     loaded=false
     if job=$(launchctl print "$domain/$label" 2>&1); then
-        program=$(printf '%s\n' "$job" | sed -n 's/^[[:space:]]*program = //p' | head -1)
-        case "$program" in
-            "$dir/slot-a/local-proxy"|"$dir/slot-b/local-proxy") ;;
-            *) fail "活动服务路径不符" ;;
-        esac
-        [ "$op" != start ] || fail "独立 TUN 服务已经加载"
-        loaded=true
+        if "$bundled"; then
+            printf '%s\n' "$job" | awk '/parent bundle identifier = io.localproxy\.(app|shared-desktop)$/ {found=1} END {exit !found}' || fail "TUN 服务未归属 Wayloom"
+            if running; then loaded=true; fi
+        else
+            program=$(printf '%s\n' "$job" | sed -n 's/^[[:space:]]*program = //p' | head -1)
+            case "$program" in
+                "$dir/slot-a/local-proxy"|"$dir/slot-b/local-proxy") ;;
+                *) fail "活动服务路径不符" ;;
+            esac
+            loaded=true
+        fi
+        if "$loaded" && [ "$op" = start ]; then fail "独立 TUN 服务已经启动"; fi
     else
         rc=$?
         case "$job" in *"Could not find service"*) ;; *) [ "$rc" = 113 ] || fail "$job" ;; esac
     fi
     if [ "$op" = stop ]; then
-        if "$loaded"; then unload || fail "等待 TUN 服务停止失败"; fi
+        if "$bundled" || "$loaded"; then unload || fail "等待 TUN 服务停止失败"; fi
         rm -f "$plist"
+        if "$bundled"; then rm -f "$selector"; fi
         rm -rf slot-a slot-b
         exit 0
     fi
     if [ "$op" != start ]; then [ -n "$previous" ] || fail "缺少已验收的 TUN 启动项"; fi
     if [ "$op" = suspend ]; then
-        if "$loaded"; then unload || fail "原 TUN 服务未能停止"; fi
+        # launchd 可能正在等待重启，暂时没有 PID 也要先把槽位切到 off。
+        if "$bundled" || "$loaded"; then unload || fail "原 TUN 服务未能停止"; fi
         exit 0
     fi
 
@@ -97,8 +128,9 @@ manage_job() (
         return 1
     }
     if [ "$op" = resume ]; then
-        if ! "$loaded"; then launchctl bootstrap "$domain" "$plist"; fi
+        if ! "$loaded"; then start_slot "$previous" "$plist"; fi
         ready "$previous" || fail "原 TUN 控制端口未就绪，已保留启动项"
+        if "$bundled"; then rm -f "$selector"; fi
         exit 0
     fi
 
@@ -137,11 +169,12 @@ manage_job() (
     if "$loaded"; then unload || fail "原 TUN 服务未能停止"; fi
     rollback() {
         rc=$?; trap - EXIT
-        if launchctl print "$domain/$label" >/dev/null 2>&1; then unload || fail "候选 TUN 卸载失败，备份位于 $stage"; fi
+        if "$bundled" || running; then unload || fail "候选 TUN 卸载失败，备份位于 $stage"; fi
         if [ -n "$previous" ]; then
-            launchctl bootstrap "$domain" "$plist" && ready "$previous" || fail "原 TUN 恢复失败，已保留启动项"
+            start_slot "$previous" "$plist" && ready "$previous" || fail "原 TUN 恢复失败，已保留启动项"
             echo '已恢复上一次 TUN 配置及内核。' >&2
         fi
+        if "$bundled"; then rm -f "$selector"; fi
         rm -rf "$slot"
         cleanup
         exit "$rc"
@@ -154,7 +187,7 @@ manage_job() (
     fi
     if [ ! -f owner ]; then printf '%s\n' "$owner" > owner; fi
     # 先临时加载，验收成功才发布开机启动项。失败恢复仍由同一个后台任务完成。
-    launchctl bootstrap "$domain" "$stage/job.plist" || fail "launchd 未能加载独立 TUN 服务"
+    start_slot "$slot" "$stage/job.plist" || fail "launchd 未能启动独立 TUN 服务"
     ready "$slot" || fail "内核启动后控制端口未就绪"
     tun_ip=
     if [ "$(plutil -extract inbounds.1.type raw -o - "$slot/runtime.json" 2>/dev/null || :)" = tun ]; then
@@ -188,6 +221,7 @@ manage_job() (
         fi
     done
     mv -f "$next_plist" "$plist"
+    if "$bundled"; then rm -f "$selector"; fi
     trap cleanup EXIT
     case "$previous" in
         "$dir/slot-a"|"$dir/slot-b") rm -rf "$previous" ;;

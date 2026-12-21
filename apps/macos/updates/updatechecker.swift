@@ -2,15 +2,24 @@ import SwiftUI
 import Sparkle
 
 @MainActor final class UpdateChecker: NSObject, ObservableObject, NSApplicationDelegate, SPUUpdaterDelegate {
-  enum Phase: String { case idle, checking, downloading, preparing, waitingToRestart, installing }
+  enum Phase: String { case idle, checking, downloading, retrying, downloadFailed, preparing, waitingToRestart, installing }
 
   @Published private(set) var available: String?
-  @Published private(set) var phase: Phase = .idle
+  @Published private(set) var phase: Phase = .idle {
+    didSet {
+      if phase != .downloading { elapsedTask?.cancel() }
+      if phase != .retrying { retryTask?.cancel() }
+    }
+  }
   @Published private(set) var message = ""
   @Published private(set) var automatic = true
   let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
   var editingOrBusy: () -> Bool = { false }
   private var installTask: Task<Void, Never>?
+  private var elapsedTask: Task<Void, Never>?
+  private var retryTask: Task<Void, Never>?
+  private var retryCount = 0
+  private var backgroundDownload = false
   private lazy var controller = SPUStandardUpdaterController(
     startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
 
@@ -20,7 +29,7 @@ import Sparkle
     do {
       try controller.updater.start()
       automatic = controller.updater.automaticallyChecksForUpdates && controller.updater.automaticallyDownloadsUpdates
-      if automatic && controller.updater.canCheckForUpdates { check() }
+      if automatic && controller.updater.canCheckForUpdates { startCheck(inBackground: true) }
     } catch { message = "更新器启动失败：\(error.localizedDescription)" }
   }
 
@@ -28,30 +37,42 @@ import Sparkle
     controller.updater.automaticallyChecksForUpdates = enabled
     controller.updater.automaticallyDownloadsUpdates = enabled
     automatic = enabled
+    if !enabled && phase == .retrying {
+      phase = .downloadFailed
+      message = "更新下载中断，已关闭自动重试"
+    }
   }
 
   func check() {
-    guard phase == .idle else { return }
-    if controller.updater.sessionInProgress {
-      if !automatic && controller.updater.canCheckForUpdates { controller.checkForUpdates(nil) }
-      else if message.isEmpty { markChecking() }
+    let retry = phase == .retrying || phase == .downloadFailed
+    guard phase == .idle || retry else { return }
+    retryCount = 0
+    startCheck(inBackground: retry && backgroundDownload && automatic)
+  }
+
+  private func startCheck(inBackground: Bool) {
+    // Sparkle 会忽略已有会话中的后台检查，不能把它显示成新一轮检查。
+    guard controller.updater.canCheckForUpdates && !(inBackground && controller.updater.sessionInProgress) else {
+      if phase == .retrying { phase = .downloadFailed }
+      message = "更新器暂时无法检查，请稍后重试"
       return
     }
-    guard controller.updater.canCheckForUpdates else {
-      if message.isEmpty { message = "更新器暂时无法检查，请稍后重试" }
+    if !inBackground && controller.updater.sessionInProgress {
+      controller.checkForUpdates(nil)
       return
     }
-    markChecking()
-    if automatic { controller.updater.checkForUpdatesInBackground() }
+    markChecking(inBackground: inBackground)
+    if inBackground { controller.updater.checkForUpdatesInBackground() }
     else { controller.checkForUpdates(nil) }
   }
 
   func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
-    markChecking()
+    if phase == .downloadFailed { retryCount = 0 }
+    markChecking(inBackground: updateCheck == .updatesInBackground)
   }
 
-  private func markChecking() {
-    guard phase == .idle else { return }
+  private func markChecking(inBackground: Bool) {
+    backgroundDownload = inBackground
     phase = .checking
     message = "正在检查更新…"
   }
@@ -70,8 +91,21 @@ import Sparkle
 
   func updater(_ updater: SPUUpdater, willDownloadUpdate item: SUAppcastItem, with request: NSMutableURLRequest) {
     phase = .downloading
-    let size = item.contentLength > 0 ? "（共 " + ByteCountFormatter.string(fromByteCount: Int64(clamping: item.contentLength), countStyle: .file) + "）" : ""
-    message = "正在下载 Wayloom \(item.displayVersionString)\(size)…"
+    let size = item.contentLength > 0 ? " · 共 " + ByteCountFormatter.string(fromByteCount: Int64(clamping: item.contentLength), countStyle: .file) : ""
+    let title = (backgroundDownload ? "正在后台下载" : "正在下载") + " Wayloom \(item.displayVersionString)\(size)"
+    let start = ContinuousClock.now
+    message = title
+    elapsedTask?.cancel()
+    // 后台会话只通知下载阶段；手动更新的字节进度由 Sparkle 窗口显示。
+    elapsedTask = Task { [weak self] in
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .seconds(5)) } catch { return }
+        guard let self, phase == .downloading else { return }
+        let seconds = start.duration(to: .now).components.seconds
+        let elapsed = seconds < 60 ? "\(seconds) 秒" : "\(seconds / 60) 分 \(seconds % 60) 秒"
+        message = title + " · 已用 " + elapsed
+      }
+    }
   }
 
   func updater(_ updater: SPUUpdater, didDownloadUpdate item: SUAppcastItem) {
@@ -86,7 +120,7 @@ import Sparkle
 
   func updater(_ updater: SPUUpdater, didExtractUpdate item: SUAppcastItem) {
     // 手动更新可能等待用户确认，允许重新唤起 Sparkle 的安装窗口。
-    phase = automatic ? .preparing : .idle
+    phase = backgroundDownload ? .preparing : .idle
     message = "Wayloom \(item.displayVersionString) 已准备好安装"
   }
 
@@ -125,21 +159,48 @@ import Sparkle
     }
   }
 
-  func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
-    installTask?.cancel()
-    installTask = nil
-    phase = .idle
-    available = nil
-    let e = error as NSError
-    message = e.domain == SUSparkleErrorDomain && e.code == 1001 ? "当前已是最新版本" : "更新未完成：\(e.localizedDescription)"
+  private static func networkFailure(_ error: NSError) -> String? {
+    if error.domain == NSURLErrorDomain {
+      switch error.code {
+      case NSURLErrorNetworkConnectionLost: return "网络连接中断"
+      case NSURLErrorTimedOut: return "连接更新服务器超时"
+      case NSURLErrorNotConnectedToInternet: return "网络未连接"
+      case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed: return "无法解析更新服务器地址"
+      case NSURLErrorCannotConnectToHost: return "无法连接更新服务器"
+      default: break
+      }
+    }
+    return (error.userInfo[NSUnderlyingErrorKey] as? NSError).flatMap(networkFailure)
   }
 
   func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
-    if let error {
-      self.updater(updater, didAbortWithError: error)
+    if let error = error as NSError? {
+      installTask?.cancel()
+      installTask = nil
+      if phase == .downloading || (phase == .checking && retryCount > 0),
+         let reason = Self.networkFailure(error) {
+        if automatic && updateCheck == .updatesInBackground && retryCount < 2 {
+          retryCount += 1
+          phase = .retrying
+          message = "\(reason)，10 秒后重试（\(retryCount)/2）"
+          retryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            guard let self, phase == .retrying, automatic else { return }
+            startCheck(inBackground: true)
+          }
+        } else {
+          phase = .downloadFailed
+          message = retryCount == 2 ? "\(reason)，自动重试两次后仍未完成下载" : reason
+        }
+        return
+      }
+      phase = .idle
+      available = nil
+      message = error.domain == SUSparkleErrorDomain && error.code == 1001 ? "当前已是最新版本" : "更新未完成：\(error.localizedDescription)"
     } else if installTask == nil {
       if phase == .checking { message = "更新检查已结束" }
       phase = .idle
     }
+    retryCount = 0
   }
 }

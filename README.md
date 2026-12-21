@@ -248,7 +248,7 @@ Wayloom 直接从个人 JSON 读取节点密码、UUID 和订阅地址。供内�
 - **换网后没有恢复。** 等待 Wi-Fi 或有线连接取得地址及默认路由，再执行 `make sing-box tun-on` 手动重试。到「网络诊断 → 运行日志」查看网卡、路由和必测网址结果。
 - **显示「停止未完成」。** 在「本地代理」点击「重试清理」或再次执行停止命令。后台会核实自己接管的路由和系统代理。
 - **飞连在等待授权。** 从「飞连内网」打开授权页。登录成功后用公司网址验证 SOCKS5 和分流。
-- **macOS 应用更新。** Wayloom 默认每天从 GitLab 检查更新。Sparkle 验证清单与安装包签名，待当前编辑或操作结束后安装并重启。在「设置 → 关于 Wayloom」中可手动检查更新或关闭自动检查。需要同步 TUN 后台时，在「设置」的 TUN 服务区点击「安装」，按系统提示授权。[发布说明](RELEASES.md)
+- **macOS 应用更新。** Wayloom 默认每天从 GitLab 检查更新。在「设置 → 关于 Wayloom」可查看后台下载的版本、包大小和已用时间。网络中断后等 10 秒重试，最多自动重试两次，也可点「立即重试」。手动检查使用 Sparkle 的更新窗口查看下载进度。Sparkle 验证清单与安装包签名，待当前编辑或操作结束后安装并重启。自动检查可在同一设置页关闭。需要同步 TUN 后台时，在「设置」的 TUN 服务区点击「安装」，按系统提示授权。[发布说明](RELEASES.md)
 
 ## 从源码构建
 
@@ -281,9 +281,9 @@ make build app
 
 共享桌面的 macOS 正式包由 `make build zip` 生成到 `/tmp/wayloom-<UID>/dist/wayloom-arm64.zip`。发布者需在 `PATH` 中提供 `rcodesign`。打包和发布工具默认从 `~/.wayloom/release/` 读取 `wayloom.p12`（证书及私钥）、`signing.pass`（证书口令）、`ed25519.key`（Sparkle 更新签名私钥）和 `gitlab-token`（GitLab 发布令牌）。自定义目录只需将 `WAYLOOM_RELEASE_DIR` 设为该目录的绝对路径。脚本校验证书指纹、各可执行文件的架构和最低系统版本，以及 App 的签名。可用 `SING_BOX_SOURCE_DIR` 指定与固定内核对应的源码材料。
 
-每个 macOS 更新都要递增 `packaging/macos/info.plist` 的 `CFBundleVersion`。打包时使用与 App 内置公钥配对的 Ed25519 私钥签署更新包和 `/tmp/wayloom-<UID>/dist/appcast.xml`。需要在 macOS 图形会话中验证自动升级时，执行 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash scripts/dev-env.sh python3 tests/update_install.py`。
+每个 macOS 更新都要递增 `packaging/macos/info.plist` 的 `CFBundleVersion`。打包脚本从 stable 读取并验证上一正式构建的签名清单和完整包，然后用 Sparkle 为相邻构建生成签名增量包。首次发布或 Sparkle 未生成适用的增量包时使用完整 ZIP。清单和产物位于 `/tmp/wayloom-<UID>/dist/`。在 macOS 图形会话执行 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash scripts/dev-env.sh python3 tests/update_install.py` 可验证断线重试、增量下载和安装重启。
 
-发布新的 macOS 构建时，把 `wayloom-arm64.zip` 和 `appcast.xml` 上传到项目 Generic Package Registry 的 `wayloom/<版本>/`，在同版本 GitLab Release 中链接 ZIP。将该版本设为最新后，在签名机运行 `python3 scripts/package/sync-update-feed.py`。它根据最新 Release 的版本读取软件包库中的签名清单，核对 macOS 附件后同步到客户端订阅地址。软件包库已开启匿名拉取，后续上传到该库的文件也可匿名下载。[客户端更新清单](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom/stable/appcast.xml)
+发布新的 macOS 构建时，把 `wayloom-arm64.zip`、本次清单引用的 `.delta` 文件和 `appcast.xml` 上传到项目 Generic Package Registry 的 `wayloom/<版本>/`，在同版本 GitLab Release 中链接 ZIP。将该版本设为最新后，在签名机运行 `python3 scripts/package/sync-update-feed.py`。它会核对完整包并匿名下载、验签清单引用的增量包，再更新 stable。软件包库已开启匿名拉取，后续上传到该库的文件也可匿名下载。[客户端更新清单](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom/stable/appcast.xml)
 
 macOS 和 Windows 的安装包使用同一提交和构建号，Windows 包通过 Windows 工作流验收。在最终安装包所在目录运行 `shasum -a 256 wayloom-arm64.zip wayloom-windows-x64.zip`，将两个 ZIP 和校验值发布到 GitLab。
 

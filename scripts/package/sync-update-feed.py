@@ -6,9 +6,11 @@ import plistlib
 import subprocess
 import tempfile
 from urllib.error import HTTPError
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
+
+from update_feed import download_signed_archive
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -68,6 +70,12 @@ def sync(key, token_file):
         with urlopen(Request(archive, method="HEAD"), timeout=30) as response:
             if int(response.headers["Content-Length"]) != int(enclosure.attrib["length"]):
                 raise ValueError("匿名下载的 macOS 安装包长度与签名清单不一致")
+        for delta in item.findall(f"{{{SPARKLE}}}deltas/enclosure"):
+            url = delta.attrib["url"]
+            name = unquote(url.removeprefix(base))
+            if "/" in name or not name.endswith(".delta") or url != base + quote(name, safe=""):
+                raise ValueError("增量包必须使用当前版本软件包库的匿名下载地址")
+            download_signed_archive(delta, Path(directory) / name, [*signer, "--verify"])
         try:
             with urlopen(stable, timeout=30) as response:
                 current = response.read()

@@ -10,7 +10,7 @@ interface Updates {
   automatic?: boolean
   available?: string
   checking?: boolean
-  phase?: 'idle' | 'checking' | 'downloading' | 'preparing' | 'waitingToRestart' | 'installing'
+  phase?: 'idle' | 'checking' | 'downloading' | 'retrying' | 'downloadFailed' | 'preparing' | 'waitingToRestart' | 'installing'
   message: string
 }
 export function SettingsPage({ active }: { active: boolean }) {
@@ -72,7 +72,8 @@ export function SettingsPage({ active }: { active: boolean }) {
       }
     })
   const checking = requestingCheck || update?.checking
-  const updateInProgress = checking || (update?.phase !== undefined && update.phase !== 'idle')
+  const canRetry = update?.phase === 'retrying' || update?.phase === 'downloadFailed'
+  const updateInProgress = checking || (update?.phase !== undefined && update.phase !== 'idle' && !canRetry)
   return (
     <>
       <section>
@@ -172,7 +173,7 @@ export function SettingsPage({ active }: { active: boolean }) {
                   onChange={(v) => void changeUpdate('automatic', v)}
                 />
                 <button disabled={busy || updateInProgress} onClick={() => changeUpdate('check')}>
-                  {checking ? '正在检查更新…' : '检查更新'}
+                  {checking ? '正在检查更新…' : canRetry ? '立即重试' : '检查更新'}
                 </button>
               </>
             )}

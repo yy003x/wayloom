@@ -86,11 +86,11 @@ name=wayloom-arm64.zip
 mkdir "$stage/feed"
 ditto -c -k --sequesterRsrc --keepParent --noqtn "$app" "$stage/feed/$name"
 key="$release_dir/ed25519.key"
-feed_url=$(plutil -extract SUFeedURL raw "$app/Contents/Info.plist")
-"$sparkle/bin/generate_appcast" --ed-key-file "$key" --maximum-deltas 0 \
-    --download-url-prefix "${feed_url%/stable/appcast.xml}/${version#wayloom }/" "$stage/feed"
-"$sparkle/bin/sign_update" --verify --ed-key-file "$key" "$stage/feed/appcast.xml"
+python3 scripts/package/update_feed.py "$sparkle" "$key" "$bundle/Info.plist" "$stage/feed"
 mkdir -p "$out"
 mv "$stage/feed/$name" "$out/$name"
+for delta in "$stage/feed/"*.delta; do
+    [[ ! -f $delta ]] || mv "$delta" "$out/"
+done
 mv "$stage/feed/appcast.xml" "$out/appcast.xml"
 echo "$out/$name"

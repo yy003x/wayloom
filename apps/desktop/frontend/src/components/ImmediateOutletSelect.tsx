@@ -1,5 +1,4 @@
 import { useId, useState } from 'react'
-import { Select } from '@mz-gui/ui-kit'
 import { action, describe } from '../api'
 import { useDesk } from './Workspace'
 
@@ -8,22 +7,20 @@ interface Props {
   name: string
   label: string
   value: string
-  defaultOutlet?: string | null
-  options: { value: string; label: string }[]
+  savedLabel?: string
+  options: { value: string; label: string; selectedLabel?: string }[]
 }
 
-export function ImmediateOutletSelect({ field, name, label, value, defaultOutlet, options }: Props) {
+export function ImmediateOutletSelect({ field, name, label, value, savedLabel, options }: Props) {
   const { busy, perform, reload } = useDesk()
   const id = useId()
   const [failed, setFailed] = useState(false)
-  const optionLabel = (tag: string) => options.find((option) => option.value === tag)?.label ?? tag
-  const displayedOptions = field === 'service_selections' ? options.map((option) => ({
-    value: option.value,
-    label: (option.value === value ? '✓ ' : '') + option.label + (option.value === defaultOutlet ? '（默认）' : '')
-  })) : options
+  const selected = options.find((option) => option.value === value)
+  const currentLabel = selected?.selectedLabel ?? selected?.label ?? savedLabel ?? value
 
   function select(next: string) {
-    if (next === value) return
+    const option = options.find((option) => option.value === next)
+    const resultLabel = option?.selectedLabel ?? option?.label ?? next
     void perform(async () => {
       setFailed(false)
       try {
@@ -37,7 +34,7 @@ export function ImmediateOutletSelect({ field, name, label, value, defaultOutlet
         setFailed(true)
         throw error
       }
-      const saved = `${label}已保存为「${optionLabel(next)}」`
+      const saved = `${label}已保存为「${resultLabel}」`
       const status = await reload().catch((error) => {
         throw new Error(`${saved}，刷新状态失败：${describe(error)}`)
       })
@@ -46,14 +43,26 @@ export function ImmediateOutletSelect({ field, name, label, value, defaultOutlet
       }
       if (!status.ready || !status.mode) return saved + '，当前运行状态待确认'
       if (field === 'service_selections' && status.mode !== 'rule') return saved + '，进入规则分流后使用'
-      return `${label}已应用「${optionLabel(next)}」`
+      return `${label}已应用「${resultLabel}」`
     })
   }
 
   return (
     <div>
-      <Select id={id} label={label} value={value} options={displayedOptions} disabled={busy} onChange={select} />
-      <small>{failed ? `当前保存的选择 · ${optionLabel(value)}` : '选择后立即保存'}</small>
+      <label className="mzgui-select" htmlFor={id}>
+        <span className="mzgui-select-label">{label}</span>
+        <span className="outlet-select-control">
+          <select id={id} value={value} disabled={busy} onChange={e => select(e.target.value)}
+            aria-describedby={selected?.selectedLabel ? id + '-selection' : undefined}>
+            {!selected && <option value={value} hidden disabled>{currentLabel}</option>}
+            {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+          {selected?.selectedLabel && <span className="outlet-selected-label" id={id + '-selection'} aria-hidden="true">
+            {selected.selectedLabel}
+          </span>}
+        </span>
+      </label>
+      <small>{failed ? `当前保存的选择 · ${currentLabel}` : '选择后立即保存'}</small>
     </div>
   )
 }

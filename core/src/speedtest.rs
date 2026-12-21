@@ -130,10 +130,13 @@ impl Controller {
             "请选择具体出口节点或 direct"
         );
         p.tun = false;
+        // 节点测速不启动 TUN，也不依赖独立内网清单中的启动探测地址。
+        p.tun_checks.required.clear();
         p.system_proxy = false;
         p.mode = RoutingMode::Rule;
         p.groups.clear();
         p.service_groups = None;
+        p.service_policy = None;
         p.routes = Default::default();
         p.selected = None;
         p.fallback = tag.to_owned();
@@ -294,6 +297,11 @@ mod tests {
         let controller = Controller::in_directory(dir.path());
         let mut p: Value = serde_json::from_str(DEFAULT_PROFILE)?;
         p["tun"] = json!(true);
+        p["tun_checks"] = json!({"required":["company"]});
+        fs::write(
+            controller.corp_path(),
+            br#"{"domain_suffix":[],"ip_cidr":[],"tun_checks":{"company_url":"https://corp.example/"}}"#,
+        )?;
         p["system_proxy"] = json!(true);
         p["mode"] = json!("global");
         p["nodes"] = json!([

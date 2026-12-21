@@ -108,11 +108,13 @@ impl Controller {
                 system_proxy: None,
                 mode,
                 selected,
+                fallback,
                 service_selections,
                 group_selections,
                 ..
             } if mode.is_some()
                 || selected.is_some()
+                || fallback.is_some()
                 || !service_selections.is_empty()
                 || !group_selections.is_empty() =>
             {

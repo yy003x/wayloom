@@ -4,10 +4,8 @@
   "mixed_port": 2080,
   "api_port": 2081,
   "tun_checks": {
-    "company_url": "https://git.example.com/robots.txt",
     "overseas_url": "https://www.google.com/robots.txt",
-    "domestic_url": "https://www.baidu.com/robots.txt",
-    "public_url": "https://www.apple.com/robots.txt"
+    "domestic_url": "https://www.baidu.com/robots.txt"
   },
   "nodes": [
     {"tag": "corplink", "server": "127.0.0.1", "port": 1080},

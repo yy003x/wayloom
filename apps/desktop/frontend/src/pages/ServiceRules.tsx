@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ImmediateOutletSelect } from '../components/ImmediateOutletSelect'
-import { action, call, describe, endpoints, modes, ruleCriteria, type Profile } from '../api'
+import { action, call, configuredPath, describe, endpoints, modes, ruleCriteria, serviceOutletOptions, type Profile } from '../api'
 import { ConfirmAction, SectionTitle, useDesk, useDraft } from '../components/Workspace'
 
 interface LiveSelection {
@@ -124,12 +124,11 @@ export default function ServiceRules({ profile: p, ready, active }: { profile?: 
   }, [active, ready, configured, p?.revision])
   if (!active) return null
   const labels = new Map((p ? endpoints(p) : []).map((entry) => [entry.value, entry.label]))
-  const groupTags = new Set(p?.group_entries.map((g) => g.tag))
-  const options = (p?.service_outlets ?? []).map((value) => ({
-    value,
-    label: value === 'direct' ? '直连' :
-      (groupTags.has(value) ? '个人组 · ' : '节点 · ') + (labels.get(value) || value)
-  }))
+  const defaultOutlet = p?.service_entries.find(s => s.name === 'Other')?.default_outlet
+  const inherited = p && defaultOutlet
+    ? { value: '', label: '默认', selectedLabel: '默认-' + (labels.get(defaultOutlet) ?? configuredPath(p, defaultOutlet)) }
+    : { value: '', label: '继续匹配后续规则' }
+  const options = [inherited, ...(p ? serviceOutletOptions(p) : [])]
   const imported = p?.imported_service_rule_count != null
   let description = '尚未导入服务分类'
   if (!p) description = '可打开系统配置文件修正分类，或重新导入。'
@@ -176,13 +175,7 @@ export default function ServiceRules({ profile: p, ready, active }: { profile?: 
       {p && services.map((service) => {
         const current = live?.[service.name]
         const node = current?.chain?.at(-1)
-        const target = service.node ? service.tag : service.default_outlet
-        let followLabel = '跟随默认'
-        const fallback = service.default_outlet
-        if (!fallback) followLabel = '不指定出口，继续匹配'
-        else if (!p.service_outlets.includes(fallback)) {
-          followLabel += ' · ' + (fallback === 'selected' ? '规则共用出口' : labels.get(fallback) || fallback)
-        }
+        const target = service.target
         return (
           <div className="service-choice" key={service.tag}>
             <div>
@@ -191,7 +184,8 @@ export default function ServiceRules({ profile: p, ready, active }: { profile?: 
                 <summary>{service.rules.length} 条分类规则</summary>
                 <ul>
                   {service.rules.map((rule, index) => (
-                    <li key={index}>{[String(rule.label || service.label), ruleCriteria(rule)].filter(Boolean).join(' · ')}</li>
+                    <li key={index}>{service.name === 'Other' ? '前面规则均未命中时使用' :
+                      [String(rule.label || service.label), ruleCriteria(rule)].filter(Boolean).join(' · ')}</li>
                   ))}
                 </ul>
               </details> : <small>没有系统分类，个人规则仍可引用此出口。</small>}
@@ -209,8 +203,8 @@ export default function ServiceRules({ profile: p, ready, active }: { profile?: 
               name={service.name}
               label={service.label + '的出口'}
               value={service.node ?? ''}
-              defaultOutlet={fallback}
-              options={[{ value: '', label: followLabel }, ...options]}
+              savedLabel={service.node ? configuredPath(p, service.node) : undefined}
+              options={options}
             />
           </div>
         )

@@ -78,6 +78,7 @@ impl Controller {
                 service_entries.push(json!({
                     "name": name, "label": config::service_label(name), "tag": aliases[name], "node": pins.get(name), "rules": rules,
                     "default_outlet": p.service_default(name),
+                    "target": p.service_target(name, &aliases),
                 }));
             }
         }
@@ -95,9 +96,9 @@ impl Controller {
             "selected":p.default_selection(), "group_entries":p.groups, "service_entries":service_entries,
             "service_outlets":p.service_outlets().collect::<Vec<_>>(),
             "overseas_groups":p.service_outlet_groups(),
-            "uses_shared_outlet":effective.rule_uses_shared_outlet(&p.fallback),
+            "uses_shared_outlet":effective.rule_uses_shared_outlet(p.rule_lookup_outlet()),
             "imported_service_rule_count":p.service_rules.as_ref().filter(|rules| !rules.is_empty()).map(Vec::len),
-            "fallback":effective.fallback,"dns":p.dns,"tun_checks":p.tun_checks,"api_port":p.api_port,
+            "fallback":p.fallback,"dns":p.dns,"tun_checks":p.tun_checks,"api_port":p.api_port,
             "rule_entries":rule_entries, "ordinary_rule_count":effective.routes.ordinary.len(),
             "service_names":p.service_names(), "local_rules":local_rules,
             "rule_revision":p.rule_revision()?, "personal_rule_count":effective.routes.personal.len(), "subscription":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|json!({"id":s.id,"updated":s.updated})),

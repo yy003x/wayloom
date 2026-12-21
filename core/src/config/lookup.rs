@@ -127,7 +127,7 @@ impl Profile {
                 HashSet::new()
             };
             let named = host.parse::<IpAddr>().is_err();
-            let lookup_outlet = self.effective_fallback();
+            let lookup_outlet = self.address_lookup_outlet();
             let automatic_lookup =
                 !profile.remote_outbound(lookup_outlet) && !profile.switches_dns(lookup_outlet);
             // render_config 会跳过自动 DNS 查找，把后续显式代理域名原样交给上游。
@@ -296,6 +296,7 @@ mod tests {
         let mut p: Profile = serde_json::from_value(doc)?;
         assert_eq!(p.service_outlets().collect::<Vec<_>>(), ["direct", "travel", "auto", "n"]);
         assert_eq!(p.service_default("Overseas"), Some("travel"));
+        assert!(p.upgrade_service_policy());
         for service in p.service_names() {
             for tag in ["corplink", "mixed", "nested-mixed"] {
                 assert!(p.select_service(service, tag.into()).is_err());
@@ -308,7 +309,7 @@ mod tests {
         let summary = ctl.desktop_profile()?;
         assert_eq!(summary["service_outlets"], json!(["direct", "travel", "auto", "n"]));
         let overseas = &summary["service_entries"][3];
-        assert_eq!(overseas["node"], overseas["default_outlet"]);
+        assert_eq!(overseas["default_outlet"], "direct");
         assert_eq!(overseas["node"], "travel");
         assert_eq!(summary["uses_shared_outlet"], false);
         let lookup = p.lookup("www.disneyplus.com", "tcp")?;
@@ -319,7 +320,7 @@ mod tests {
         save(&p)?;
         let followed = &ctl.desktop_profile()?["service_entries"][3];
         assert_eq!(followed["node"], Value::Null);
-        assert_eq!(followed["default_outlet"], "travel");
+        assert_eq!(followed["default_outlet"], "direct");
         p.routes.ordinary = serde_json::from_value(json!([{"domain":["example.org"],"outbound":"selected"}]))?;
         save(&p)?;
         let updated = ctl.desktop_profile()?;
@@ -327,14 +328,15 @@ mod tests {
         assert!(updated["rule_entries"][0].get("service").is_none());
         p.fallback = "selected".into();
         p.service_rules = Some(serde_json::from_value(json!([{"outbound":"Other"}]))?);
-        p.select_service("Other", "n".into())?;
+        p.service_policy = None;
+        p.service_groups.as_mut().unwrap().insert("Other".into(), "n".into());
         p.routes.ordinary = serde_json::from_value(json!([{
             "ip_cidr":["192.0.2.0/24"],"no_resolve":false,"action":"reject"
         }]))?;
         save(&p)?;
         let with_dns_selector = ctl.desktop_profile()?;
         assert_eq!(with_dns_selector["uses_shared_outlet"], true);
-        assert_eq!(with_dns_selector["fallback"], "Other");
+        assert_eq!(with_dns_selector["fallback"], "n");
         Ok(())
     }
 
@@ -366,7 +368,8 @@ mod tests {
         let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
         p.service_rules = Some(serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?);
         assert_eq!(p.service_names(), ["Anthropic", "Models", "Mainland", "Overseas", "Other"]);
-        for name in p.service_names() {
+        p.initialize_service_policy();
+        for name in p.service_names().into_iter().filter(|id| *id != "Other") {
             p.select_service(name, "direct".into())?;
         }
         let expanded = p.with_services()?;
@@ -389,7 +392,7 @@ mod tests {
             ("x.com", "Overseas"), ("api.github.com","Overseas"), ("netflix.com", "Overseas"),
             ("www.taobao.com", "Mainland"), ("223.5.5.5", "Mainland"), ("2400:3200::1", "Mainland"),
             ("wikipedia.org", "Overseas"), ("8.8.8.8", "Overseas"), ("2606:4700:4700::1111", "Overseas"),
-            ("unlisted-7d31-wayloom.com", "Other"), ("192.0.2.42", "Other"),
+            ("unlisted-7d31-wayloom.com", "direct"), ("192.0.2.42", "direct"),
             ("127.0.0.1", "direct"), ("localhost", "direct"),
         ] {
             let reply = p.lookup(host, "tcp")?;
@@ -418,9 +421,11 @@ mod tests {
         for (base, possible) in [("direct", true), ("proxy", false)] {
             p.fallback = base.into();
             for pin in ["direct", "proxy"] {
-                p.select_service("Other", pin.into())?;
-                let result = p.lookup("unlisted.wayloom-check.net", "tcp")?;
-                assert_eq!(result["fallback"], "Other");
+                let mut migrated = p.clone();
+                migrated.service_groups.as_mut().unwrap().insert("Other".into(), pin.into());
+                assert!(migrated.upgrade_service_policy());
+                let result = migrated.lookup("unlisted.wayloom-check.net", "tcp")?;
+                assert_eq!(result["fallback"], pin);
                 assert_eq!(result["uncertain"], possible);
                 assert_eq!(result["matches"][0]["priority"] == 1, possible);
             }

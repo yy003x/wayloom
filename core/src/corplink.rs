@@ -54,6 +54,12 @@ impl Controller {
         Ok(())
     }
 
+    pub(crate) fn validate_personal_with_corp(&self, profile: &crate::Profile) -> Result<()> {
+        let mut effective = profile.clone();
+        Self::overlay_corp(&mut effective, &self.corp_path())?;
+        effective.validate()
+    }
+
     pub(crate) fn corp_document(&self) -> Result<Value> {
         let path = self.corp_path();
         let stored = Self::read_corp_text(&path)?;
@@ -64,11 +70,7 @@ impl Controller {
                 let raw = self.personal_text()?;
                 let personal: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
                     .context("无法确认个人配置中的内网规则，请先在个人配置编辑器修复 JSON")?;
-                let rules = match personal.get("internal_rules") {
-                    Some(value) => CorpRules::from_routes(serde_json::from_value(value.clone())?)?,
-                    None => CorpRules::default(),
-                };
-                rules.file_text()?
+                CorpRules::from_personal(&personal)?.file_text()?
             }
         };
         let issue = CorpRules::parse(&text).err().map(|e| e.to_string());
@@ -89,6 +91,31 @@ impl Controller {
         Ok(doc)
     }
 
+    // 调用方持有配置锁。先发布清单再删除旧字段，中断后重试时优先保留清单中的地址。
+    pub(crate) fn migrate_company_url(&self, personal: &mut Value) -> Result<()> {
+        let Some(legacy) = personal.pointer("/tun_checks/company_url") else { return Ok(()) };
+        if !legacy.is_null() {
+            let stored = Self::read_corp_text(&self.corp_path())?;
+            let rules = match stored.as_deref() {
+                Some(text) => CorpRules::parse(text),
+                None => CorpRules::from_personal(personal),
+            };
+            // 损坏的清单仍可在规则编辑器修复；此时保留两份文件的原文。
+            let Ok(mut rules) = rules else { return Ok(()) };
+            if rules.tun_checks.is_none() {
+                let Some(url) = legacy.as_str() else { return Ok(()) };
+                rules.tun_checks = Some(CorpProbe { company_url: url.to_owned() });
+                rules.validate().context("无法迁移企业探测地址，请检查 profile.json 中的 tun_checks.company_url")?;
+                ensure!(Self::read_corp_text(&self.corp_path())? == stored, "内网规则已改变，请重新读取");
+                crate::private_write(&self.corp_path(), rules.file_text()?.as_bytes())?;
+            }
+        }
+        ensure!(serde_json::from_str::<Value>(self.personal_text()?.trim_start_matches('\u{feff}'))? == *personal,
+                "个人配置已改变，请重新读取");
+        Self::retain_personal_checks(personal);
+        crate::private_write(self.profile_location(), &serde_json::to_vec_pretty(personal)?)
+    }
+
     #[cfg(any(windows, test))]
     pub(crate) fn prepare_corp_edit(
         &self,
@@ -106,16 +133,17 @@ impl Controller {
         );
         let rules = CorpRules::parse(&edit.text)?;
         let text = rules.file_text()?;
-        let had_internal = !profile.routes.internal.is_empty();
+        let had_embedded_rules_or_probe = !profile.routes.internal.is_empty() || profile.tun_checks.company_url.is_some();
         let nodes_before = profile.nodes.len();
         profile.import_corp_rules(rules)?;
-        let update_profile = had_internal || nodes_before != profile.nodes.len();
+        let update_profile = had_embedded_rules_or_probe || nodes_before != profile.nodes.len();
         Ok((profile, text, update_profile))
     }
 
     pub(crate) fn separate_profile_bytes(p: &crate::Profile) -> Result<Vec<u8>> {
         let mut data = serde_json::to_value(p)?;
         data.as_object_mut().unwrap().remove("internal_rules");
+        Self::retain_personal_checks(&mut data);
         Ok(serde_json::to_vec_pretty(&data)?)
     }
 }
@@ -288,6 +316,14 @@ pub(crate) struct CorpRules {
     ip_cidr: Vec<String>,
     #[serde(default)]
     direct_domain_suffix: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tun_checks: Option<CorpProbe>,
+}
+
+#[derive(Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct CorpProbe {
+    company_url: String,
 }
 
 impl CorpRules {
@@ -306,24 +342,39 @@ impl CorpRules {
     pub(crate) fn parse(text: &str) -> Result<Self> {
         ensure!(text.len() <= Self::MAX_BYTES, "内网规则文件超过 256 KiB");
         let rules: Self = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
-        for name in rules
+        rules.validate()?;
+        Ok(rules)
+    }
+
+    fn validate(&self) -> Result<()> {
+        if let Some(checks) = &self.tun_checks {
+            crate::validate_latency_url(&checks.company_url).context("企业探测地址需要无凭据的 HTTP(S) URL")?;
+        }
+        for name in self
             .domain
             .iter()
-            .chain(&rules.domain_suffix)
-            .chain(&rules.direct_domain_suffix)
+            .chain(&self.domain_suffix)
+            .chain(&self.direct_domain_suffix)
         {
             ensure!(
                 crate::config::domain(name.trim_start_matches('.')),
                 "无效的内网规则域名：{name}"
             );
         }
-        for cidr in &rules.ip_cidr {
+        for cidr in &self.ip_cidr {
             ensure!(
                 cidr.parse::<ipnet::IpNet>().is_ok(),
                 "无效的内网规则 CIDR：{cidr}"
             );
         }
-        Ok(rules)
+        Ok(())
+    }
+
+    fn from_personal(personal: &Value) -> Result<Self> {
+        match personal.get("internal_rules") {
+            Some(value) => Self::from_routes(serde_json::from_value(value.clone())?),
+            None => Ok(Self::default()),
+        }
     }
 
     fn from_routes(routes: Vec<crate::config::Rule>) -> Result<Self> {
@@ -402,9 +453,8 @@ impl crate::Profile {
             "direct_domain_suffix" => rules.direct_domain_suffix.push(value),
             _ => bail!("未知规则字段"),
         }
-        let mut copy = self.clone();
-        copy.import_corp_rules(rules)?;
-        for mut r in copy.routes.internal.into_iter().rev() {
+        rules.validate()?;
+        for mut r in rules.into_routes().into_iter().rev() {
             if r.outbound == "corplink" {
                 self.ensure_corp_node()?;
             }
@@ -414,7 +464,7 @@ impl crate::Profile {
                 self.routes.personal.insert(0, r);
             }
         }
-        self.validate()
+        Ok(())
     }
 
     fn ensure_corp_node(&mut self) -> Result<()> {
@@ -433,7 +483,8 @@ impl crate::Profile {
         self.validate()
     }
 
-    fn set_corp_rules(&mut self, rules: CorpRules) -> Result<()> {
+    fn set_corp_rules(&mut self, mut rules: CorpRules) -> Result<()> {
+        self.tun_checks.company_url = rules.tun_checks.take().map(|checks| checks.company_url);
         let routes = rules.into_routes();
         if routes.iter().any(|rule| rule.outbound == "corplink") {
             self.ensure_corp_node()?;

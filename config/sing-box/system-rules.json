@@ -22,5 +22,5 @@
   {"label":"海外域名","outbound":"海外网站","rule_set":["geosite-preset-geolocation-!cn"]},
   {"label":"大陆 IPv4 / IPv6","outbound":"大陆网站","rule_set":["geoip-builtin-cn"],"no_resolve":true},
   {"label":"海外 IPv4 / IPv6","outbound":"海外网站","rule_set":["geoip-builtin-overseas"],"no_resolve":true},
-  {"label":"其他默认","outbound":"Other"}
+  {"label":"其他流量","outbound":"Other"}
 ]

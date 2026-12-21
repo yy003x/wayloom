@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Select } from '@mz-gui/ui-kit'
-import { action, configuredPath, describe, endpoints, modes, type Mode } from '../api'
+import { action, configuredPath, describe, endpoints, modes, serviceOutletOptions, type Mode } from '../api'
 import { Facts, SectionTitle, useDesk, useDraft } from '../components/Workspace'
 import { Icon, IconTile } from '../components/Icon'
 
@@ -8,26 +8,36 @@ export function ModePage() {
   const { profile: p, status, busy, perform, reload } = useDesk()
   const [pendingMode, setPendingMode] = useState<Mode>()
   const [pendingOutlet, setPendingOutlet] = useState<string>()
+  const [pendingDefault, setPendingDefault] = useState<string>()
   const mode = pendingMode ?? p?.mode
   const selected = pendingOutlet ?? p?.selected
   const showOutlet = mode === 'global' || (mode === 'rule' && p?.uses_shared_outlet)
   const modeChanged = pendingMode !== undefined && pendingMode !== p?.mode
   const outletChanged = !!showOutlet && pendingOutlet !== undefined && pendingOutlet !== p?.selected
-  const changed = modeChanged || outletChanged
+  const defaultChanged = mode === 'rule' && pendingDefault !== undefined && pendingDefault !== p?.fallback
+  const changed = modeChanged || outletChanged || defaultChanged
   useDraft('routing-policy', changed)
   if (!p) return null
   const outlets = endpoints(p)
   const selectedOption = outlets.find((option) => option.value === selected)
-  const missingOutlet = showOutlet && !selectedOption
+  const ruleOptions = serviceOutletOptions(p)
+  if (!ruleOptions.some((o) => o.value === p.fallback)) {
+    ruleOptions.push({ value: p.fallback, label: configuredPath(p, p.fallback) })
+  }
+  const ruleDefault = pendingDefault ?? p.fallback
+  const missingOutlet = (showOutlet && !selectedOption) ||
+    (mode === 'rule' && !ruleOptions.some((o) => o.value === ruleDefault))
   function reset() {
     setPendingMode(undefined)
     setPendingOutlet(undefined)
+    setPendingDefault(undefined)
   }
   function apply() {
     if (!changed || busy || missingOutlet) return
     const changes = {
       ...(modeChanged && { mode: pendingMode }),
-      ...(outletChanged && { selected: pendingOutlet })
+      ...(outletChanged && { selected: pendingOutlet }),
+      ...(defaultChanged && { final: pendingDefault })
     }
     void perform(async () => {
       const message = await action<string>('edit', { changes })
@@ -57,6 +67,7 @@ export function ModePage() {
               onClick={() => {
                 setPendingMode(option === p.mode ? undefined : option)
                 if (option === 'direct' || (option === 'rule' && !p.uses_shared_outlet)) setPendingOutlet(undefined)
+                if (option !== 'rule') setPendingDefault(undefined)
               }}
             >
               <span>
@@ -88,12 +99,20 @@ export function ModePage() {
             当前运行: status?.ready && status.mode ? modes[status.mode] :
               status?.state === 'stopped' ? '代理已停止' : '待确认',
             ...(!status?.ready && { 已保存模式: modes[p.mode] }),
-            ...(p.mode === 'rule' && { 已保存的兜底出口: configuredPath(p, p.fallback) }),
+            ...(defaultChanged && { 已保存的默认出口: ruleOptions.find(o => o.value === p.fallback)?.label ?? p.fallback }),
             ...(outletChanged && { 已保存的策略出口: outlets.find((o) => o.value === p.selected)?.label ?? p.selected }),
             ...(modeChanged && pendingMode && { 待应用模式: modes[pendingMode] }),
-            ...(changed && showOutlet && { 待应用出口: selectedOption?.label ?? selected ?? '待选择' })
+            ...(outletChanged && { 待应用出口: selectedOption?.label ?? selected ?? '待选择' })
           }}
         />
+        {mode === 'rule' && <Select
+          id="rule-default-outlet"
+          label="默认出口"
+          value={ruleDefault}
+          options={ruleOptions}
+          disabled={busy}
+          onChange={(value) => setPendingDefault(value === p.fallback ? undefined : value)}
+        />}
         {showOutlet && <Select
           id="policy-outlet"
           label={mode === 'global' ? '全局代理出口' : '规则共用出口'}

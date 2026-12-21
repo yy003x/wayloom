@@ -154,11 +154,10 @@ function RuleOverview({ active }: { active: boolean }) {
   const preceding = result?.matches.filter((hit) => !hit.certain &&
     (result.first === null || hit.priority < result.first)) ?? []
   const ruleQuery = !!host && p.mode === 'rule'
-  const other = p.service_entries.some((s) => s.name === 'Other' && s.rules.length)
-  const otherPin = p.service_entries.find((s) => s.name === 'Other' && s.tag === p.fallback)?.node
-  const fallbackTag = otherPin || p.fallback
+  const other = p.service_entries.find((s) => s.name === 'Other' && s.rules.length)
+  const fallbackTag = other?.node ?? p.fallback
   const fallbackPath = outletPath(fallbackTag)
-  const fallbackName = other ? serviceLabel('Other') + ' · 兜底出口' : '兜底出口'
+  const fallbackName = other?.label ?? '默认出口'
   const service = first?.service || p.service_entries.find((s) => s.tag === result?.outlet)?.name ||
     (!first && result?.mode === 'rule' && other ? 'Other' : '')
   const facts: Record<string, string> = {}

@@ -51,7 +51,7 @@ export interface Profile {
   service_outlets: string[]
   uses_shared_outlet: boolean
   imported_service_rule_count: number | null
-  service_entries: { name: string; label: string; tag: string; node: string | null; default_outlet: string | null; rules: Record<string, unknown>[] }[]
+  service_entries: { name: string; label: string; tag: string; node: string | null; default_outlet: string | null; target: string | null; rules: Record<string, unknown>[] }[]
   rule_entries: Record<string, unknown>[]
   local_rules: Record<string, unknown>[]
   dns: DnsUpstream | null
@@ -182,6 +182,14 @@ export function endpoints(p: Profile) {
     ...p.nodes.map((n) => ({ value: n.tag, label: n.label || n.tag })),
     ...p.group_entries.map((g) => ({ value: g.tag, label: g.label || g.tag }))
   ]
+}
+
+export function serviceOutletOptions(p: Profile) {
+  const allowed = new Set(p.service_outlets)
+  const groups = new Set(p.group_entries.map((g) => g.tag))
+  return endpoints(p).filter((o) => allowed.has(o.value)).map(({ value, label }) => ({
+    value, label: (groups.has(value) ? '分组-' : '节点-') + label
+  }))
 }
 
 export function configuredPath(p: Profile, tag: string): string {

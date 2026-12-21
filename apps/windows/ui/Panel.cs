@@ -120,10 +120,6 @@ namespace Wayloom {
                 try {
                     var obj=Runtime.Json.Deserialize<Dictionary<string,object>>(saved);
                     sys.Checked=Convert.ToBoolean(obj["system_proxy"]); tun.Checked=Convert.ToBoolean(obj["tun"]);
-                    object checks;
-                    if(obj.TryGetValue("tun_checks",out checks)) {
-                        object url; if(((Dictionary<string,object>)checks).TryGetValue("company_url",out url)) probe.Text=(string)url;
-                    }
                 } catch(Exception x){Error(x);}
             };
         }
@@ -131,7 +127,18 @@ namespace Wayloom {
             internal PanelFooter() { Dock=DockStyle.Bottom;AutoSize=true; }
         }
         bool Discard() { return editor.Text==saved || MessageBox.Show(this,"放弃尚未保存的编辑？","Wayloom",MessageBoxButtons.YesNo)==DialogResult.Yes; }
-        void Reload() { importBase=null;saved=File.ReadAllText(Runtime.Profile);editor.Text=saved; }
+        void Reload() {
+            importBase=null;
+            saved=File.ReadAllText(Runtime.Profile);
+            editor.Text=saved;
+            // 编辑器保留个人文件原文，内网站点由共享核心合并独立清单后提供。
+            try {
+                var profile=Runtime.Json.Deserialize<Dictionary<string,object>>(Runtime.Run(Runtime.Helper,new[]{"desktop","profile"}));
+                var checks=(Dictionary<string,object>)profile["tun_checks"];
+                object url;
+                probe.Text=checks.TryGetValue("company_url",out url)?(string)url:"";
+            } catch(Exception x){Error(x);}
+        }
         void Preview(Func<string> read) {
             if(!Discard())return;
             string result=null;

@@ -10,14 +10,14 @@ const SERVICES: [(&str, &str); 5] = [
     ("Models", "AI模型"),
     ("Mainland", "大陆网站"),
     ("Overseas", "海外网站"),
-    ("Other", "其他默认"),
+    ("Other", "其他流量"),
 ];
 const RETIRED: [(&str, &str); 3] = [("General", "通用服务"), ("Leisure", "休闲娱乐"), ("Checks", "网络验证")];
 
 fn service_info(name: &str) -> Option<(&'static str, &'static str)> {
     let name = match name {
         "AI 模型" => "Models",
-        "其他" => "Other",
+        "其他" | "其他默认" => "Other",
         name => name,
     };
     SERVICES
@@ -80,6 +80,8 @@ impl Profile {
     }
 
     pub(crate) fn import_service_rules(&mut self, rules: Vec<Rule>) {
+        self.upgrade_service_policy();
+        let had_default = self.service_default("Other").is_some() && self.service_groups.is_some();
         self.enable_service_groups();
         let tags = self.service_tags();
         let removed: Vec<_> = RETIRED
@@ -99,6 +101,20 @@ impl Profile {
             .collect();
         if let Some(node) = pinned.get(self.fallback.as_str()) {
             self.fallback.clone_from(node);
+        }
+        if let Some(policy) = &mut self.service_policy {
+            for outlet in [&mut policy.address_lookup, &mut policy.preserved_outlet].into_iter().flatten() {
+                if let Some(target) = pinned.get(outlet.as_str()) {
+                    outlet.clone_from(target);
+                }
+            }
+            if let Some(selections) = &mut self.service_groups {
+                for outlet in selections.values_mut() {
+                    if let Some(target) = pinned.get(outlet.as_str()) {
+                        outlet.clone_from(target);
+                    }
+                }
+            }
         }
         if let Some(selected) = &mut self.selected && let Some(node) = pinned.get(selected.as_str()) {
             selected.clone_from(node);
@@ -140,6 +156,71 @@ impl Profile {
             }
         }
         self.service_rules = Some(rules);
+        self.clear_unused_preserved_outlet();
+        if !had_default {
+            self.initialize_service_policy();
+        }
+    }
+
+    fn has_catalog_default(&self) -> bool {
+        self.service_rules.as_ref().and_then(|rules| rules.last()).is_some_and(|r| r.service_id() == "Other")
+    }
+
+    pub(crate) fn initialize_service_policy(&mut self) {
+        if self.has_catalog_default() && let Some(pins) = &mut self.service_groups
+            && self.service_policy.is_none() {
+            pins.entry("Mainland".into()).or_insert_with(|| "direct".into());
+            self.service_policy = Some(Default::default());
+        }
+    }
+
+    pub(crate) fn upgrade_service_policy(&mut self) -> bool {
+        let Some(pins) = self.service_groups.as_ref() else { return false };
+        // 没有分类兜底时，Other 只是个人规则可引用的独立选择器。
+        if self.service_policy.is_some() || !self.has_catalog_default() {
+            return false;
+        }
+        let other = pins.get("Other").cloned();
+        let alias = self.service_tags()["Other"].clone();
+        let previous = other.as_ref().filter(|_| self.fallback == alias).unwrap_or(&self.fallback).clone();
+        let fallback = other.as_ref().unwrap_or(&previous).clone();
+        let mut policy = super::ServicePolicy::default();
+        let mut next = pins.clone();
+        next.remove("Other");
+        next.entry("Mainland".into()).or_insert_with(|| "direct".into());
+        // 从原清单计算每组的实际出口，先保留不同去向，再把原 Other 出口提升为策略兜底。
+        for (id, _) in SERVICES.into_iter().chain(RETIRED) {
+            if id == "Other" || next.contains_key(id) { continue }
+            if let Some(target) = self.service_default(id) {
+                let target = if target == alias { &previous } else { target };
+                if target != fallback {
+                    next.insert(id.into(), target.into());
+                    if !self.is_service_outlet(target) {
+                        policy.preserved_outlet = Some(target.into());
+                    }
+                }
+            }
+        }
+        if previous != fallback {
+            policy.address_lookup = Some(previous);
+        }
+        if let Some(outlet) = other {
+            // 个人组可以引用旧 Other 选择器。移除它时保留成员指向，并避开与真实节点同名的标签。
+            for group in &mut self.groups {
+                if group.selected == alias { group.selected.clone_from(&outlet); }
+                if group.outbounds.contains(&alias) {
+                    let mut seen = HashSet::new();
+                    group.outbounds.retain_mut(|tag| {
+                        if *tag == alias { tag.clone_from(&outlet); }
+                        seen.insert(tag.clone())
+                    });
+                }
+            }
+        }
+        self.fallback = fallback;
+        self.service_groups = Some(next);
+        self.service_policy = Some(policy);
+        true
     }
 
     pub fn has_service_rules(&self) -> bool {
@@ -156,6 +237,7 @@ impl Profile {
             if self.default_selection() != previous {
                 self.selected = Some(previous);
             }
+            self.initialize_service_policy();
         }
     }
 
@@ -249,6 +331,9 @@ impl Profile {
             return None;
         }
         rules.last().filter(|r| r.service_id() == "Other")?;
+        if self.service_policy.is_some() {
+            return Some(&self.fallback);
+        }
         Some(match name {
             "Mainland" => "direct",
             "Overseas" => self.personal_service_outlets().next().unwrap_or("direct"),
@@ -262,10 +347,25 @@ impl Profile {
         aliases: &'a BTreeMap<&str, String>,
     ) -> Option<&'a str> {
         let pins = self.service_groups.as_ref()?;
-        if pins.contains_key(name) {
+        if let Some(outlet) = pins.get(name) {
+            if self.is_preserved_outlet(outlet) {
+                return Some(outlet);
+            }
             aliases.get(name).map(String::as_str)
         } else {
             self.service_default(name)
+        }
+    }
+
+    pub(crate) fn is_preserved_outlet(&self, outlet: &str) -> bool {
+        self.service_policy.as_ref().and_then(|p| p.preserved_outlet.as_deref()) == Some(outlet)
+    }
+
+    fn clear_unused_preserved_outlet(&mut self) {
+        if let Some(tag) = self.service_policy.as_ref().and_then(|p| p.preserved_outlet.as_ref())
+            && (self.is_service_outlet(tag) || !self.service_groups.iter().flat_map(|pins| pins.values()).any(|v| v == tag))
+        {
+            self.service_policy.as_mut().unwrap().preserved_outlet = None;
         }
     }
 
@@ -293,7 +393,7 @@ impl Profile {
                             i + 1 == rules.len()
                                 && !rule.has_conditions()
                                 && rule.no_resolve.is_none(),
-                            "「其他默认」必须是分类文件末尾唯一一条无条件的兜底规则"
+                            "「其他流量」必须是分类文件末尾唯一一条无条件的兜底规则"
                         );
                         continue;
                     }
@@ -310,7 +410,7 @@ impl Profile {
             }
             ensure!(
                 !regional || rules.last().is_some_and(|r| r.service_id() == "Other"),
-                "地区分类需要末尾的「其他默认」规则"
+                "地区分类需要末尾的「其他流量」规则"
             );
         }
         let Some(pins) = &self.service_groups else {
@@ -319,7 +419,7 @@ impl Profile {
         ensure!(
             pins.iter()
                 .all(|(name, outlet)| service_info(name).is_some()
-                    && self.is_service_outlet(outlet)),
+                    && (self.is_service_outlet(outlet) || self.is_preserved_outlet(outlet))),
             "请选择直连、非飞连节点或可用的个人出口组"
         );
         let mut p = self.clone();
@@ -347,6 +447,7 @@ impl Profile {
         if corp.is_none()
             && (p.routes.ordered().any(|r| r.outbound == corp_tag)
                 || p.fallback == corp_tag
+                || self.rule_lookup_outlet() == corp_tag || pins.values().any(|outlet| outlet == &corp_tag)
                 || p.groups.iter().any(|g| g.outbounds.contains(&corp_tag)))
         {
             p.nodes.push(serde_json::from_value(serde_json::json!({
@@ -354,6 +455,7 @@ impl Profile {
             }))?);
         }
         for (name, outlet) in pins {
+            if self.is_preserved_outlet(outlet) { continue }
             p.groups.push(Group {
                 tag: aliases[name.as_str()].clone(),
                 label: service_label(name).to_owned(),
@@ -446,6 +548,7 @@ impl Profile {
         } else {
             pins.insert(service.into(), node);
         }
+        self.clear_unused_preserved_outlet();
         Ok(())
     }
 }

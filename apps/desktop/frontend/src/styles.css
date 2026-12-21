@@ -877,6 +877,27 @@ h3 {
 .service-choice .mzgui-select {
   margin: 0;
 }
+.outlet-select-control {
+  display: grid;
+  min-width: 0;
+}
+.outlet-select-control > * {
+  grid-area: 1 / 1;
+}
+.outlet-selected-label {
+  z-index: 1;
+  align-self: center;
+  margin-inline: 2px 24px;
+  padding-inline: 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--field);
+  pointer-events: none;
+}
+.outlet-select-control select:disabled + .outlet-selected-label {
+  color: var(--muted);
+}
 .member-options {
   display: flex;
   flex-wrap: wrap;

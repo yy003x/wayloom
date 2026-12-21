@@ -10,6 +10,8 @@ pub(crate) enum PanelEdit {
         tun: Option<bool>,
         system_proxy: Option<bool>,
         selected: Option<String>,
+        #[serde(rename = "final")]
+        fallback: Option<String>,
         mode: Option<config::RoutingMode>,
         #[serde(default)]
         group_selections: BTreeMap<String, String>,
@@ -62,9 +64,11 @@ impl PanelEdit {
             p.service_rules = Some(retained);
         }
         ensure!(p.routes.internal.is_empty(), "请在「飞连内网」编辑 corplink-rules.json");
-        let mut effective = p.clone();
-        crate::Controller::overlay_corp(&mut effective, &ctl.corp_path())?;
-        effective.validate()?;
+        ensure!(restore_catalog || p.tun_checks.company_url.is_none(),
+                "请在「飞连内网」的 corplink-rules.json 中设置 tun_checks.company_url");
+        p.tun_checks.company_url = None;
+        p.upgrade_service_policy();
+        ctl.validate_personal_with_corp(&p)?;
         Ok(p)
     }
 
@@ -92,12 +96,14 @@ impl PanelEdit {
                 tun,
                 system_proxy,
                 selected,
+                fallback,
                 mode,
                 group_selections,
                 service_selections,
                 enable_service_groups,
             } => {
                 let mut p: Profile = serde_json::from_str(current)?;
+                p.upgrade_service_policy();
                 if let Some(v) = tun {
                     p.tun = v;
                 }
@@ -106,6 +112,18 @@ impl PanelEdit {
                 }
                 if let Some(v) = selected {
                     p.selected = Some(v);
+                }
+                if let Some(outlet) = fallback {
+                    ensure!(p.is_service_outlet(&outlet), "请选择可用的规则默认出口");
+                    p.fallback = outlet;
+                    if let Some(source) = &mut p.subscription
+                        && source.template == crate::imports::Template::Original
+                    {
+                        source.local_fallback = true;
+                    }
+                    if let Some(policy) = &mut p.service_policy {
+                        policy.address_lookup = None;
+                    }
                 }
                 if enable_service_groups {
                     p.enable_service_groups();
@@ -201,6 +219,57 @@ mod tests {
     }
 
     #[test]
+    fn rule_default_changes_only_inherited_services() -> Result<()> {
+        let rules = serde_json::from_str(config::PUBLISHED_SERVICE_RULES)?;
+        let mut doc: serde_json::Value = serde_json::from_str(config::DEFAULT_PROFILE)?;
+        doc["nodes"] = json!([{"tag":"Miya","server":"192.0.2.1","port":1080}]);
+        doc["groups"] = json!([{"tag":"MiyaIP","outbounds":["Miya"],"selected":"Miya"}]);
+        doc["selected"] = json!("Miya");
+        let mut p = PanelEdit::ImportSystemRules(rules).merge(&doc.to_string())?;
+        p.select_service("Models", "direct".into())?;
+        let changes = |p: &Profile, edit| -> Result<Profile> {
+            serde_json::from_value::<PanelEdit>(json!({"changes":edit}))?.merge(&serde_json::to_string(p)?)
+        };
+        assert!(changes(&p, json!({"final":"missing"})).is_err());
+        let mut applied = changes(&p, json!({"final":"MiyaIP","mode":"rule"}))?;
+        applied.validate()?;
+        let aliases = applied.service_tags();
+        for (name, target) in [("Mainland","Mainland"), ("Models","Models"), ("Anthropic","MiyaIP"),
+                               ("Overseas","MiyaIP"), ("Other","MiyaIP")] {
+            assert_eq!(applied.service_target(name, &aliases), Some(target));
+        }
+        let expanded = applied.with_services()?;
+        assert_eq!(expanded.fallback, "MiyaIP");
+        assert_eq!(expanded.default_selection(), "Miya");
+        assert!(expanded.groups.iter().filter(|g| matches!(g.tag.as_str(), "Models" | "Mainland")).all(|g| g.selected == "direct"));
+        applied.select_service("Mainland", String::new())?;
+        let rules = applied.service_rules.clone().unwrap();
+        applied.import_service_rules(rules);
+        assert_eq!(applied.service_target("Mainland", &aliases), Some("MiyaIP"));
+        let customized = changes(&applied, json!({"service_selections":{"Overseas":"MiyaIP","其他流量":"direct"}}))?;
+        customized.validate()?;
+        assert_eq!(customized.fallback, "MiyaIP");
+        assert_eq!(customized.rule_lookup_outlet(), "MiyaIP");
+        assert_eq!(customized.service_target("Anthropic", &aliases), Some("MiyaIP"));
+        let expanded = customized.with_services()?;
+        assert_eq!(expanded.fallback, "Other");
+        assert_eq!(expanded.groups.iter().find(|g| g.tag == "Other").unwrap().selected, "direct");
+
+        let switched = changes(&customized, json!({"final":"direct"}))?;
+        assert_eq!(switched.service_default("Overseas"), Some("direct"));
+        assert_eq!(switched.service_target("Anthropic", &aliases), Some("direct"));
+        assert_eq!(switched.service_groups.as_ref().unwrap()["Overseas"], "MiyaIP");
+        assert_eq!(switched.service_target("Other", &aliases), Some("Other"));
+
+        let inherited = changes(&switched, json!({"service_selections":{"Overseas":"","Other":""}}))?;
+        let restored = changes(&inherited, json!({"final":"MiyaIP"}))?;
+        restored.validate()?;
+        assert_eq!(restored.service_target("Overseas", &aliases), Some("MiyaIP"));
+        assert_eq!(restored.with_services()?.fallback, "MiyaIP");
+        Ok(())
+    }
+
+    #[test]
     fn published_system_rules_only_apply_after_import_and_survive_reload() -> Result<()> {
         let fresh: Profile = serde_json::from_str(config::DEFAULT_PROFILE)?;
         assert!(
@@ -214,7 +283,7 @@ mod tests {
         reloaded.validate()?;
         assert!(reloaded.service_rules.as_deref() == Some(rules.as_slice()));
         assert!(reloaded.nodes.is_empty() && reloaded.groups.is_empty());
-        assert!(reloaded.service_groups.as_ref().is_some_and(BTreeMap::is_empty));
+        assert_eq!(reloaded.service_groups.as_ref().unwrap(), &BTreeMap::from([("Mainland".into(), "direct".into())]));
         assert!(reloaded.routes.ordered().next().is_none());
         assert_eq!(reloaded.fallback, fresh.fallback);
         let defaults = reloaded.with_services()?.routes.system.clone();

@@ -26,6 +26,7 @@ struct ProfileDraft: Identifiable, Codable {
     set { rules = localRules + newValue }
   }
   var serviceGroups: [String: String]?
+  var servicePolicy: [String: String]?
   var serviceRules: [RuleDraft]?
   var subscription: SubscriptionInfo?
   var selected: String? = nil
@@ -44,6 +45,7 @@ struct ProfileDraft: Identifiable, Codable {
     case internalRules = "internal_rules"
     case systemRules = "system_rules"
     case serviceGroups = "service_groups"
+    case servicePolicy = "service_policy"
     case serviceRules = "service_rules"
     case subscription
     case finalOutbound = "final"
@@ -79,6 +81,7 @@ struct ProfileDraft: Identifiable, Codable {
     internalRules = try container.decodeIfPresent([RuleDraft].self, forKey: .internalRules) ?? []
     systemRules = try container.decodeIfPresent([RuleDraft].self, forKey: .systemRules) ?? []
     serviceGroups = try container.decodeIfPresent([String: String].self, forKey: .serviceGroups)
+    servicePolicy = try container.decodeIfPresent([String: String].self, forKey: .servicePolicy)
     serviceRules = try container.decodeIfPresent([RuleDraft].self, forKey: .serviceRules)
     subscription = try container.decodeIfPresent(SubscriptionInfo.self, forKey: .subscription)
     selected = try container.decodeIfPresent(String.self, forKey: .selected)
@@ -124,14 +127,12 @@ struct DNSDraft: Codable {
 
 struct TunChecksDraft: Codable {
   var required: [String] = []
-  var companyURL: String? = nil
   var overseasURL: String? = nil
   var domesticURL: String? = nil
   var publicURL = "https://www.apple.com/robots.txt"
 
   enum CodingKeys: String, CodingKey {
     case required
-    case companyURL = "company_url"
     case overseasURL = "overseas_url"
     case domesticURL = "domestic_url"
     case publicURL = "public_url"
@@ -142,7 +143,6 @@ struct TunChecksDraft: Codable {
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     required = try container.decodeIfPresent([String].self, forKey: .required) ?? []
-    companyURL = try container.decodeIfPresent(String.self, forKey: .companyURL)
     overseasURL = try container.decodeIfPresent(String.self, forKey: .overseasURL)
     domesticURL = try container.decodeIfPresent(String.self, forKey: .domesticURL)
     publicURL =
@@ -485,10 +485,8 @@ struct ConfigEditorSheet: View {
         Text("这些网址用于网站诊断。勾选必测后，启动或更新 TUN 时也会校验该网站。")
           .font(.caption)
           .foregroundStyle(.secondary)
-        editorField("公司内网", hint: "可留空") {
-          TextField("https://git.example.com/robots.txt", text: checkBinding(\.companyURL))
-            .textFieldStyle(.roundedBorder)
-        }
+        Text("企业探测地址随「飞连内网」规则清单保存。")
+          .font(.caption).foregroundStyle(.secondary)
         editorField("国外", hint: "可留空") {
           TextField("https://www.google.com/robots.txt", text: checkBinding(\.overseasURL))
             .textFieldStyle(.roundedBorder)
@@ -668,6 +666,7 @@ struct ConfigEditorSheet: View {
       let template = try ProfileDraft(text: text)
       if selectRuleMode { draft.mode = RoutingMode.rule.rawValue }
       draft.serviceGroups = template.serviceGroups
+      draft.servicePolicy = template.servicePolicy
       draft.rules = template.rules
       draft.systemRules = template.systemRules
       draft.selected = template.selected

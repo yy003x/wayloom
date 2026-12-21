@@ -9,7 +9,7 @@ const labels = {
   direct_domain_suffix: '直连后缀'
 }
 type Field = keyof typeof labels
-type Rules = Record<Field, string[]>
+type Rules = Record<Field, string[]> & { tun_checks?: { company_url: string } }
 interface RuleDocument {
   text: string
   base: string
@@ -29,7 +29,10 @@ function formRules(text: string): Rules | undefined {
   try {
     const value = JSON.parse(text.replace(/^\uFEFF/, ''))
     if (!value || typeof value !== 'object' || Array.isArray(value)) return
-    if (Object.keys(value).some(k => !Object.hasOwn(labels, k))) return
+    if (Object.keys(value).some(k => k !== 'tun_checks' && !Object.hasOwn(labels, k))) return
+    const checks = value.tun_checks
+    if (checks != null && (typeof checks.company_url !== 'string' ||
+      Object.keys(checks).some(k => k !== 'company_url'))) return
     for (const key of fields) {
       const items = value[key]
       if (items === undefined && (key === 'domain' || key === 'direct_domain_suffix')) continue
@@ -42,7 +45,7 @@ function formRules(text: string): Rules | undefined {
 }
 
 function changes(before: Rules, after: Rules) {
-  return fields.flatMap(key => {
+  const delta = fields.flatMap(key => {
     const oldValues = new Set(before[key].filter(Boolean))
     const newValues = new Set(after[key].filter(Boolean))
     const removed = [...oldValues].filter(v => !newValues.has(v))
@@ -52,15 +55,21 @@ function changes(before: Rules, after: Rules) {
       ...added.map(v => '+ ' + labels[key] + ' · ' + v)
     ]
   })
+  const oldUrl = before.tun_checks?.company_url
+  const newUrl = after.tun_checks?.company_url
+  if (oldUrl !== newUrl) {
+    if (oldUrl) delta.push('− 企业探测地址 · ' + oldUrl)
+    if (newUrl) delta.push('+ 企业探测地址 · ' + newUrl)
+  }
+  return delta
 }
 
 type CorpRuleEditorProps = {
   active: boolean
   viaCorp: boolean
-  onGitLabImported: () => void
 }
 
-export function CorpRuleEditor({ active, viaCorp, onGitLabImported }: CorpRuleEditorProps) {
+export function CorpRuleEditor({ active, viaCorp }: CorpRuleEditorProps) {
   const { busy, perform } = useDesk()
   const [doc, setDoc] = useState<RuleDocument>()
   const [text, setText] = useState('')
@@ -104,10 +113,6 @@ export function CorpRuleEditor({ active, viaCorp, onGitLabImported }: CorpRuleEd
     setIncoming(rules)
     setError('')
   }
-  async function importFromGitLab() {
-    await preview(call<string>('FetchCorpRules', viaCorp))
-    onGitLabImported()
-  }
   const save = () => perform(async () => {
     if (!doc) return
     let candidate = incoming ? pretty(incoming) : text
@@ -131,7 +136,7 @@ export function CorpRuleEditor({ active, viaCorp, onGitLabImported }: CorpRuleEd
     {error && <p role="alert">{error}</p>}
     {!doc ? <button disabled={busy} onClick={() => perform(async () => load(await read()))}>重新读取规则</button> : <>
       <div className="actions">
-        <button disabled={busy} onClick={() => perform(importFromGitLab)}>从 GitLab 导入</button>
+        <button disabled={busy} onClick={() => perform(() => preview(call<string>('FetchCorpRules', viaCorp)))}>从 GitLab 导入</button>
         <button disabled={busy} onClick={() => file.current?.click()}>导入本地 JSON</button>
         <input type="file" accept=".json,application/json" hidden ref={file} onChange={e => {
           const chosen = e.target.files?.[0]; e.target.value = ''
@@ -145,7 +150,7 @@ export function CorpRuleEditor({ active, viaCorp, onGitLabImported }: CorpRuleEd
         <h3>导入预览</h3>
         {!draft && saved && <p>当前 JSON 草稿无效，以下差异相对于已保存的清单。使用此清单将替换草稿。</p>}
         {delta === undefined ? <p>草稿和已保存的清单均无法解析，无法比较差异。保存后将采用导入的清单。</p>
-          : delta.length ? <pre>{delta.join('\n')}</pre> : <p>规则条目没有增删。</p>}
+          : delta.length ? <pre>{delta.join('\n')}</pre> : <p>规则和企业探测地址均无变化。</p>}
         <div className="actions">
           <button disabled={busy} onClick={() => { edit(pretty(incoming)) }}>继续编辑此清单</button>
           <button disabled={busy} onClick={() => setIncoming(undefined)}>取消导入</button>
@@ -161,7 +166,20 @@ export function CorpRuleEditor({ active, viaCorp, onGitLabImported }: CorpRuleEd
           <textarea rows={3} spellCheck={false} value={parsed[k].join('\n')} disabled={busy || !!incoming}
             onChange={e => edit(pretty({ ...parsed, [k]: e.target.value.split('\n') }))} />
         </label>)}
+      <h3>内网探测</h3>
+      {parsed && <label className="field">企业探测地址（HTTP(S)，可留空）
+        <input type="url" value={parsed.tun_checks?.company_url ?? ''} disabled={busy || !!incoming || jsonMode}
+          onChange={e => {
+            const next = { ...parsed }
+            const url = e.target.value.trim()
+            if (url) next.tun_checks = { company_url: url }
+            else delete next.tun_checks
+            edit(pretty(next))
+          }} />
+      </label>}
       <div className="actions">
+        <button disabled={busy || !viaCorp || !parsed?.tun_checks?.company_url}
+          onClick={() => perform(() => action<string>('corp-probe', { url: parsed?.tun_checks?.company_url }))}>通过飞连测试</button>
         <button className="primary" disabled={busy || (!dirty && !incoming && doc.exists)} onClick={save}>保存并应用</button>
         <button disabled={busy} onClick={() => perform(async () => load(await read()))}>{dirty || incoming ? '放弃草稿并重新读取' : '重新读取'}</button>
       </div>

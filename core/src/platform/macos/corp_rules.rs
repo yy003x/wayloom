@@ -74,6 +74,57 @@ mod tests {
     use anyhow::bail;
 
     #[test]
+    fn imported_company_url_follows_the_saved_list_after_reopen() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let ctl = storage::open(home.path())?;
+        ctl.initialize_corp_document()?;
+        let mut personal: Value = serde_json::from_str(&ctl.personal_text()?)?;
+        personal["tun_checks"]["company_url"] = json!("https://old.example/health");
+        personal["tun_checks"]["required"] = json!(["company"]);
+        private_write(ctl.profile_location(), &serde_json::to_vec(&personal)?)?;
+        let ctl = storage::open(home.path())?;
+        let saved: Value = serde_json::from_str(&ctl.personal_text()?)?;
+        let old_site = personal["tun_checks"].as_object_mut().unwrap().remove("company_url").unwrap();
+        assert_eq!(saved, personal);
+        assert_eq!(ctl.desktop_profile()?["tun_checks"]["company_url"], old_site);
+
+        let mut list = json!({"domain_suffix":["new.example"],"ip_cidr":[]});
+        let prepare = |data: &Value| {
+            let edit = serde_json::from_value(json!({"base":ctl.corp_document()?["base"], "text":data.to_string()}))?;
+            ctl.prepare_corp_edit(edit)
+        };
+        assert!(prepare(&list).is_err()); // 个人配置仍要求启动时探测企业站点。
+        list["tun_checks"] = json!({"company_url":"file:///invalid"});
+        assert!(ctl.desktop_action("corp-rules-validate", json!(list.to_string())).is_err());
+        list["tun_checks"]["company_url"] = json!("https://new.example/ready");
+        let preview = ctl.desktop_action("corp-rules-validate", json!(list.to_string()))?;
+        assert_eq!(preview["tun_checks"], list["tun_checks"]);
+        assert_eq!(ctl.desktop_profile()?["tun_checks"]["company_url"], old_site);
+        let (candidate, text, _) = prepare(&preview)?;
+        ctl.with_saved_corp_rules(&ctl.stored_files()?, &text, Some(&candidate), || Ok(()))?;
+        let mut disk: Value = serde_json::from_str(&ctl.personal_text()?)?;
+        assert!(disk["tun_checks"].get("company_url").is_none());
+        // 升级中断时，个人配置若仍有旧值，重开应保留已发布到清单的新地址。
+        disk["tun_checks"]["company_url"] = old_site;
+        private_write(ctl.profile_location(), &serde_json::to_vec(&disk)?)?;
+        let reopened = storage::open(home.path())?;
+        let doc: Value = serde_json::from_str(reopened.initialize_corp_document()?["text"].as_str().unwrap())?;
+        assert_eq!(doc["tun_checks"], list["tun_checks"]);
+        let active = reopened.snapshot(reopened.profile()?)?.profile;
+        assert_eq!(json!(active.tun_checks.company_url), doc["tun_checks"]["company_url"]);
+        let mut personal = reopened.profile()?;
+        assert!(personal.tun_checks.company_url.is_none());
+        personal.tun_checks.required.clear();
+        reopened.with_saved_profile(&reopened.stored_files()?, Some(&personal), || Ok(()))?;
+        list.as_object_mut().unwrap().remove("tun_checks");
+        let (candidate, text, _) = prepare(&list)?;
+        assert!(candidate.tun_checks.company_url.is_none());
+        reopened.with_saved_corp_rules(&reopened.stored_files()?, &text, None, || Ok(()))?;
+        assert!(storage::open(home.path())?.desktop_profile()?["tun_checks"].get("company_url").is_none());
+        Ok(())
+    }
+
+    #[test]
     fn forced_quit_preserves_the_running_rule_transaction() -> Result<()> {
         use std::io::{Read, Write};
         use std::os::unix::process::CommandExt;

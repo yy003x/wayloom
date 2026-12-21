@@ -32,8 +32,7 @@ export default function CorpPage({ active }: { active: boolean }) {
   const [company, setCompany] = useState(''),
     [method, setMethod] = useState('tps'),
     [username, setUsername] = useState(''),
-    [password, setPassword] = useState(''),
-    [url, setUrl] = useState('')
+    [password, setPassword] = useState('')
   const pending = useRef<Promise<Corp> | null>(null)
   const read = useCallback(() => {
     if (!pending.current)
@@ -275,21 +274,7 @@ export default function CorpPage({ active }: { active: boolean }) {
       <CorpRuleEditor
         active={active}
         viaCorp={corp?.state === 'ready'}
-        onGitLabImported={() => setUrl(current => current.trim() ? current : 'https://gitlab.xiaoluxue.cn/robots.txt')}
       />
-      <section>
-        <SectionTitle title="内网探测" icon="activity" tone="mint" />
-        <label className="field">
-          企业站点 HTTP(S) 地址
-          <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} />
-        </label>
-        <button
-          disabled={busy || !url.trim() || corp?.state !== 'ready'}
-          onClick={() => perform(() => action<string>('corp-probe', { url }))}
-        >
-          通过飞连测试
-        </button>
-      </section>
     </>
   )
 }

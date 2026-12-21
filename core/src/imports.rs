@@ -27,6 +27,9 @@ pub struct Subscription {
     pub groups: Vec<String>,
     #[serde(default)]
     pub template: Template,
+    // 沿用作者规则时，只有用户另选过默认出口才覆盖后续的 MATCH。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) local_fallback: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -71,8 +74,9 @@ pub fn template_rules(p: &mut Profile, policy: Template) -> Result<()> {
 
 fn use_service_groups(p: &mut Profile) {
     p.mode = RoutingMode::Rule;
+    p.upgrade_service_policy();
     p.service_groups.get_or_insert_with(BTreeMap::new);
-    p.fallback = "direct".into();
+    p.initialize_service_policy();
 }
 
 pub fn template_draft(p: &mut Profile, policy: Template) -> Result<()> {
@@ -88,6 +92,7 @@ pub fn template_draft(p: &mut Profile, policy: Template) -> Result<()> {
         return Ok(());
     }
     p.service_groups = None;
+    p.service_policy = None;
     if p.selected.as_deref().is_none_or(|t| t == "direct") {
         p.selected = p
             .groups
@@ -213,6 +218,7 @@ impl Controller {
             crate::desktop::Failure::new("profile_conflict", "本地配置已变化，请重新预览")
         );
         let mut current: Profile = serde_json::from_str(&text)?;
+        current.upgrade_service_policy();
         current.stabilize_service_rules();
         let mut issues = Vec::new();
         let doc: Value =
@@ -273,6 +279,7 @@ impl Controller {
             p.service_rules.clone_from(&current.service_rules);
         }
         let explicit_selection = native && p.selected.is_some() && !req.refresh;
+        if native { p.upgrade_service_policy(); }
         let empty_refresh = (req.refresh || req.url.is_some())
             && p.nodes.is_empty()
             && current
@@ -307,7 +314,6 @@ impl Controller {
         if req.refresh && policy == Template::Services {
             // 节点订阅只更新成员，分类、模板及兜底继续由本地配置管理。
             p.routes.ordinary.clone_from(&current.routes.ordinary);
-            p.fallback.clone_from(&current.fallback);
         } else if needs_fallback_template && has_service_routes {
             if !req.refresh {
                 p.selected = None;
@@ -338,15 +344,6 @@ impl Controller {
             }
         }
         if req.refresh {
-            // 纯节点响应没有声明 MATCH。已有本地策略继续使用保存的兜底；
-            // 首次从作者规则转到基础模板时，仍由新模板提供兜底。
-            if needs_fallback_template
-                && (has_service_routes
-                    || current.routes.ordinary.is_empty()
-                    || !current.routes.system.is_empty())
-            {
-                p.fallback.clone_from(&current.fallback);
-            }
             // 是否启用内置分流属于用户设置，独立于订阅的转换模板。
             p.service_groups = current.service_groups.as_ref().map(|_| BTreeMap::new());
             if !native && p.service_groups.is_some() {
@@ -382,6 +379,20 @@ impl Controller {
         let upstream_groups = p.groups.iter().map(|g| g.tag.clone()).collect();
         let inherit_service_choices = p.service_groups.is_some()
             && (req.refresh || policy == Template::Services || was_nodes_only);
+        let local_fallback = req.refresh
+            && current.subscription.as_ref().is_some_and(|s| s.local_fallback);
+        // 本地模板的默认出口与是否启用服务分类无关。首次从作者规则切到纯节点时仍生成基础模板。
+        let inherit_default = local_fallback
+            || (req.refresh && policy != Template::Original)
+            || (req.refresh && needs_fallback_template
+                && (has_service_routes || current.routes.ordinary.is_empty() || !current.routes.system.is_empty()))
+            || (inherit_service_choices && (current.service_policy.is_some() || policy == Template::Services));
+        if inherit_default {
+            p.fallback.clone_from(&current.fallback);
+            if inherit_service_choices && current.service_policy.is_some() {
+                p.service_policy.clone_from(&current.service_policy);
+            }
+        }
         if !req.refresh {
             // 保留个人规则引用的出口。仅导入节点时，服务分组还需保留用户自己的默认组。
             let mut refs: Vec<_> = current
@@ -391,11 +402,11 @@ impl Controller {
                 .map(|r| r.outbound.as_str())
                 .collect();
             if inherit_service_choices && let Some(pins) = &current.service_groups {
-                refs.extend(
-                    pins.values()
-                        .map(String::as_str)
-                        .filter(|&tag| current.groups.iter().any(|g| g.tag == tag)),
-                );
+                refs.extend(pins.values().map(String::as_str));
+            }
+            if inherit_default {
+                refs.push(&current.fallback);
+                refs.push(current.rule_lookup_outlet());
             }
             if inherit_service_choices
                 && !explicit_selection
@@ -473,6 +484,14 @@ impl Controller {
                 p.selected = Some(t.clone());
             }
         }
+        // 同名出口组可能已换成飞连成员。合并本机节点后再检查，兼容旧配置中的 selected。
+        if (req.refresh || inherit_default)
+            && current.fallback == p.fallback
+            && current.is_service_outlet(&current.fallback)
+            && !p.is_service_outlet(&p.fallback)
+        {
+            issues.push(format!("规则默认出口 {} 已失效或包含飞连节点，请重新选择", p.fallback));
+        }
         if let Some(mode) = req.mode {
             p.mode = mode;
         } else if !req.refresh && policy != Template::Original {
@@ -481,15 +500,19 @@ impl Controller {
         if inherit_service_choices {
             // 刷新后重新核对组成员，避免服务流量跟随被换成飞连的成员。
             let mut pins = p.service_groups.take().unwrap();
-            if req.refresh {
+            if inherit_default && current.service_policy.is_some() {
+                // 本机没有固定出口也是一个选择，订阅中的固定值不能覆盖它。
+                pins.clear();
+            } else if req.refresh {
                 pins.retain(|_, tag| p.is_service_outlet(tag));
             }
             for (name, tag) in current.service_groups.iter().flatten() {
-                if p.is_service_outlet(tag) {
+                if p.is_service_outlet(tag) || p.is_preserved_outlet(tag) {
                     pins.insert(name.clone(), tag.clone());
                 }
             }
             p.service_groups = Some(pins);
+            p.initialize_service_policy();
             let selected = current.default_selection();
             if !explicit_selection
                 && (p.groups.iter().any(|g| g.tag == selected)
@@ -518,9 +541,10 @@ impl Controller {
                 nodes: upstream_nodes,
                 groups: upstream_groups,
                 template: policy,
+                local_fallback,
             });
         }
-        if let Err(e) = p.validate() {
+        if let Err(e) = self.validate_personal_with_corp(&p) {
             issues.push(e.to_string());
         }
         let existing: BTreeMap<_, _> = current.nodes.iter().map(|n| (n.tag.as_str(), n)).collect();
@@ -759,33 +783,84 @@ mod tests {
         req.data = req.data.replace("192.0.2.1,", "192.0.2.3,");
         for (base_final, other) in [("selected", ""), ("selected", "west"), ("direct", "west")] {
             current.fallback = base_final.into();
-            current.select_service("Other", other.into())?;
+            current.service_policy = None;
+            let pins = current.service_groups.as_mut().unwrap();
+            if other.is_empty() { pins.remove("Other"); } else { pins.insert("Other".into(), other.into()); }
             private_write(c.profile_location(), &serde_json::to_vec(&current)?)?;
             let preview = c.preview_import(&req)?;
             assert_eq!(preview["issues"], json!([]));
             let next = c.imported_profile(&req)?;
             assert_eq!(next.nodes[0].server, "192.0.2.3");
-            assert_eq!(next.fallback, base_final);
+            assert_eq!(next.fallback, if other.is_empty() { base_final } else { other });
             let resolved = next.with_services()?;
             assert!(
                 resolved
                     .routes
                     .system
                     .iter()
-                    .any(|r| r.domain_suffix.iter().any(|domain| domain == "grok.com") && r.outbound == base_final)
+                    .any(|r| r.domain_suffix.iter().any(|domain| domain == "grok.com")
+                        && (r.outbound == base_final || resolved.groups.iter().any(|g| g.tag == r.outbound && g.selected == base_final)))
             );
             if other.is_empty() {
                 assert_eq!(resolved.effective_fallback(), "selected");
                 assert_eq!(preview["fallback"], "selected");
                 assert_eq!(preview["selection_default"], "west");
             } else {
-                assert_eq!(resolved.effective_fallback(), "wayloom-Other-1");
-                assert_eq!(preview["fallback"], "其他默认");
+                assert_eq!(resolved.effective_fallback(), "west");
+                assert_eq!(preview["fallback"], "west");
                 assert!(
                     preview["selection_default"].is_null() && preview["selection_live"].is_null()
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_keeps_a_saved_default_without_service_groups() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for template in [Template::Basic, Template::China, Template::Original] {
+            let c = controller(dir.path(), &empty_profile()?)?;
+            let mut req = request(
+                "proxies: [{name: west, type: socks5, server: 192.0.2.1, port: 1080}]\nrules: ['MATCH,west']",
+            );
+            req.url = Some("https://sub.test/list".into());
+            req.template = template;
+            let imported = c.imported_profile(&req)?;
+            assert!(imported.service_groups.is_none());
+            let edit: crate::edit::PanelEdit = serde_json::from_value(json!({"changes":{"final":"direct"}}))?;
+            let saved = edit.merge(&serde_json::to_string(&imported)?)?;
+            private_write(c.profile_location(), &serde_json::to_vec(&saved)?)?;
+            req.url = None;
+            req.source_id = saved.subscription.map(|s| s.id);
+            req.refresh = true;
+            assert_eq!(c.imported_profile(&req)?.fallback, "direct");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_rejects_a_default_group_that_now_routes_through_corplink() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut profile = empty_profile()?;
+        profile.service_rules = Some(serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?);
+        let c = controller(dir.path(), &profile)?;
+        let mut req = request(
+            "proxies: [{name: west, type: socks5, server: 192.0.2.1, port: 1080}, {name: corplink, type: socks5, server: 127.0.0.1, port: 1080}]\nproxy-groups: [{name: G, type: select, proxies: [west]}]",
+        );
+        req.template = Template::Services;
+        req.url = Some("https://sub.test/nodes".into());
+        let mut saved = c.imported_profile(&req)?;
+        saved.fallback = "G".into();
+        private_write(c.profile_location(), &serde_json::to_vec(&saved)?)?;
+        req.url = None;
+        req.source_id = saved.subscription.map(|s| s.id);
+        req.refresh = true;
+        assert_eq!(c.imported_profile(&req)?.fallback, "G");
+        req.data = req.data.replace("[west]", "[corplink]");
+        let preview = c.preview_import(&req)?;
+        assert!(preview["issues"].to_string().contains("规则默认出口 G"));
+        assert!(c.imported_profile(&req).is_err());
         Ok(())
     }
 
@@ -1015,7 +1090,10 @@ mod tests {
         let mut imported = c.import_candidate(&req)?.profile;
         assert_eq!(imported.default_selection(), "Home");
         assert_eq!(imported.service_groups.as_ref().unwrap()["Anthropic"], "AI");
-        assert_eq!(imported.with_services()?.groups.len(), imported.groups.len() + 1);
+        let upgraded = imported.with_services()?;
+        for (name, target) in [("Anthropic", "AI"), ("Mainland", "direct"), ("Overseas", "Home")] {
+            assert!(upgraded.groups.iter().any(|g| g.tag == name && g.selected == target));
+        }
         imported.select_service("Models", "east".into())?;
         imported.select_service("Overseas", "Home".into())?;
         imported.select_service("大陆网站", "Home".into())?;

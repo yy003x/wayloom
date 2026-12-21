@@ -68,6 +68,15 @@ impl ProfileFiles {
 
     pub(crate) fn resolved_personal(&self) -> Result<String> {
         // 独立分类存在时，运行入口不能把缺少引用的个人文件当作完整候选配置。
+        let text = self.expanded_personal()?;
+        if let Ok(mut profile) = serde_json::from_str::<Profile>(&text)
+            && profile.upgrade_service_policy() {
+            return Ok(serde_json::to_string_pretty(&profile)?);
+        }
+        Ok(text)
+    }
+
+    fn expanded_personal(&self) -> Result<String> {
         expand_catalog(&self.personal, self.rules.is_some(), || self.rules())
     }
 
@@ -118,6 +127,19 @@ impl ProfileFiles {
 }
 
 impl Controller {
+    pub(crate) fn retain_personal_checks(doc: &mut Value) {
+        let Some(checks) = doc.get_mut("tun_checks").and_then(Value::as_object_mut) else {
+            return;
+        };
+        checks.remove("company_url");
+        if checks.get("public_url").and_then(Value::as_str) == Some(crate::config::DEFAULT_PUBLIC_URL) {
+            checks.remove("public_url");
+        }
+        if checks.is_empty() {
+            doc.as_object_mut().unwrap().remove("tun_checks");
+        }
+    }
+
     pub(crate) fn personal_editor_text(&self, raw: &str) -> Result<String> {
         if let Ok(mut doc) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}'))
             && doc.get("internal_rules").is_none() && uses_system_file(&doc)? {
@@ -213,8 +235,17 @@ impl Controller {
                 ensure!(doc.get("service_rules").is_none(), "个人配置同时包含服务分类和文件引用");
                 self.finish_catalog_rename(&personal, &mut doc)?;
             }
+            self.migrate_company_url(&mut doc)?;
             // 缺少引用的草稿交给个人编辑器，显式的其他文件名仍不可作读写目标。
-            uses_system_file(&doc)?;
+            if uses_system_file(&doc)? && doc.get("service_policy").is_none() && doc["service_groups"].is_object() {
+                let files = self.stored_files()?;
+                // 损坏的分类仍可在桌面编辑器中打开；只迁移能完整读取的配置。
+                if let Ok(text) = files.expanded_personal()
+                    && let Ok(mut profile) = serde_json::from_str::<Profile>(&text)
+                    && profile.upgrade_service_policy() {
+                    self.replace_files(&files, &self.files_for(&profile, &files)?)?;
+                }
+            }
         }
         Ok(())
     }
@@ -251,6 +282,16 @@ impl Controller {
             doc.get(REFERENCE).is_none(),
             "候选配置需要包含完整的服务分类"
         );
+        Self::retain_personal_checks(&mut doc);
+        let mut previous = serde_json::from_str::<Value>(before.personal.trim_start_matches('\u{feff}')).ok();
+        if let Some(legacy) = previous.as_ref().and_then(|p| p.pointer("/tun_checks/company_url"))
+            && !legacy.is_null() {
+            // 旧清单损坏或尚不能拆分时，其他配置的保存不能丢掉等待迁移的地址。
+            let stored = optional(&self.corp_path())?;
+            if !stored.is_some_and(|text| crate::corplink::CorpRules::parse(&text).is_ok()) {
+                doc["tun_checks"]["company_url"] = legacy.clone();
+            }
+        }
         let obj = doc.as_object_mut().context("个人配置必须为对象")?;
         ensure!(obj.get("internal_rules").is_none(), "请在「飞连内网」编辑 corplink-rules.json");
         let rules = match obj.remove("service_rules") {
@@ -264,9 +305,9 @@ impl Controller {
             None => anyhow::bail!("候选配置缺少已校验的服务分类"),
         };
         // 分类单独修改时保留个人文件原文，已打开的个人编辑器仍可提交。
-        let mut previous = serde_json::from_str::<Value>(before.personal.trim_start_matches('\u{feff}')).ok();
         let unchanged = match previous.as_mut().and_then(Value::as_object_mut) {
-            Some(fields) if fields.get(REFERENCE) == Some(&json!(FILE)) && !fields.contains_key("internal_rules") => {
+            Some(fields) if fields.get(REFERENCE) == Some(&json!(FILE)) && !fields.contains_key("internal_rules")
+                && fields.get("tun_checks").and_then(|checks| checks.get("company_url")).is_none() => {
                 fields.remove(REFERENCE);
                 let normalize = |value| -> Result<Value> {
                     Ok(serde_json::to_value(serde_json::from_value::<Profile>(value)?)?)
@@ -395,6 +436,38 @@ mod tests {
     use super::*;
     use crate::{config::DEFAULT_PROFILE, edit::PanelEdit};
     const UNSUPPORTED_FILE: &str = "other.json";
+
+    #[test]
+    fn public_probe_defaults_and_overrides_survive_profile_saves() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let ctl = crate::platform::storage::open(home.path())?;
+        let default_url = crate::config::DEFAULT_PUBLIC_URL;
+        assert_eq!(ctl.profile()?.tun_checks.public_url, default_url);
+
+        let other_checks = json!({"domestic_url": "https://domestic.example/health", "required": ["public"]});
+        let custom_url = "https://probe.example/health";
+        let mut custom_checks = other_checks.clone();
+        custom_checks["public_url"] = json!(custom_url);
+        for (checks, expected_url) in [
+            (&other_checks, default_url),
+            (&custom_checks, custom_url),
+            (&other_checks, default_url),
+        ] {
+            let before = ctl.stored_files()?;
+            let mut draft: Value = serde_json::from_str(&before.personal)?;
+            draft["tun_checks"] = checks.clone();
+            let candidate = PanelEdit::Replace {
+                base: before.personal.clone(),
+                text: draft.to_string(),
+            }.merge_personal(&ctl)?;
+            ctl.with_saved_profile(&before, Some(&candidate), || Ok(()))?;
+            let saved: Value = serde_json::from_str(&ctl.personal_text()?)?;
+            assert_eq!(&saved["tun_checks"], checks);
+            let profile = ctl.profile()?;
+            assert_eq!(profile.tun_checks.required_targets(profile.mode).next(), Some(("其他", expected_url)));
+        }
+        Ok(())
+    }
 
     #[test]
     fn interrupted_catalog_rename_replays_before_switching_the_reference() -> Result<()> {
@@ -632,6 +705,93 @@ mod tests {
             assert!(ctl.stored_files()? == *to);
             assert!(!ctl.journal_path().exists());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_legacy_company_url_leaves_both_files_intact() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ctl = Controller::in_directory(dir.path());
+        ctl.initialize_system_files()?;
+        ctl.initialize_corp_document()?;
+        let rules = fs::read(ctl.corp_path())?;
+        let mut personal: Value = serde_json::from_str(&ctl.personal_text()?)?;
+        personal["tun_checks"]["company_url"] = json!("https://corp.example:abc/");
+        let original = serde_json::to_vec(&personal)?;
+        fs::write(ctl.profile_location(), &original)?;
+        let error = ctl.initialize_system_files().unwrap_err();
+        assert!(error.to_string().contains("tun_checks.company_url"));
+        assert_eq!(fs::read(ctl.profile_location())?, original);
+        assert_eq!(fs::read(ctl.corp_path())?, rules);
+        Ok(())
+    }
+
+    #[test]
+    fn independent_other_pin_survives_until_first_catalog_import() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ctl = Controller::in_directory(dir.path());
+        ctl.initialize_system_files()?;
+        let mut doc: Value = serde_json::from_str(&ctl.personal_text()?)?;
+        doc["nodes"] = json!([{"tag":"west","server":"192.0.2.1","port":1080}]);
+        doc["service_groups"] = json!({"Other":"west"});
+        doc["rules"] = json!([{"domain":["mine.test"],"outbound":"service:Other"}]);
+        fs::write(ctl.profile_location(), doc.to_string())?;
+        ctl.initialize_system_files()?;
+        let mut p = ctl.profile()?;
+        assert!(p.service_policy.is_none());
+        assert_eq!(p.routes.personal[0].outbound, "service:Other");
+        assert_eq!(p.with_services()?.routes.personal[0].outbound, "Other");
+        p.import_service_rules(serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?);
+        p.validate()?;
+        let pins = p.service_groups.as_ref().unwrap();
+        assert_eq!(pins["Other"], "west");
+        assert_eq!(pins["Mainland"], "direct");
+        assert_eq!(p.fallback, "direct");
+        assert_eq!(p.with_services()?.fallback, "Other");
+        Ok(())
+    }
+
+    #[test]
+    fn upgrade_preserves_routes_and_leaves_the_separate_catalog_intact() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ctl = Controller::in_directory(dir.path());
+        let mut doc: Value = serde_json::from_str(DEFAULT_PROFILE)?;
+        doc.as_object_mut().unwrap().remove("service_rules");
+        doc[REFERENCE] = json!(FILE);
+        doc["nodes"] = json!([{"tag":"Other","server":"192.0.2.1","port":1080}]);
+        doc["groups"] = json!([
+            {"tag":"Travel","outbounds":["Other"],"selected":"Other"},
+            {"tag":"nested","outbounds":["wayloom-Other-1","direct"],"selected":"wayloom-Other-1"}
+        ]);
+        doc["selected"] = json!("Travel");
+        doc["final"] = json!("selected");
+        doc["service_groups"] = json!({"Models":"direct","Other":"direct"});
+        fs::write(ctl.profile_location(), doc.to_string())?;
+        fs::write(ctl.system_path(), crate::config::PUBLISHED_SERVICE_RULES)?;
+        ctl.initialize_system_files()?;
+        let saved = ctl.stored_files()?;
+        let p = saved.profile()?;
+        p.validate()?;
+        assert_eq!(p.fallback, "direct");
+        assert_eq!(p.rule_lookup_outlet(), "selected");
+        assert_eq!(p.service_groups.as_ref().unwrap(), &std::collections::BTreeMap::from([
+            ("Anthropic".into(), "selected".into()), ("Models".into(), "direct".into()),
+            ("Mainland".into(), "direct".into()), ("Overseas".into(), "Travel".into())
+        ]));
+        assert_eq!(p.groups[0].selected, "Other");
+        assert_eq!(p.groups[1].outbounds, ["direct"]);
+        let aliases = p.service_tags();
+        assert_eq!(p.service_target("Anthropic", &aliases), Some("selected"));
+        assert_eq!(p.service_target("Other", &aliases), Some("direct"));
+        assert_eq!(saved.rules.as_deref(), Some(crate::config::PUBLISHED_SERVICE_RULES));
+        ctl.initialize_system_files()?;
+        assert!(ctl.stored_files()? == saved);
+        let edit: crate::edit::PanelEdit = serde_json::from_value(json!({"changes":{"final":"Travel"}}))?;
+        let next = edit.merge_personal(&ctl)?;
+        next.validate()?;
+        assert_eq!(next.rule_lookup_outlet(), "Travel");
+        assert_eq!(next.service_target("Anthropic", &aliases), Some("selected"));
+        assert_eq!(next.service_target("Other", &aliases), Some("Travel"));
         Ok(())
     }
 

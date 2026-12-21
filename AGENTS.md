@@ -59,7 +59,7 @@ wayloom/
 
 新增功能优先扩展对应模块。确需调整上述目录或跨层职责时，在同一变更中更新本文件及受影响的调用方、资源引用和构建入口。
 
-本机规则分文件保存在 `~/.wayloom/config/`。个人规则、模板和服务出口归 `profile.json`，系统服务分类归 `system-rules.json`，飞连内网清单归 `corplink-rules.json`。独立服务分类的读写和事务恢复由 `core/src/service_file.rs` 统一处理，分类和选定出口在渲染时合并。
+本机规则分文件保存在 `~/.wayloom/config/`。个人规则、模板和服务出口归 `profile.json`，系统服务分类归 `system-rules.json`，飞连内网清单和企业探测地址 `tun_checks.company_url` 归 `corplink-rules.json`。独立服务分类的读写和事务恢复由 `core/src/service_file.rs` 统一处理，分类和选定出口在渲染时合并。
 
 ## 跨平台调用示例：保存飞连内网规则
 

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const DEFAULT_PROFILE: &str = include_str!("../../config/sing-box/profile.default.json");
+pub(crate) const DEFAULT_PUBLIC_URL: &str = "https://www.apple.com/robots.txt";
 #[cfg(test)]
 pub(crate) const PUBLISHED_SERVICE_RULES: &str =
     include_str!("../../config/sing-box/system-rules.json");
@@ -57,6 +58,8 @@ pub struct Profile {
     #[serde(default, deserialize_with = "services::read_pins", skip_serializing_if = "Option::is_none")]
     pub service_groups: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) service_policy: Option<ServicePolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_rules: Option<Vec<Rule>>,
     #[serde(flatten)]
     pub routes: RuleLists,
@@ -66,6 +69,16 @@ pub struct Profile {
     pub selected: Option<String>,
     #[serde(rename = "final")]
     pub fallback: String,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ServicePolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) address_lookup: Option<String>,
+    // 之前继承的出口可能是 selected 或含飞连的个人组，不能作为新的服务选项。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preserved_outlet: Option<String>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,15 +97,15 @@ impl RoutingMode {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct TunChecks {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub required: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub company_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub overseas_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub domestic_url: Option<String>,
     pub public_url: String,
 }
@@ -140,7 +153,7 @@ impl Default for TunChecks {
             company_url: None,
             overseas_url: None,
             domestic_url: None,
-            public_url: "https://www.apple.com/robots.txt".into(),
+            public_url: DEFAULT_PUBLIC_URL.into(),
         }
     }
 }
@@ -359,9 +372,10 @@ pub struct Snapshot {
 impl Snapshot {
     pub(crate) fn tun_source(&self) -> Self {
         let mut source = self.clone();
-        // 后台只管理转发，订阅地址只由用户侧刷新订阅时读取。
+        // 订阅地址和默认出口的来源只在用户侧刷新订阅时使用，不改变后台快照协议。
         if let Some(subscription) = &mut source.profile.subscription {
             subscription.url = None;
+            subscription.local_fallback = false;
         }
         source
     }
@@ -395,6 +409,14 @@ fn real_ip_domain(pattern: &str) -> (&str, &str) {
 }
 
 impl Profile {
+    pub(crate) fn rule_lookup_outlet(&self) -> &str {
+        self.service_policy.as_ref().and_then(|policy| policy.address_lookup.as_deref()).unwrap_or(&self.fallback)
+    }
+
+    pub(crate) fn address_lookup_outlet(&self) -> &str {
+        if self.mode.is_rule() { self.rule_lookup_outlet() } else { self.effective_fallback() }
+    }
+
     pub(crate) fn rule_uses_shared_outlet(&self, original_fallback: &str) -> bool {
         // Other 可覆盖转发兜底，前置地址规则的 DNS 仍沿用原始兜底。
         original_fallback == "selected"
@@ -621,6 +643,7 @@ impl Profile {
                 && tags.contains(self.fallback.as_str()),
             "默认或选中出口不存在"
         );
+        ensure!(tags.contains(self.rule_lookup_outlet()), "地址规则的 DNS 出口不存在，请在代理策略中重新设置规则默认出口");
         for (index, r) in self.routes.ordered().enumerate() {
             let priority = index + 1;
             ensure!(
@@ -704,7 +727,7 @@ impl Snapshot {
         };
         let fallback = p.effective_fallback();
         // Other 只接管未命中流量。前置地址规则继续按个人配置的出口选择是否解析和使用哪个 DNS。
-        let lookup_outlet = self.profile.effective_fallback();
+        let lookup_outlet = self.profile.address_lookup_outlet();
         let mut dns_servers = Vec::new();
         let node_resolver = if p.uses_network_dns() {
             "uplink"
@@ -748,7 +771,7 @@ impl Snapshot {
                 Some(t)=>json!({"type":"urltest","tag":g.tag,"outbounds":g.outbounds,"url":t.url,"interval":format!("{}s",t.interval),"idle_timeout":format!("{}s",t.interval.max(1800)),"tolerance":t.tolerance}),
             });
         }
-        if p.mode.is_rule() && p.rule_uses_shared_outlet(&self.profile.fallback) {
+        if p.mode.is_rule() && p.rule_uses_shared_outlet(self.profile.rule_lookup_outlet()) {
             let choices: Vec<_> = std::iter::once("direct")
                 .chain(p.nodes.iter().map(|node| node.tag.as_str()))
                 .chain(p.groups.iter().map(|group| group.tag.as_str()))

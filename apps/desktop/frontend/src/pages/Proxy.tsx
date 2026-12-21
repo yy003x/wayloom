@@ -357,10 +357,6 @@ export function ProxyPage({ active }: { active: boolean }) {
               </div>
             ))}
           </div>
-          <div className="key-value">
-            <span>控制端口</span>
-            <b className="mono">{p?.api_port ?? '—'}</b>
-          </div>
           <footer className="dashboard-footer">
             <button onClick={() => openConfig('overview')}>查看与编辑</button>
           </footer>

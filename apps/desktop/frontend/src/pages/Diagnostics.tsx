@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { DataTable, Select, Tabs } from '@mz-gui/ui-kit'
 import { action, call, describe, endpoints, lookupHost } from '../api'
 import { Icon } from '../components/Icon'
-import { EmptyState, SectionTitle, useDesk } from '../components/Workspace'
+import { EmptyState, Facts, SectionTitle, useDesk } from '../components/Workspace'
 
 type Measurement = {
   node: string
@@ -593,6 +593,10 @@ export function NetworkChecks({ active }: { active: boolean }) {
           {checks[h.id] || h.id} · {h.result.summary} {h.result.detail}
         </p>
       ))}
+      <details>
+        <summary>运行详情</summary>
+        <Facts items={{ 内核控制端口: profile ? `${profile.api_port}（配置值）` : '—' }} />
+      </details>
     </div>
   )
 }

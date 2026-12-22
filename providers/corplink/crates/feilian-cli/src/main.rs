@@ -213,21 +213,18 @@ async fn finish(code: i32, disconnect: impl std::future::Future<Output = Result<
 }
 
 /// 依次经隧道访问 `FEILIAN_PROBE_URLS`（空格分隔）中的每个地址，全部成功才算通过。
-async fn probe_all(dialer: &Dialer, urls: &[String]) -> bool {
+async fn probe_all(dialer: &Dialer, urls: &[Url]) -> bool {
     if urls.is_empty() {
         log::error!("FEILIAN_PROBE_URLS 为空，没有可验收的公司地址");
         return false;
     }
     let mut passed = true;
     for url in urls {
-        match tokio::time::timeout(PROBE_TIMEOUT, probe(dialer, url)).await {
-            Ok(Ok(result)) => log::info!("经隧道访问 {url}：{result}"),
-            Ok(Err(e)) => {
-                log::error!("经隧道访问 {url} 失败：{e:#}");
-                passed = false;
-            }
-            Err(_) => {
-                log::error!("经隧道访问 {url} 超过 {} 秒", PROBE_TIMEOUT.as_secs());
+        let site = url.origin().ascii_serialization();
+        match probe(dialer, url).await {
+            Ok(result) => log::info!("经隧道访问 {site}：{result}"),
+            Err(e) => {
+                log::error!("经隧道访问 {site} 失败：{e:#}");
                 passed = false;
             }
         }
@@ -235,38 +232,82 @@ async fn probe_all(dialer: &Dialer, urls: &[String]) -> bool {
     passed
 }
 
-/// 与 SOCKS5 相同的隧道建连（隧道内 DNS、重试策略）。http 地址发送 GET 并要求收到 HTTP 响应；
-/// https 地址要求完成 TCP 建连（不做 TLS）。
-async fn probe(dialer: &Dialer, url: &str) -> Result<String> {
-    let url = Url::parse(url).with_context(|| format!("无效的地址 {url}"))?;
+#[derive(Debug)]
+struct SiteFailure(anyhow::Error);
+
+impl std::fmt::Display for SiteFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "TCP 已连接，{:#}", self.0)
+    }
+}
+impl std::error::Error for SiteFailure {}
+
+async fn probe(dialer: &Dialer, url: &Url) -> Result<String> {
     let port = url.port_or_known_default().context("地址缺少端口")?;
     let target = match url.host().context("地址缺少主机名")? {
         Host::Ipv4(ip) => Target::Ip((ip, port).into()),
         Host::Ipv6(ip) => Target::Ip((ip, port).into()),
         Host::Domain(name) => Target::Domain(name.to_string(), port),
     };
-    let mut stream = connect_with_retry(dialer, &target, &RetryPolicy::default()).await.context("隧道内建连")?;
-    match url.scheme() {
-        "https" => Ok("TCP 建连成功".into()),
-        "http" => {
-            let request = format!(
-                "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: feilian-cli-check\r\nConnection: close\r\n\r\n",
-                &url[Position::BeforePath..Position::AfterQuery],
-                &url[Position::BeforeHost..Position::AfterPort],
-            );
-            stream.write_all(request.as_bytes()).await.context("发送 HTTP 请求")?;
-            let mut head = vec![0u8; 512];
-            let mut len = 0;
-            while len < head.len() && !head[..len].contains(&b'\n') {
-                let n = stream.read(&mut head[len..]).await.context("读取 HTTP 响应")?;
-                anyhow::ensure!(n > 0, "连接在 HTTP 响应前关闭");
-                len += n;
-            }
-            let line = String::from_utf8_lossy(&head[..len]).lines().next().unwrap_or_default().trim().to_string();
-            anyhow::ensure!(line.starts_with("HTTP/"), "响应不是 HTTP");
-            Ok(line)
+    let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
+    let stream = tokio::time::timeout_at(deadline, connect_with_retry(dialer, &target, &RetryPolicy::default()))
+        .await.context("隧道内 TCP 建连超时")?.context("隧道内 TCP 建连失败")?;
+    check_site(stream, url, deadline).await.map_err(|e| SiteFailure(e).into())
+}
+
+async fn check_site(stream: tokio::net::TcpStream, url: &Url, deadline: tokio::time::Instant) -> Result<String> {
+    use tokio::time::timeout_at;
+    if url.scheme() == "https" {
+        let connector = tokio_native_tls::native_tls::TlsConnector::new().context("初始化 TLS 失败")?;
+        let tls = tokio_native_tls::TlsConnector::from(connector);
+        let host = url.host().context("缺少 TLS 主机名")?.to_string();
+        let stream = timeout_at(deadline, tls.connect(host.trim_matches(['[', ']']), stream))
+            .await.context("TLS 握手超时")?.context("TLS 握手失败")?;
+        let status = timeout_at(deadline, http_status(stream, url)).await.context("TLS 成功，HTTP 超时")?
+            .context("TLS 成功，HTTP 探测失败")?;
+        Ok(format!("TCP、TLS 成功，HTTP {status}"))
+    } else {
+        let status = timeout_at(deadline, http_status(stream, url)).await.context("HTTP 超时")??;
+        Ok(format!("TCP 成功，HTTP {status}"))
+    }
+}
+
+async fn http_status(mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin, url: &Url) -> Result<u16> {
+    let request = format!(
+        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: feilian-cli-check\r\nConnection: close\r\n\r\n",
+        &url[Position::BeforePath..Position::AfterQuery],
+        &url[Position::BeforeHost..Position::AfterPort],
+    );
+    stream.write_all(request.as_bytes()).await.context("发送 HTTP 请求")?;
+    final_http_status(stream).await
+}
+
+async fn final_http_status(stream: impl tokio::io::AsyncRead + Unpin) -> Result<u16> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    // 临时响应和最终状态行共用外层截止时间与读取上限，保留同一次读取中后续响应的字节。
+    let mut reader = BufReader::new(stream.take(64 * 1024));
+    let mut line = Vec::new();
+    let mut interim_headers = false;
+    loop {
+        line.clear();
+        reader.read_until(b'\n', &mut line).await.context("读取 HTTP 响应")?;
+        anyhow::ensure!(line.ends_with(b"\n"), "HTTP 最终响应不完整或响应头过长");
+        if interim_headers {
+            interim_headers = line != b"\r\n" && line != b"\n";
+            continue;
         }
-        other => anyhow::bail!("只支持 http 与 https 地址，不支持 {other}"),
+        let mut parts = line.split(|b| b.is_ascii_whitespace()).filter(|s| !s.is_empty());
+        anyhow::ensure!(matches!(parts.next(), Some(b"HTTP/1.0" | b"HTTP/1.1")), "无效的 HTTP 响应");
+        let code = parts.next().context("缺少 HTTP 状态码")?;
+        anyhow::ensure!(code.len() == 3 && code.iter().all(u8::is_ascii_digit), "无效的 HTTP 状态码");
+        let status: u16 = std::str::from_utf8(code)?.parse()?;
+        // 101 已经切换协议，不能再按 HTTP 读取。
+        if (100..200).contains(&status) && status != 101 {
+            interim_headers = true;
+            continue;
+        }
+        anyhow::ensure!((200..400).contains(&status), "HTTP {status}");
+        return Ok(status);
     }
 }
 
@@ -366,6 +407,18 @@ async fn wait_for_shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn site_probe_uses_the_final_http_response() {
+        let hints = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n";
+        let ok = format!("{hints}HTTP/1.1 200 OK\r\n\r\n");
+        assert_eq!(final_http_status(ok.as_bytes()).await.unwrap(), 200);
+        let failed = format!("{hints}HTTP/1.1 503 Unavailable\r\n\r\n");
+        assert_eq!(final_http_status(failed.as_bytes()).await.unwrap_err().to_string(), "HTTP 503");
+        assert!(final_http_status(hints.as_bytes()).await.is_err());
+        let switched = "HTTP/1.1 101 Switching Protocols\r\n\r\nHTTP/1.1 200 OK\r\n";
+        assert!(final_http_status(switched.as_bytes()).await.is_err());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn handshake_timeout_skips_disconnect_and_exits_within_budget() {

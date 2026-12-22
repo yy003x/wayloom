@@ -108,8 +108,10 @@ v1_logins() { docker exec "$gw" grep -c 'mock-api /api/v1/login' /tmp/mock.log |
 info "端到端验收（feilian-cli --check）：账号密码登录 → 建连 → 隧道 → 经隧道访问 HTTP 服务"
 run_check it-password right >"$state/check.log" 2>&1 || die "验收失败：$(tail -n 20 "$state/check.log")"
 grep -q '端到端验收通过' "$state/check.log" || die "验收未给出通过结论：$(tail -n 20 "$state/check.log")"
-[[ $(grep -c '经隧道访问 .*：HTTP/1.1 200 OK' "$state/check.log") == 2 ]] ||
-    die "未经隧道收到两个地址的 HTTP 响应：$(grep 经隧道访问 "$state/check.log")"
+for origin in http://10.99.0.1:7000 http://svc.test:7000; do
+    [[ $(grep -Fc "经隧道访问 $origin：TCP 成功，HTTP 200" "$state/check.log") == 1 ]] ||
+        die "未确认经隧道访问 $origin 成功：$(grep 经隧道访问 "$state/check.log")"
+done
 grep -q '已向服务端上报断开' "$state/check.log" || die "验收结束时未上报断开"
 [[ $(v1_logins) == 1 ]] || die "验收应只登录一次（实际 $(v1_logins) 次）"
 if run_check wrong-password wrong >"$state/check-wrong.log" 2>&1; then

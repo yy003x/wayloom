@@ -1,4 +1,4 @@
-//! 运行期检测：数据面连续三轮全部失败才重连；控制面只在明确拒绝会话时重登。
+//! 运行期检测：多个主机连续三轮均无法建立 TCP 连接才重连；控制面只在明确拒绝会话时重登。
 use std::future::Future;
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 use std::time::Duration;
@@ -13,43 +13,64 @@ use url::Url;
 const INTERVAL: Duration = Duration::from_secs(60);
 const FAILURE_LIMIT: usize = 3;
 
-pub fn urls(value: &str) -> Result<Vec<String>> {
+pub fn urls(value: &str) -> Result<Vec<Url>> {
     value.split_whitespace().map(|s| {
         let url = Url::parse(s)?;
         ensure!(matches!(url.scheme(), "http" | "https") && url.host().is_some()
             && url.username().is_empty() && url.password().is_none(),
             "FEILIAN_PROBE_URLS 需要不含凭据的 http/https 地址");
-        Ok(s.to_string())
+        Ok(url)
     }).collect()
 }
 
-pub async fn watch_data(server: Arc<Server<Dialer>>, urls: Vec<String>, failures: Arc<AtomicUsize>) {
+fn multiple_hosts(urls: &[Url]) -> bool {
+    let mut hosts = urls.iter().filter_map(Url::host_str).map(|host| host.trim_end_matches('.'));
+    hosts.next().is_some_and(|first| hosts.any(|host| host != first))
+}
+
+pub async fn watch_data(server: Arc<Server<Dialer>>, urls: Vec<Url>, failures: Arc<AtomicUsize>) {
     if urls.is_empty() {
-        log::warn!("FEILIAN_PROBE_URLS 为空，运行期数据面检测已禁用");
+        log::warn!("未配置业务探测（FEILIAN_PROBE_URLS 为空）");
         std::future::pending::<()>().await;
     }
-    watch(|| round(server.clone(), &urls), &failures).await;
+    watch(|| round(server.clone(), &urls), &failures, multiple_hosts(&urls)).await;
     log::error!("公司地址连续 {FAILURE_LIMIT} 轮全部不可达，退出并重建隧道");
 }
 
-/// 并发探测；任一地址可达即证明隧道仍可用，并取消其余探测。
-async fn round(server: Arc<Server<Dialer>>, urls: &[String]) -> bool {
+/// 业务站点的证书、响应或权限故障不能中断其他内网连接。
+async fn round(server: Arc<Server<Dialer>>, urls: &[Url]) -> bool {
     let mut tasks = JoinSet::new();
     for url in urls {
         let (server, url) = (server.clone(), url.clone());
         tasks.spawn(async move {
-            matches!(tokio::time::timeout(super::PROBE_TIMEOUT, super::probe(server.connector(), &url)).await, Ok(Ok(_)))
+            let site = url.origin().ascii_serialization();
+            match super::probe(server.connector(), &url).await {
+                Ok(result) => {
+                    log::debug!("内网探测 {site}：{result}");
+                    true
+                }
+                Err(error) => {
+                    log::warn!("内网探测 {site} 失败：{error:#}");
+                    error.is::<super::SiteFailure>()
+                }
+            }
         });
     }
+    let mut reachable = false;
     while let Some(result) = tasks.join_next().await {
-        if matches!(result, Ok(true)) {
-            return true;
+        match result {
+            Ok(connected) => reachable |= connected,
+            Err(error) => {
+                // 任务中断无法证明隧道故障。
+                log::error!("内网探测任务中断：{error}");
+                return true;
+            }
         }
     }
-    false
+    reachable
 }
 
-async fn watch<F, Fut>(mut probe: F, failures: &AtomicUsize)
+async fn watch<F, Fut>(mut probe: F, failures: &AtomicUsize, can_reconnect: bool)
 where F: FnMut() -> Fut, Fut: Future<Output = bool> {
     loop {
         // 上一轮结束后再等待，避免慢探测或休眠唤醒后补跑积压的周期。
@@ -57,12 +78,16 @@ where F: FnMut() -> Fut, Fut: Future<Output = bool> {
         let healthy = probe().await;
         if healthy {
             if failures.swap(0, Ordering::Relaxed) > 0 {
-                log::info!("公司地址探测恢复");
+                log::info!("公司地址 TCP 连接恢复");
             }
         } else {
             let count = failures.fetch_add(1, Ordering::Relaxed) + 1;
-            log::warn!("公司地址探测全部失败（{count}/{FAILURE_LIMIT}）");
-            if count >= FAILURE_LIMIT { return; }
+            if can_reconnect {
+                log::warn!("公司地址 TCP 连接全部失败（{count}/{FAILURE_LIMIT}）");
+                if count >= FAILURE_LIMIT { return; }
+            } else if count == 1 {
+                log::warn!("仅配置了一个主机，保留隧道");
+            }
         }
     }
 }
@@ -93,10 +118,16 @@ mod tests {
         watch(|| {
             let result = results.next().expect("不得提前重连或额外探测");
             std::future::ready(result)
-        }, &failures).await;
+        }, &failures, true).await;
         assert_eq!(failures.load(Ordering::Relaxed), 3);
         assert_eq!(start.elapsed(), INTERVAL * 6);
         assert!(results.next().is_none());
+    }
+
+    #[test]
+    fn different_paths_or_ports_on_one_host_cannot_trigger_reconnection() {
+        assert!(!multiple_hosts(&urls("https://a.test/a http://A.test.:81/b").unwrap()));
+        assert!(multiple_hosts(&urls("https://a.test/ https://b.test/").unwrap()));
     }
 
     #[test]
@@ -125,7 +156,25 @@ mod tests {
             vec!["127.0.0.0/8".parse().unwrap()]).unwrap();
         let server = Server::new(dialer, Options::default());
         // 第一个地址不在允许路由内；第二个必须真正发 HTTP 请求并收到响应。
-        assert!(round(server, &["http://192.0.2.1/".into(), url]).await);
+        assert!(round(server, &urls(&format!("http://192.0.2.1/ {url}")).unwrap()).await);
         response.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn tcp_connection_alone_does_not_pass_https() {
+        use feilian_socks5::Options;
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = Url::parse(&format!("https://{}/", listener.local_addr().unwrap())).unwrap();
+        let dialer = Dialer::new("127.0.0.1".parse().unwrap(), None, &[],
+            vec!["127.0.0.0/8".parse().unwrap()]).unwrap();
+        let server = Server::new(dialer, Options::default());
+        let (_, result) = tokio::join!(
+            async { drop(listener.accept().await.unwrap()) },
+            crate::probe(server.connector(), &site)
+        );
+        let error = result.unwrap_err();
+        assert!(error.is::<crate::SiteFailure>());
+        assert!(error.to_string().contains("TLS 握手失败"));
     }
 }

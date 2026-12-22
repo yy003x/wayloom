@@ -105,18 +105,11 @@ func (s *DesktopService) monitorStatus(ctx context.Context) {
 			if _, err := updateState("state", false); err != nil {
 				application.Get().Logger.Error("读取更新状态失败", "error", err)
 			}
-			baseline, closing := s.tunTransition()
-			if closing {
-				continue
-			}
-			poll, cancel := context.WithTimeout(ctx, 8*time.Second)
-			data, state, err := s.readStatus(poll)
-			cancel()
+			data, state, err := s.pollStatus(ctx)
 			if ctx.Err() != nil {
 				return
 			}
-			// 切换会持有服务锁，期间的轮询超时或旧状态都不能作为最终结果。
-			if revision, _ := s.tunTransition(); revision != baseline {
+			if data == nil && err == nil {
 				continue
 			}
 			s.updateTray(state)
@@ -132,19 +125,49 @@ func (s *DesktopService) monitorStatus(ctx context.Context) {
 func (s *DesktopService) tunTransition() (uint64, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.tunRevision, s.closingTun
+	return s.tunRevision, s.closingTun || (s.operation != nil && s.operation.changesProxy)
 }
 
-func (s *DesktopService) readStatus(ctx context.Context) (json.RawMessage, string, error) {
-	data, err := s.run(ctx, "status", nil)
-	var status struct{ State string }
-	if err == nil {
-		err = json.Unmarshal(data, &status)
+func (s *DesktopService) pollStatus(ctx context.Context) (json.RawMessage, string, error) {
+	baseline, changing := s.tunTransition()
+	if changing {
+		return nil, "", nil
 	}
+	poll, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	data, state, err := s.readStatus(poll, "poll-status")
+	if revision, _ := s.tunTransition(); revision != baseline {
+		return nil, "", nil
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = errors.New("读取代理运行状态超时，将自动重试")
+	} else if err != nil {
+		err = fmt.Errorf("读取代理运行状态失败：%w", err)
+	}
+	return data, state, err
+}
+
+func (s *DesktopService) readStatus(ctx context.Context, action string) (json.RawMessage, string, error) {
+	data, err := s.run(ctx, action, nil)
 	if err != nil {
-		status.State = "unhealthy"
+		return nil, "unhealthy", err
 	}
-	return data, status.State, err
+	return decodeStatus(data, action)
+}
+
+func decodeStatus(data json.RawMessage, action string) (json.RawMessage, string, error) {
+	var status *struct{ State string }
+	if err := json.Unmarshal(data, &status); err != nil {
+		return nil, "unhealthy", err
+	}
+	// 其他进程持有配置锁时保留上次状态，不更新托盘或发送失败事件。
+	if status == nil && action == "poll-status" {
+		return nil, "", nil
+	}
+	if status == nil || status.State == "" {
+		return nil, "unhealthy", errors.New("缺少代理运行状态")
+	}
+	return data, status.State, nil
 }
 
 func (s *DesktopService) ServiceShutdown() error {
@@ -164,7 +187,7 @@ func (s *DesktopService) Action(ctx context.Context, operation string, request j
 			return s.runOperation(ctx, operation, request)
 		}
 	case "status":
-		data, state, err := s.readStatus(ctx)
+		data, state, err := s.readStatus(ctx, "status")
 		if ctx.Err() == nil {
 			s.updateTray(state)
 		}

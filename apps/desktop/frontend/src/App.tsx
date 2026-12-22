@@ -85,7 +85,8 @@ export default function App() {
   const [page, setPage] = useState<Page>('proxy'),
     [visited, setVisited] = useState<Page[]>(['proxy'])
   const [profile, setProfile] = useState<Profile>(),
-    [status, setStatus] = useState<Status>()
+    [status, setStatus] = useState<Status>(),
+    [pollError, setPollError] = useState('')
   const [configView, setConfigView] = useState<ConfigView>('overview')
   const [rulesView, setRulesView] = useState<RulesView>('overview')
   const [lookupNetwork, setLookupNetwork] = useState('tcp')
@@ -151,6 +152,7 @@ export default function App() {
       action<Status>('status')
         .then((next) => {
           setStatus(next)
+          setPollError('')
           return next
         })
         .catch((e) => {
@@ -244,12 +246,15 @@ export default function App() {
       }
     }
     const onStatus = window.wails.Events.On<Status>('wayloom:status', (e) => {
-      if (!active.current) setStatus(e.data)
+      if (!active.current) {
+        setStatus(e.data)
+        setPollError('')
+      }
     })
     const onStatusError = window.wails.Events.On<string>('wayloom:status-error', (e) => {
       if (!active.current) {
         setStatus(undefined)
-        setError(e.data)
+        setPollError(e.data)
       }
     })
     const onRefresh = window.wails.Events.On('wayloom:subscription-tick', () => void refreshDue())
@@ -427,6 +432,8 @@ export default function App() {
               dismiss={() => setQuitPending(false)} />}
             {feedback && <FeedbackMessage text={feedback} error={!!error}
               dismiss={error ? () => setError('') : notice ? () => setNotice('') : undefined} />}
+            {!busy && !phase && pollError && <FeedbackMessage text={pollError} error
+              dismiss={() => setPollError('')} />}
           </div>
         </div>
       </Context.Provider>

@@ -40,6 +40,15 @@ pub(super) fn run(action: &str) -> Result<()> {
         );
         return Ok(());
     }
+    if action == "poll-status" {
+        // null 只表示本轮配置锁忙。手动查询继续等待完整的生效状态。
+        #[cfg(not(windows))]
+        let status = Controller::poll_status()?;
+        #[cfg(windows)]
+        let status = Controller::open()?.status()?;
+        println!("{}", serde_json::to_string(&status)?);
+        return Ok(());
+    }
     let controller = Controller::open()?;
     if matches!(
         action,

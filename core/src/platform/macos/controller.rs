@@ -112,16 +112,18 @@ impl Controller {
         }
     }
     pub fn open() -> Result<Self> {
-        let home = PathBuf::from(std::env::var("HOME")?);
-        storage::open(&home)
+        storage::open(&crate::layout::home()?)
     }
-    pub(crate) fn lock(&self) -> Result<File> {
-        let f = File::options()
+    fn control_file(&self) -> std::io::Result<File> {
+        File::options()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(self.path("control.lock"))?;
+            .open(self.path("control.lock"))
+    }
+    pub(crate) fn lock(&self) -> Result<File> {
+        let f = self.control_file()?;
         f.lock()?;
         self.recover_records()?;
         Ok(f)
@@ -240,11 +242,25 @@ impl Controller {
             Err(e) => Err(e.into()),
         }
     }
+    // 命令行更新后台时也会持锁等待授权。轮询只尝试一次，初始化和读取记录共用这把锁。
+    pub fn poll_status() -> Result<Option<Value>> {
+        let mut ctl = storage::prepare(&crate::layout::home()?)?;
+        let lock = ctl.control_file()?;
+        match lock.try_lock() {
+            Ok(()) => (),
+            Err(fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+        ctl.recover_records()?;
+        storage::initialize_locked(&mut ctl)?;
+        ctl.status_with_lock(lock).map(Some)
+    }
     pub fn status(&self) -> Result<Value> {
-        let (active, tracked, record) = {
-            let _lock = self.lock()?;
-            (self.last()?, self.is_enabled()?, self.stop_record()?)
-        };
+        self.status_with_lock(self.lock()?)
+    }
+    fn status_with_lock(&self, lock: File) -> Result<Value> {
+        let (active, tracked, record) = (self.last()?, self.is_enabled()?, self.stop_record()?);
+        drop(lock);
         let api = active
             .as_ref()
             .filter(|_| tracked)

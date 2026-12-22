@@ -22,9 +22,10 @@ type operationStatus struct {
 }
 
 type desktopOperation struct {
-	dir    string
-	status operationStatus
-	cancel context.CancelFunc
+	dir          string
+	status       operationStatus
+	cancel       context.CancelFunc
+	changesProxy bool
 }
 
 func (s *DesktopService) OperationStatus() operationStatus {
@@ -79,13 +80,21 @@ func (s *DesktopService) runOperation(ctx context.Context, action string, input 
 	}
 	ctx, cancel := context.WithCancel(context.WithValue(ctx, operationDirKey{}, dir))
 	defer cancel()
-	op := &desktopOperation{dir: dir, cancel: cancel, status: operationStatus{ID: filepath.Base(dir), Phase: "正在准备操作"}}
+	op := &desktopOperation{
+		dir: dir, cancel: cancel,
+		status:       operationStatus{ID: filepath.Base(dir), Phase: "正在准备操作"},
+		changesProxy: !strings.HasPrefix(action, "corp-"),
+	}
 	s.mu.Lock()
 	if s.operation != nil || s.quitting.Load() {
 		s.mu.Unlock()
 		return nil, errors.New("已有操作进行中或正在退出")
 	}
 	s.operation = op
+	if op.changesProxy {
+		// 使安装或切换开始前已经发出的轮询失效，即使它在操作结束后才返回。
+		s.tunRevision++
+	}
 	s.mu.Unlock()
 	finished := make(chan struct{})
 	reported := make(chan struct{})
@@ -100,11 +109,14 @@ func (s *DesktopService) runOperation(ctx context.Context, action string, input 
 	}()
 	data, err := s.run(ctx, action, input)
 	if !s.OperationStatus().Stopping || s.quitting.Load() {
+		if err != nil && action == "helper-install" {
+			return nil, fmt.Errorf("安装 TUN 后台服务失败：%w", err)
+		}
 		return data, err
 	}
 	if action != "helper-install" {
 		stop := "force-stop"
-		if strings.HasPrefix(action, "corp-") {
+		if !op.changesProxy {
 			stop = "corp-force-stop"
 		}
 		cleanup := s.lifetime

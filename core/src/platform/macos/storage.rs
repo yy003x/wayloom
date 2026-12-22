@@ -150,9 +150,16 @@ pub(crate) fn private_dir(path: &Path) -> Result<()> {
 }
 
 pub(crate) fn open(home: &Path) -> Result<crate::Controller> {
+    let mut ctl = prepare(home)?;
+    let _lock = ctl.lock()?;
+    initialize_locked(&mut ctl)?;
+    Ok(ctl)
+}
+
+pub(super) fn prepare(home: &Path) -> Result<crate::Controller> {
     let root = crate::layout::open(home)?;
     let config = root.join("config");
-    let mut ctl = crate::Controller {
+    let ctl = crate::Controller {
         dir: crate::layout::kernel_dir(&root)?,
         state_dir: root.join("run/service"),
         profile_path: config.join("profile.json"),
@@ -163,7 +170,10 @@ pub(crate) fn open(home: &Path) -> Result<crate::Controller> {
         private_dir(path)?;
     }
     crate::desktop::operation_phase("正在读取配置，等待配置锁")?;
-    let _lock = ctl.lock()?;
+    Ok(ctl)
+}
+
+pub(super) fn initialize_locked(ctl: &mut crate::Controller) -> Result<()> {
     if !ctl.path("token").try_exists()? {
         let token = super::macos::output(&mut std::process::Command::new("/usr/bin/uuidgen"))?;
         private_write(&ctl.path("token"), token.as_bytes())?;
@@ -174,5 +184,5 @@ pub(crate) fn open(home: &Path) -> Result<crate::Controller> {
     if let Err(e) = ctl.sync_company_probe() {
         eprintln!("企业探测地址同步失败：{e:#}");
     }
-    Ok(ctl)
+    Ok(())
 }

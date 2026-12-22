@@ -6,7 +6,29 @@ import tempfile
 import zlib
 
 
+def build_retry_set(tag, rule, destination, work):
+    names = {
+        "geosite-builtin-cn": "retry-cn",
+        "geosite-preset-geolocation-!cn": "retry-overseas",
+    }
+    if tag not in names:
+        return
+    # 仅允许明确列出的域名和多级后缀。顶级后缀、关键词和正则仍可用于分流。
+    retry = {}
+    for key in ("domain", "domain_suffix"):
+        entries = [s for s in rule.get(key, []) if "." in s.strip(".")]
+        if entries:
+            retry[key] = entries
+    if not retry:
+        raise ValueError(f"{tag} 没有可用于公网重试的域名")
+    source = work / "retry.json"
+    source.write_text(json.dumps({"version": 3, "rules": [retry]}))
+    output = destination / (names[tag] + ".srs")
+    subprocess.run(["sing-box", "rule-set", "compile", source, "-o", output], check=True)
+
+
 def build_index(source, destination):
+    destination.mkdir(parents=True, exist_ok=True)
     files = {
         "geoip-builtin-cn": source / "geoip-cn.srs",
         "geoip-builtin-overseas": source / "geoip-overseas.srs",
@@ -25,6 +47,7 @@ def build_index(source, destination):
                 "domain", "domain_suffix", "domain_keyword", "domain_regex"}
             if len(rules) != 1 or not rules[0] or not rules[0].keys() <= fields:
                 raise ValueError(f"{tag} 不再是可与外层条件合并的单条目标地址规则")
+            build_retry_set(tag, rules[0], destination, Path(work))
             data = path.read_bytes()
             payload = zlib.decompress(data[4:])
             if data[:3] != b"SRS" or payload[:1] != b"\x01":
@@ -38,7 +61,6 @@ def build_index(source, destination):
             prefix.append((count & 127) | 128)
             count >>= 7
         prefix.append(count)
-        destination.mkdir(parents=True, exist_ok=True)
         index = destination / "lookup.srs"
         index.write_bytes(b"SRS" + bytes([version]) + zlib.compress(prefix + b"".join(records), 9))
         subprocess.run(["sing-box", "rule-set", "decompile", index, "-o", decoded], check=True)

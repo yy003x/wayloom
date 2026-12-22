@@ -10,11 +10,14 @@ impl Controller {
         if profile.tun_checks.company_url == url {
             return Ok(());
         }
-        if profile.tun && profile.mode.is_rule()
-            && profile.tun_checks.required.iter().any(|name| name == "company")
-            && tun::registered()?
-        {
-            manager::TunManager::active()?.call(manager::Request::SetCompanyProbe(url.clone()))
+        if profile.tun && profile.mode.is_rule() && tun::registered()? {
+            // 选测地址也是 DNS 保护对象。旧后台只认识必测请求，不能把选测地址误发为必测。
+            let request = if profile.tun_checks.required.iter().any(|name| name == "company") {
+                manager::Request::SetCompanyProbe(url.clone())
+            } else {
+                manager::Request::SetOptionalCompanyProbe(url.clone())
+            };
+            manager::TunManager::active()?.call(request)
                 .context("无法切换 TUN 企业探测目标，请更新 TUN 后台服务或先关闭 TUN")?;
         }
         profile.tun_checks.company_url = url;

@@ -116,7 +116,7 @@ pub fn run(kernel: &Path, config: &Path) -> Result<()> {
 pub fn collect_configured_log(config: &Path) -> Result<()> {
     let cfg: Value = serde_json::from_reader(File::open(config)?)?;
     if selector_dns::needed(&cfg) {
-        selector_dns::start(&cfg)?;
+        selector_dns::start(&cfg, config)?;
     }
     // 启动器 exec 为 sing-box，父 PID 在整个内核运行期间保持不变。
     let mut uplink = tun::managed_config(config)

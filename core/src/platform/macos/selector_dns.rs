@@ -6,14 +6,17 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
     io::{ErrorKind, Read, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
     sync::{
-        Arc,
+        Arc, Condvar, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
     time::Duration,
 };
+
+#[cfg(target_os = "macos")]
+mod retry;
 
 fn groups(cfg: &Value) -> impl Iterator<Item = &str> {
     cfg["dns"]["servers"]
@@ -80,6 +83,33 @@ impl Ports {
     }
 }
 
+// 内核在一条 TCP 连接上复用多个 DNS 消息。所有连接合计限制并发数，满载时暂停读取。
+#[derive(Default)]
+struct Queries {
+    active: Mutex<usize>,
+    available: Condvar,
+}
+
+struct Permit<'a>(&'a Queries);
+
+impl Queries {
+    fn acquire(&self) -> Permit<'_> {
+        let mut count = self
+            .available
+            .wait_while(self.active.lock().unwrap(), |n| *n >= 16)
+            .unwrap();
+        *count += 1;
+        Permit(self)
+    }
+}
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        *self.0.active.lock().unwrap() -= 1;
+        self.0.available.notify_one();
+    }
+}
+
 struct Router {
     kernel_pid: u32,
     api_port: u16,
@@ -87,6 +117,9 @@ struct Router {
     ports: Ports,
     nodes: HashSet<String>,
     clients: AtomicUsize,
+    queries: Queries,
+    #[cfg(target_os = "macos")]
+    snapshot: Option<std::path::PathBuf>,
 }
 
 impl Router {
@@ -125,60 +158,109 @@ impl Router {
         Ok(socket)
     }
 
-    fn serve(&self, mut client: TcpStream, group: &str) -> Result<()> {
-        client.set_read_timeout(Some(Duration::from_secs(15)))?;
-        client.set_write_timeout(Some(Duration::from_secs(3)))?;
-        ensure_peer(self.kernel_pid, &client)?;
-        loop {
-            let mut size = [0; 2];
-            if let Err(e) = client.read_exact(&mut size) {
-                if matches!(
-                    e.kind(),
-                    ErrorKind::UnexpectedEof | ErrorKind::TimedOut | ErrorKind::WouldBlock
-                ) {
-                    return Ok(());
+    fn exchange(&self, port: u16, query: &[u8]) -> Result<Vec<u8>> {
+        let mut resolver = self.resolver(port)?;
+        resolver.write_all(&(query.len() as u16).to_be_bytes())?;
+        resolver.write_all(query)?;
+        let mut size = [0; 2];
+        resolver.read_exact(&mut size)?;
+        let mut response = vec![0; u16::from_be_bytes(size) as usize];
+        resolver.read_exact(&mut response)?;
+        ensure!(
+            response.len() >= 12 && response[..2] == query[..2],
+            "DNS 响应与查询不匹配"
+        );
+        Ok(response)
+    }
+
+    fn answer(&self, group: &str, query: &[u8]) -> Result<Vec<u8>> {
+        #[cfg(target_os = "macos")]
+        if group == crate::config::DIRECT_RETRY {
+            match retry::physical_answer(query, self.snapshot.as_deref()) {
+                Ok(Some(answer)) => return Ok(answer),
+                Ok(None) => {
+                    eprintln!("公网直连 DNS：当前网卡 DNS 暂时失败，改用配置的上游重试本次 A 查询");
+                    return self.exchange(self.ports.upstream, query);
                 }
-                return Err(e.into());
+                Err(error) => {
+                    // 企业和专用 DNS、无法确认归属的查询都只能交回当前网络。
+                    eprintln!("直连 DNS：{error:#}，沿用本地解析");
+                    return self.exchange(self.ports.uplink, query);
+                }
             }
-            let mut query = vec![0; u16::from_be_bytes(size) as usize];
-            ensure!(query.len() >= 12, "无效的 DNS 消息长度");
-            client.read_exact(&mut query)?;
-            // 一个查询读取一份活动组快照，包括 selected 指向另一组的情况。
-            let state = api_for_pid(self.kernel_pid, self.api_port, &self.secret, "group")?;
-            let groups = state["proxies"].as_array().context("控制端未返回出口组")?;
-            let mut current = group;
-            let mut seen = HashSet::new();
-            while !self.nodes.contains(current) {
-                ensure!(seen.insert(current), "出口组选择形成循环");
-                current = groups
-                    .iter()
-                    .find(|g| g["name"] == current)
-                    .and_then(|g| g["now"].as_str())
-                    .filter(|s| !s.is_empty())
-                    .with_context(|| format!("缺少出口组 {current} 的运行时选择"))?;
-            }
-            let port = if current == "direct" {
+        }
+        // 一个查询读取一份活动组快照，包括 selected 指向另一组的情况。
+        let state = api_for_pid(self.kernel_pid, self.api_port, &self.secret, "group")?;
+        let groups = state["proxies"].as_array().context("控制端未返回出口组")?;
+        let mut current = group;
+        let mut seen = HashSet::new();
+        while !self.nodes.contains(current) {
+            ensure!(seen.insert(current), "出口组选择形成循环");
+            current = groups
+                .iter()
+                .find(|g| g["name"] == current)
+                .and_then(|g| g["now"].as_str())
+                .filter(|s| !s.is_empty())
+                .with_context(|| format!("缺少出口组 {current} 的运行时选择"))?;
+        }
+        self.exchange(
+            if current == "direct" {
                 self.ports.uplink
             } else {
                 self.ports.upstream
-            };
-            let mut resolver = self.resolver(port)?;
-            resolver.write_all(&size)?;
-            resolver.write_all(&query)?;
-            resolver.read_exact(&mut size)?;
-            let mut response = vec![0; u16::from_be_bytes(size) as usize];
-            resolver.read_exact(&mut response)?;
-            ensure!(
-                response.len() >= 12 && response[..2] == query[..2],
-                "DNS 响应与查询不匹配"
-            );
-            client.write_all(&size)?;
-            client.write_all(&response)?;
-        }
+            },
+            query,
+        )
+    }
+
+    fn serve(&self, client: TcpStream, group: &str) -> Result<()> {
+        client.set_read_timeout(Some(Duration::from_secs(15)))?;
+        client.set_write_timeout(Some(Duration::from_secs(3)))?;
+        ensure_peer(self.kernel_pid, &client)?;
+        let mut reader = &client;
+        let writer = Mutex::new(&client);
+        thread::scope(|scope| {
+            loop {
+                let mut size = [0; 2];
+                if let Err(e) = reader.read_exact(&mut size) {
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::UnexpectedEof | ErrorKind::TimedOut | ErrorKind::WouldBlock
+                    ) {
+                        return Ok(());
+                    }
+                    return Err(e.into());
+                }
+                let mut query = vec![0; u16::from_be_bytes(size) as usize];
+                ensure!(query.len() >= 12, "无效的 DNS 消息长度");
+                reader.read_exact(&mut query)?;
+                let permit = self.queries.acquire();
+                let writer = &writer;
+                thread::Builder::new().spawn_scoped(scope, move || {
+                    let _permit = permit;
+                    let response = self.answer(group, &query).unwrap_or_else(|error| {
+                        // 单次失败只回复该 ID 的 SERVFAIL，保留同连接上其他在途查询。
+                        eprintln!("出口组 DNS：{error:#}");
+                        query[2] |= 0x80;
+                        query[3] = 0x82;
+                        query
+                    });
+                    // 只串行写入完整帧，允许不同消息按完成顺序返回。
+                    let mut socket = writer.lock().unwrap();
+                    if let Err(error) = socket
+                        .write_all(&(response.len() as u16).to_be_bytes())
+                        .and_then(|_| socket.write_all(&response))
+                    {
+                        eprintln!("写入 DNS 应答失败：{error}");
+                        let _ = socket.shutdown(Shutdown::Both);
+                    }
+                })?;
+            }
+        })
     }
 }
 
-pub(super) fn start(cfg: &Value) -> Result<()> {
+pub(super) fn start(cfg: &Value, config: &std::path::Path) -> Result<()> {
     let api = &cfg["experimental"]["clash_api"];
     let api_port = api["external_controller"]
         .as_str()
@@ -229,6 +311,10 @@ pub(super) fn start(cfg: &Value) -> Result<()> {
             .filter_map(|out| out["tag"].as_str().map(str::to_owned))
             .collect(),
         clients: AtomicUsize::new(0),
+        queries: Queries::default(),
+        #[cfg(target_os = "macos")]
+        snapshot: super::tun::managed_config(config)
+            .then(|| config.with_file_name("snapshot.json")),
     });
     for (group, listener) in listeners {
         let router = Arc::clone(&router);

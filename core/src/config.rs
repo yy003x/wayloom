@@ -1,3 +1,4 @@
+mod direct_dns;
 mod lan;
 mod lookup;
 mod rule_lists;
@@ -20,6 +21,7 @@ pub(crate) const PUBLISHED_SERVICE_RULES: &str =
 pub(crate) const TUN_V4: &str = "172.30.254.1";
 pub(crate) const TUN_V6: &str = "fd12:3456:789a::1";
 pub(crate) const SELECTOR_DNS: &str = "wayloom:selector:";
+pub(crate) const DIRECT_RETRY: &str = "direct:retry";
 // macOS 的独立测速进程必须按物理网卡向系统解析域名。Go 解析器可能读到 TUN 的 Fake-IP。
 pub(crate) const PROBE_DNS_PREFER_GO: bool = !cfg!(target_os = "macos");
 const REAL_IP_DOMAINS: &str = "wayloom:real-ip-domains";
@@ -797,6 +799,7 @@ impl Snapshot {
             dns_rules.extend(lan::dns_rules(&probe_names));
         }
         let mut uses_real_ip_domains = false;
+        let retry = direct_dns::Retry::new(p, &active_rules, prefer_go_for_uplink);
         if p.tun {
             let mut addresses = vec![format!("{TUN_V4}/30")];
             let mut excluded = vec!["127.0.0.0/8"];
@@ -816,6 +819,7 @@ impl Snapshot {
                 .filter_map(|r| {
                     Some((
                         r.domain_match()?,
+                        retry.condition(r),
                         if r.network.is_some() {
                             fallback
                         } else {
@@ -823,8 +827,8 @@ impl Snapshot {
                         },
                     ))
                 })
-                .chain((p.mode == RoutingMode::Global).then(|| (json!({}), fallback)));
-            for (mut rule, outbound) in domains {
+                .chain((p.mode == RoutingMode::Global).then(|| (json!({}), None, fallback)));
+            for (mut rule, retry_condition, outbound) in domains {
                 if !ipv6 {
                     let mut empty = rule.clone();
                     empty["query_type"] = json!(["AAAA"]);
@@ -855,6 +859,10 @@ impl Snapshot {
                 address["server"] = json!("mapped");
                 address["rewrite_ttl"] = json!(1);
                 dns_rules.push(address);
+                // 内核执行 resolve 时会跳过 Fake-IP。应用发来的地址查询仍由上面的映射处理。
+                if let Some(condition) = retry_condition {
+                    dns_rules.extend(direct_dns::lookup_rules(condition));
+                }
                 if p.mode.is_rule() {
                     // HTTPS/SVCB 等真实记录也遵循该域名的出口，以免引入另一线路的地址提示。
                     rule["action"] = json!("route");
@@ -878,6 +886,9 @@ impl Snapshot {
             .as_array_mut()
             .unwrap()
             .push(json!({"type":"local","tag":"uplink","prefer_go":prefer_go_for_uplink}));
+        if retry.enabled() {
+            selector_servers.insert(format!("{SELECTOR_DNS}{DIRECT_RETRY}"), "uplink");
+        }
         for (tag, initial) in selector_servers {
             let servers = dns["servers"].as_array_mut().unwrap();
             let mut transport = servers
@@ -947,17 +958,43 @@ impl Snapshot {
                         transport["inbound"] = json!("tun");
                     }
                     let mut conditions = vec![transport];
+                    let mut retry_names = Vec::new();
+                    let mut remote_names = Vec::new();
                     for later in &active_rules[index..] {
-                        if !require_lookup
-                            && applies(later)
+                        if !applies(later) {
+                            continue;
+                        }
+                        if lookup_dns == "uplink"
+                            && let Some(names) = retry.condition(later)
+                        {
+                            retry_names.push(names);
+                        }
+                        if (!require_lookup || (lookup_dns == "uplink" && retry.enabled()))
                             && !later.outbound.is_empty()
                             && (p.remote_outbound(&later.outbound)
                                 || p.switches_dns(&later.outbound))
                             && let Some(mut names) = later.domain_match()
                         {
                             names["invert"] = json!(true);
-                            conditions.push(names);
+                            if require_lookup {
+                                remote_names.push(names);
+                            } else {
+                                conditions.push(names);
+                            }
                         }
+                    }
+                    if !retry_names.is_empty() {
+                        // 首个需要地址的规则就必须能重试，解析后仍由原位置的地址规则决定出口。
+                        // 强制解析也要为代理域名保留原来的显式解析器。
+                        let mut scope = direct_dns::mapped(
+                            json!({"type":"logical","mode":"or","rules":retry_names}),
+                        );
+                        scope["rules"].as_array_mut().unwrap().extend(remote_names);
+                        let mut scoped = conditions.clone();
+                        scoped.push(scope.clone());
+                        rules.push(json!({"type":"logical","mode":"and","rules":scoped,"action":"resolve"}));
+                        scope["invert"] = json!(true);
+                        conditions.push(scope);
                     }
                     let mut lookup = if conditions.len() == 1 {
                         conditions.remove(0)
@@ -976,6 +1013,16 @@ impl Snapshot {
                 rules.push(lan::direct_rule(r));
                 continue;
             }
+            if let Some(condition) = retry.condition(r) {
+                // direct 自带的 domain_resolver 不经过 DNS 规则。仅在即将直连、尚未解析时查一次。
+                let mut lookup = direct_dns::mapped(condition);
+                lookup["rules"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"ip_cidr":["0.0.0.0/0","::/0"],"invert":true}));
+                lookup["action"] = json!("resolve");
+                rules.push(lookup);
+            }
             let mut v = serde_json::to_value(r)?;
             // 分类名称仅供配置面板展示，内核只接收匹配条件和动作。
             v.as_object_mut().unwrap().remove("label");
@@ -990,6 +1037,12 @@ impl Snapshot {
             .into_iter()
             .map(|tag: &String| crate::rule_data::definition(tag, cache_root))
             .collect::<Result<Vec<_>>>()?;
+        for &tag in &retry.sets {
+            definitions.push(crate::rule_data::definition(tag, cache_root)?);
+        }
+        if let Some(private) = retry.private_domains() {
+            definitions.push(private);
+        }
         if uses_real_ip_domains {
             let mut names = BTreeMap::new();
             for pattern in &p.real_ip_domains {

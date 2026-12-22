@@ -873,8 +873,9 @@ impl Controller {
         };
         let same_runtime = match old.as_ref().filter(|_| on && current_build) {
             Some(s) if s.profile.tun && new.profile.tun => {
-                // 可选的业务探测地址不影响内核，必检目标发生变化时仍需重新验收。
-                manager::match_runtime(new)?
+                // 企业地址还决定直连 DNS 保护范围，即使未设必测也不能复用旧快照。
+                s.profile.tun_checks.company_url == new.profile.tun_checks.company_url
+                    && manager::match_runtime(new)?
                     && s.profile
                         .tun_checks
                         .required_targets(s.profile.mode)

@@ -11,3 +11,4 @@ ipverse 使用 CC0 1.0，全文见 ipverse-LICENSE.txt。地区归属采用地�
 services/ 中的服务域名规则集与 geosite-cn.srs 使用同一 SagerNet 快照和 V2Fly 域名数据。
 安装包内置这些二进制快照；服务组与出口的映射由用户从 GitLab 导入 system-rules.json。可通过 scripts/package/update-rules.sh 从固定来源重新生成二进制快照。
 lookup/ 按 tags.txt 的顺序聚合上述固定快照中的原始二进制匹配规则，用于本地查询。
+lookup/retry-cn.srs 和 lookup/retry-overseas.srs 由同一快照的地区域名库派生，只保留明确域名和多级域名后缀，供 macOS 直连 DNS 重试使用。

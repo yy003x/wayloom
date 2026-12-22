@@ -159,6 +159,130 @@ fn mixed_and_tun_are_accepted_by_installed_kernel() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn direct_retry_is_limited_to_mapped_public_names_on_fixed_dns() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = example();
+    let mut doc = json!({"tun":true,"system_proxy":false,"mixed_port":2080,"api_port":2081,
+        "nodes":[{"tag":"node","server":"edge.example","port":1080}],
+        "lan_probe_domains":["printer.example"],"rules":[],
+        "internal_rules":[{"domain_suffix":["corp.aliyun.com"],"outbound":"direct"}],
+        "system_rules":[],"service_groups":{"Mainland":"direct","Overseas":"node"},"final":"node"});
+    doc["service_rules"] =
+        serde_json::from_str(include_str!("../../config/sing-box/system-rules.json")).unwrap();
+    let render = |s: &mut Snapshot, doc: &serde_json::Value| {
+        s.profile = serde_json::from_value(doc.clone()).unwrap();
+        s.render_in(dir.path()).unwrap()
+    };
+    let config = render(&mut s, &doc);
+    check_kernel(&config);
+    let dns = config["dns"]["rules"].as_array().unwrap();
+    let retry = "wayloom:selector:direct:retry";
+    let index = dns.iter().position(|r| r["server"] == retry).unwrap();
+    assert_eq!(dns[index - 3]["server"], "mapped");
+    assert_eq!(dns[index - 2]["action"], "evaluate");
+    assert_eq!(dns[index - 2]["server"], "uplink");
+    assert!(dns[index - 2].get("timeout").is_none());
+    assert_eq!(dns[index - 1]["action"], "respond");
+    assert_eq!(dns[index]["rules"][1]["query_type"], "A");
+    assert_eq!(dns[index]["disable_cache"], true);
+    let routes = config["route"]["rules"].as_array().unwrap();
+    let direct = routes
+        .iter()
+        .position(|r| r["outbound"] == "Mainland" && r["rule_set"] == json!(["geosite-builtin-cn"]))
+        .unwrap();
+    assert_eq!(routes[direct - 1]["action"], "resolve");
+    assert_eq!(routes[direct - 1]["rules"][0], dns[index]["rules"][0]);
+    assert_eq!(
+        dns[index]["rules"][0]["rules"][0],
+        json!({"inbound":"tun","rule_set":["retry-cn"]})
+    );
+    let excluded = &dns[index]["rules"][0]["rules"][1];
+    assert_eq!(excluded["invert"], true);
+    assert!(
+        excluded["rule_set"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("wayloom:local-only"))
+    );
+    let private = config["route"]["rule_set"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tag"] == "wayloom:local-only")
+        .unwrap();
+    assert_eq!(
+        private["rules"][0]["domain"],
+        json!(["edge.example", "printer.example"])
+    );
+    assert_eq!(
+        private["rules"][1]["domain_suffix"],
+        json!(["corp.aliyun.com"])
+    );
+    assert_eq!(dns.iter().filter(|r| r["server"] == retry).count(), 1);
+
+    for mode in ["network", "mixed", "proxy", "switchable"] {
+        let mut changed = doc.clone();
+        match mode {
+            "network" => changed["dns"] = json!({"type":"local"}),
+            "mixed" => changed["tun"] = json!(false),
+            "proxy" => changed["service_groups"]["Mainland"] = json!("node"),
+            _ => {
+                changed["groups"] =
+                    json!([{"tag":"auto","outbounds":["node","direct"],"selected":"direct"}]);
+                changed["service_groups"]["Mainland"] = json!("auto");
+            }
+        }
+        let cfg = render(&mut s, &changed);
+        assert!(
+            !cfg["dns"]["servers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["tag"] == retry),
+            "{mode}"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn first_address_lookup_splits_tun_retry_from_regular_uplink() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = example();
+    s.profile.tun = true;
+    s.profile.routes.system = serde_json::from_value(json!([
+        {"ip_cidr":["10.0.0.0/8"],"action":"reject"},
+        {"rule_set":["geosite-builtin-cn","geoip-builtin-cn"],"outbound":"direct"}
+    ]))
+    .unwrap();
+    let cfg = s.render_in(dir.path()).unwrap();
+    check_kernel(&cfg);
+    let rules = cfg["route"]["rules"].as_array().unwrap();
+    let address = rules.iter().position(|r| r["action"] == "reject").unwrap();
+    let lookups: Vec<_> = rules[..address]
+        .iter()
+        .filter(|r| r["action"] == "resolve")
+        .collect();
+    assert_eq!(lookups.len(), 4);
+    for (pair, network) in lookups.chunks_exact(2).zip(["tcp", "udp"]) {
+        assert_eq!(pair[0]["rules"][0]["network"], network);
+        assert_eq!(pair[0]["rules"][0], pair[1]["rules"][0]);
+        assert!(pair[0].get("server").is_none());
+        let mut scope = pair[0]["rules"][1].clone();
+        assert_eq!(
+            scope["rules"][0]["rules"][0]["rules"][0],
+            json!({"inbound":"tun","rule_set":["retry-cn"]})
+        );
+        scope["invert"] = json!(true);
+        assert_eq!(pair[1]["rules"][1], scope);
+        assert_eq!(pair[1]["server"], "uplink");
+    }
+    assert_eq!(rules[address + 1]["action"], "resolve");
+    assert_eq!(rules[address + 2]["outbound"], "direct");
+}
+
 #[test]
 fn network_dns_uses_the_physical_resolver_for_nodes_and_switchable_groups() {
     let mut s = example();

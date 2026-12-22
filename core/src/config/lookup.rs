@@ -511,6 +511,25 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn public_retry_sets_require_more_than_a_top_level_suffix() -> Result<()> {
+        let matches = |tag, host| -> Result<bool> {
+            let data = crate::rule_data::bundled_contents(tag).unwrap();
+            Ok(!kernel_hits(host, "binary", data)?.is_empty())
+        };
+        let unknown = "zz-not-in-geosite-data-unit999.cn";
+        assert!(matches("geosite-builtin-cn", unknown)?);
+        assert!(!matches("retry-cn", unknown)?);
+        assert!(matches("retry-cn", "www.10086.cn")?);
+        assert!(matches("retry-cn", "bailian.console.aliyun.com")?);
+        assert!(!matches(
+            "retry-overseas",
+            "zz-not-in-geosite-data-unit999.apple"
+        )?);
+        assert!(matches("retry-overseas", "www.google.com")?);
+        Ok(())
+    }
+
+    #[test]
     fn bundled_and_inline_destination_conditions_match_as_a_union() -> Result<()> {
         let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
         p.service_groups = None;

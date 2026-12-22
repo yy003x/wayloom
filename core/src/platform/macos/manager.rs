@@ -52,6 +52,7 @@ pub(super) enum Request<T> {
     Replace(T),
     MatchRuntime(T),
     SetCompanyProbe(Option<String>),
+    SetOptionalCompanyProbe(Option<String>),
     ReplaceWithProxy(T),
     RefreshNetwork,
     CheckNetwork,
@@ -450,17 +451,19 @@ impl ActiveTun {
     }
 
     // 只替换后台自己管理的源快照。原子换文件也让已排队的换网探测通过 inode 变化失效。
-    fn set_company_probe(&self, url: Option<String>) -> Result<()> {
+    fn set_company_probe(&self, url: Option<String>, required: bool) -> Result<()> {
         let source = self.source();
         let mut accepted: Snapshot = serde_json::from_reader(File::open(&source)?)?;
         let checks = &mut accepted.profile.tun_checks;
         if let Some(site) = &url {
             crate::validate_latency_url(site)?;
+        }
+        if required && url.is_some() {
             if !checks.required.iter().any(|name| name == "company") {
                 checks.required.push("company".into());
             }
         } else {
-            // 新企业没有地址时仅使旧验收项失效，个人配置里的必测偏好保持不变。
+            // 清空或改为选测时只撤销本次验收项，个人配置的必测偏好保持不变。
             checks.required.retain(|name| name != "company");
         }
         checks.company_url = url;
@@ -792,9 +795,10 @@ fn execute(
     let action = match &request {
         Request::Build => return installed_build(),
         Request::ProtocolVersion => return Ok(PROTOCOL_VERSION.into()),
-        Request::SetCompanyProbe(url) => {
+        Request::SetCompanyProbe(url) | Request::SetOptionalCompanyProbe(url) => {
             if let Some(config) = tun::installed_config()? {
-                ActiveTun::from_config(config)?.set_company_probe(url.clone())?;
+                let required = matches!(&request, Request::SetCompanyProbe(_));
+                ActiveTun::from_config(config)?.set_company_probe(url.clone(), required)?;
                 *recovery = NetworkRecovery::default();
             }
             return Ok(String::new());
@@ -1039,19 +1043,28 @@ mod tests {
         let snapshot = serde_json::json!({"profile": p, "secret": "a".repeat(32)});
         fs::write(&source, serde_json::to_vec(&snapshot)?)?;
         let old_file = File::open(&source)?;
-        active.set_company_probe(Some("https://b.test/".into()))?;
+        active.set_company_probe(Some("https://b.test/".into()), true)?;
         assert_ne!(old_file.metadata()?.ino(), source.metadata()?.ino());
         let read = || -> Result<Snapshot> { Ok(serde_json::from_reader(File::open(&source)?)?) };
         let updated = read()?;
         assert_eq!(updated.profile.tun_checks.company_url.as_deref(), Some("https://b.test/"));
         assert_eq!(updated.profile.tun_checks.required, p.tun_checks.required);
-        assert!(active.set_company_probe(Some("file:///invalid".into())).is_err());
-        active.set_company_probe(None)?;
+        assert!(active.set_company_probe(Some("file:///invalid".into()), false).is_err());
+        active.set_company_probe(None, true)?;
         let cleared = read()?;
         assert_eq!(cleared.profile.tun_checks.required, ["public"]);
         assert!(cleared.profile.tun_checks.company_url.is_none());
         assert_eq!(cleared.secret, updated.secret);
         cleared.profile.validate()?;
+        for host in ["optional-a.test", "optional-b.test"] {
+            let url = format!("https://{host}/");
+            active.set_company_probe(Some(url.clone()), false)?;
+            let checks = read()?.profile.tun_checks;
+            assert_eq!(checks.company_url, Some(url));
+            assert_eq!(checks.required, ["public"]);
+        }
+        active.set_company_probe(None, false)?;
+        assert!(read()?.profile.tun_checks.company_url.is_none());
         Ok(())
     }
 

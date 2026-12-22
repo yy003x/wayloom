@@ -21,6 +21,12 @@ macro_rules! service_data {
 
 pub(crate) fn bundled_contents(tag: &str) -> Option<&'static [u8]> {
     match tag {
+        "retry-cn" => Some(include_bytes!(
+            "../../config/sing-box/rules/lookup/retry-cn.srs"
+        )),
+        "retry-overseas" => Some(include_bytes!(
+            "../../config/sing-box/rules/lookup/retry-overseas.srs"
+        )),
         "geosite-builtin-cn" => Some(include_bytes!("../../config/sing-box/rules/geosite-cn.srs")),
         "geoip-builtin-cn" => Some(include_bytes!("../../config/sing-box/rules/geoip-cn.srs")),
         "geoip-builtin-overseas" => Some(include_bytes!(

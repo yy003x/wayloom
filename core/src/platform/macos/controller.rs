@@ -626,7 +626,8 @@ impl Controller {
         let mode = match op {
             "start" => ApplyMode::Start,
             "panel-start" | "panel-restart" => {
-                if p.tun && (!self.is_enabled()? || self.stop_record()?.is_some()) {
+                // 原启动项仍在磁盘时 is_enabled 也为真，不能据此认定 TUN 已启动。
+                if p.tun && (!tun::loaded()? || self.stop_record()?.is_some()) {
                     manager::install_for_app()?;
                 }
                 if op == "panel-restart" {

@@ -22,6 +22,7 @@ xcrun --sdk macosx swiftc -O -target arm64-apple-macos15.0 -parse-as-library -mo
     apps/macos/health/{types,tool,probe}.swift -o "$bundle/Helpers/wayloom-health"
 bash scripts/package/corplink.sh "$bundle/Resources/corplink"
 version=$("$bundle/Helpers/wayloom" --version)
+build=$(plutil -extract CFBundleVersion raw -o - packaging/macos/info.plist)
 plist="$bundle/Info.plist"
 plutil -create xml1 "$plist"
 plutil -insert CFBundleExecutable -string WayloomDesktop "$plist"
@@ -29,6 +30,7 @@ plutil -insert CFBundleIdentifier -string io.localproxy.shared-desktop "$plist"
 plutil -insert CFBundleName -string "Wayloom Desktop" "$plist"
 plutil -insert CFBundlePackageType -string APPL "$plist"
 plutil -insert CFBundleShortVersionString -string "${version#wayloom }" "$plist"
+plutil -insert CFBundleVersion -string "$build" "$plist"
 plutil -insert LSMinimumSystemVersion -string 15.0 "$plist"
 helper_hash=$(/usr/bin/shasum -a 256 < "$bundle/Helpers/wayloom")
 kernel_hash=$(/usr/bin/shasum -a 256 < "$bundle/Helpers/sing-box")

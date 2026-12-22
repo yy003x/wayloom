@@ -26,6 +26,7 @@ use std::{
 
 pub use super::bundled_service::run as run_bundled;
 mod migration;
+mod registration;
 pub(super) use migration::JOURNAL as MIGRATION_JOURNAL;
 pub use migration::migrate_legacy;
 pub(super) const ROOT: &str = "/private/var/db/io.wayloom.manager";
@@ -138,7 +139,19 @@ impl TunManager {
 impl Request<&Snapshot> {
     // 新配置和迁移验收始终发给 App 后台，旧协议仅用于管理已存在的 TUN。
     pub(super) fn call(self) -> Result<String> {
-        TunManager::Bundled.call(self)
+        let starts_kernel = matches!(
+            self,
+            Self::Start(_) | Self::Replace(_) | Self::ReplaceWithProxy(_) | Self::RefreshNetwork
+        );
+        let result = TunManager::Bundled.call(self);
+        // 有些签名约束在 launchd 首次尝试启动可执行文件时才会判定失败。
+        if starts_kernel
+            && result.is_err()
+            && let Err(reason) = registration::check()
+        {
+            return result.context(reason);
+        }
+        result
     }
 
     fn send(&self, mut socket: UnixStream, timeout: Duration) -> Result<String> {
@@ -162,28 +175,9 @@ fn digest(path: &Path) -> Result<String> {
     )
 }
 
-fn registration(action: &str) -> Result<()> {
-    let exe = std::env::current_exe()?;
-    let app = app_bundle(&exe).unwrap_or(Path::new("/Applications/Wayloom.app"));
-    ensure!(
-        app.join("Contents/Library/LaunchDaemons/io.wayloom.tun.plist")
-            .is_file(),
-        "请先安装支持 App 后台服务的 Wayloom.app"
-    );
-    let name = output(
-        Command::new("/usr/bin/plutil")
-            .args(["-extract", "CFBundleExecutable", "raw", "-o", "-", "--"])
-            .arg(app.join("Contents/Info.plist")),
-    )?;
-    output(
-        Command::new(app.join("Contents/MacOS").join(name)).args(["--background-services", action]),
-    )?;
-    Ok(())
-}
-
 fn installer(action: &str) -> Result<()> {
     if action != "uninstall" {
-        registration("register")?;
+        registration::register()?;
     }
     let mut cmd = Command::new("/usr/bin/osascript");
     cmd.args([
@@ -234,13 +228,13 @@ pub(crate) fn install_for_app() -> Result<()> {
 }
 
 pub(crate) fn update_if_installed() -> Result<bool> {
-    if !is_installed()? && Path::new(LEGACY).try_exists()? {
+    // 旧版启动约束可能已阻止管理服务运行。修复注册前不能依赖它的套接字。
+    if is_installed()? {
+        installer("update")?;
+    } else if Path::new(LEGACY).try_exists()? {
         installer("install")?;
-        return Ok(true);
-    }
-    match helper_status(None)? {
-        HelperStatus::Missing => return Ok(false),
-        _ => installer("update")?,
+    } else {
+        return Ok(false);
     }
     Ok(true)
 }
@@ -256,7 +250,7 @@ pub fn uninstall() -> Result<()> {
         installer("uninstall")?;
     }
     // App 注册早于管理员授权。取消授权或上次注销失败时，安装标记可能已经不存在。
-    registration("unregister")
+    registration::unregister()
 }
 
 pub(crate) fn ensure_installed() -> Result<()> {
@@ -315,6 +309,10 @@ pub(super) fn stop_pending_tun() -> Result<()> {
 }
 
 pub(crate) fn prepare_tun() -> Result<()> {
+    // 替换配置会先停掉现有内核，须在此之前确认新旧槽位共用的入口还能启动。
+    if is_installed()? {
+        registration::check()?;
+    }
     ensure_installed()?;
     // 只有显式安装或升级才请求授权，普通启停只通过已批准的套接字执行。
     ensure!(
@@ -411,6 +409,9 @@ pub fn helper_status(expected_build: Option<&str>) -> Result<HelperStatus> {
     }
     if !is_installed()? {
         return Ok(HelperStatus::Missing);
+    }
+    if expected_build.is_some() && registration::needs_update()? {
+        return Ok(HelperStatus::Update);
     }
     if !current_protocol()? {
         return Ok(HelperStatus::Update);

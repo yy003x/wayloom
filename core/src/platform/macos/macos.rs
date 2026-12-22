@@ -247,11 +247,15 @@ pub(crate) fn mixed_uses_launcher(config: &Path, work: &Path) -> Result<bool> {
 }
 
 pub(crate) fn job_loaded(label: &str) -> Result<bool> {
+    Ok(job_info(label)?.is_some())
+}
+
+pub(super) fn job_info(label: &str) -> Result<Option<String>> {
     let result = Command::new("/bin/launchctl")
         .args(["print", label])
         .output()?;
     if result.status.success() {
-        return Ok(true);
+        return Ok(Some(String::from_utf8(result.stdout)?));
     }
     let err = String::from_utf8_lossy(&result.stderr);
     ensure!(
@@ -259,7 +263,7 @@ pub(crate) fn job_loaded(label: &str) -> Result<bool> {
         "launchctl: {}",
         err.trim()
     );
-    Ok(false)
+    Ok(None)
 }
 fn mixed_plist(dir: &Path, work: &Path) -> Result<String> {
     let cfg = dir.join("runtime.json");

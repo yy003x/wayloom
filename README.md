@@ -6,7 +6,7 @@ Wayloom 是 macOS 和 Windows 上的桌面网络分流工具。它用 sing-box �
 
 **Windows 11 x64**。完整解压 `wayloom-windows-x64.zip`，打开 `Wayloom.exe`。[Windows 使用说明](packaging/windows/README.md)
 
-GitLab 提供当前正式版本及两个平台的 SHA-256 校验值。[GitLab 发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases)
+GitLab 发布页列出每个版本提供的安装包和 SHA-256 校验值。[v1.0.3 发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom/-/releases/v1.0.3)
 
 ## 安装和第一次连接
 

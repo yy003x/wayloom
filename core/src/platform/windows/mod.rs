@@ -219,7 +219,7 @@ impl Controller {
         ipv6: bool,
         loopback: &str,
         rules_path: &Path,
-    ) -> Result<Profile> {
+    ) -> Result<(Profile, String)> {
         let mut profile = self.profile()?;
         Self::overlay_corp(&mut profile, rules_path)?;
         // 用户代理设置由桌面进程单独保存和释放。内核只负责转发。
@@ -238,6 +238,7 @@ impl Controller {
         private_write(target, &serde_json::to_vec(&cfg)?)?;
         let mut active = snapshot.profile;
         active.system_proxy = system_proxy;
-        Ok(active)
+        let key = crate::proxy::session_key(&active, cfg)?;
+        Ok((active, key))
     }
 }

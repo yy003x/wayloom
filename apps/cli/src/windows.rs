@@ -160,14 +160,14 @@ fn run() -> Result<()> {
         }
         .prepare_corp_files(&input, Path::new(dir)),
         [
-            op @ ("render" | "render-context"),
+            op @ ("render" | "render-context" | "render-session"),
             profile,
             target,
             ipv6,
             loopback,
             extra @ ..,
         ] if extra.len() <= 1 => {
-            let active = Controller {
+            let (active, key) = Controller {
                 profile_path: PathBuf::from(profile),
             }
             .render_to(
@@ -182,6 +182,8 @@ fn run() -> Result<()> {
             )?;
             if *op == "render-context" {
                 println!("{}", serde_json::to_string(&active)?);
+            } else if *op == "render-session" {
+                println!("{}", serde_json::json!({"profile":active, "key":key, "dns":active.dns_upstream()}));
             }
             Ok(())
         }

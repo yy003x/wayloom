@@ -41,7 +41,7 @@ pub fn start(
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub fn activation_checks(profile: &crate::Profile) -> Vec<&str> {
     if !profile.tun {
         return Vec::new();
@@ -53,14 +53,47 @@ pub fn activation_checks(profile: &crate::Profile) -> Vec<&str> {
         .collect()
 }
 
+// Windows 宿主另行接管系统代理和 TUN 验收。随机生成的候选控制令牌不改变转发行为。
+#[cfg(any(windows, test))]
+pub(crate) fn session_key(profile: &crate::Profile, mut kernel: serde_json::Value) -> Result<String> {
+    kernel["experimental"]["clash_api"]["secret"].take();
+    Ok(crate::profile_revision(&serde_json::to_string(&(
+        kernel, profile.system_proxy, activation_checks(profile),
+    ))?))
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+    use crate::Snapshot;
     use serde_json::{Value, json};
     use std::{
         net::TcpListener,
         process::{Command, Stdio},
     };
+
+    #[test]
+    fn session_reuse_depends_on_rendered_config_and_required_checks() -> Result<()> {
+        let mut snapshot: Snapshot = serde_json::from_value(json!({
+            "profile":serde_json::from_str::<Value>(crate::config::DEFAULT_PROFILE)?,
+            "secret":"a".repeat(32)
+        }))?;
+        let key = |s: &Snapshot| session_key(&s.profile, s.render_config(false, None, "lo0")?);
+        let first = key(&snapshot)?;
+        snapshot.secret = "b".repeat(32);
+        snapshot.profile.tun_checks.company_url = Some("https://corp.example/".into());
+        assert_eq!(key(&snapshot)?, first);
+        snapshot.profile.system_proxy = true;
+        assert_ne!(key(&snapshot)?, first);
+        snapshot.profile.system_proxy = false;
+        snapshot.profile.mixed_port += 2;
+        assert_ne!(key(&snapshot)?, first);
+        snapshot.profile.tun = true;
+        let optional = key(&snapshot)?;
+        snapshot.profile.tun_checks.required.push("company".into());
+        assert_ne!(key(&snapshot)?, optional);
+        Ok(())
+    }
 
     #[test]
     fn accepts_live_kernel_version_and_releases_a_timed_out_start() -> Result<()> {

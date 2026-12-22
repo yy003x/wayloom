@@ -35,7 +35,7 @@ namespace Wayloom {
         Dictionary<string,object> active;
         object activeDns;
         int apiPort;
-        string token;
+        string token, activeKey;
         internal bool Running { get { return host!=null && !host.HasExited; } }
         internal static void Write(string path,string text) {
             string tmp = path+"."+Guid.NewGuid().ToString("N");
@@ -100,7 +100,7 @@ namespace Wayloom {
                 n.GetIPProperties().UnicastAddresses.Any(a=>a.Address.AddressFamily==AddressFamily.InterNetworkV6 && !a.Address.IsIPv6LinkLocal));
         }
         static string Render(string profile,string runtime,string secret,string rules=null,bool snapshot=false) {
-            var args=new List<string>{snapshot?"render-context":"render",profile,runtime,HasIPv6()?"true":"false",Loopback()};
+            var args=new List<string>{snapshot?"render-session":"render",profile,runtime,HasIPv6()?"true":"false",Loopback()};
             if(rules!=null) args.Add(rules);
             string context=Run(Helper,args.ToArray(),secret);
             Run(Kernel,new[]{"check","-c",runtime});
@@ -136,7 +136,7 @@ namespace Wayloom {
                     Write(CorpRules,File.ReadAllText(rules));
                     try {
                         if(updated!=previous) files.Save(updated);
-                        if(running) StartLocked(true);
+                        if(running) StartLocked(true,true);
                     } catch {
                         if(oldRules==null) File.Delete(CorpRules); else Write(CorpRules,oldRules);
                         files.Rollback();
@@ -174,7 +174,11 @@ namespace Wayloom {
         internal string ApplyDesktopImport(string request) {
             // 版本核对、内核校验和替换在同一锁内，防止其他会话覆盖已预览的配置。
             using(ProfileLock()) {
-                SaveLocked(new ProfileTransaction(),Candidate("import",request));
+                object refresh;
+                bool running=Running && Json.Deserialize<Dictionary<string,object>>(request).TryGetValue("refresh",out refresh)
+                    && Object.Equals(refresh,true);
+                SaveLocked(new ProfileTransaction(),Candidate("import",request),running);
+                if(running) return "订阅已刷新并应用";
                 return "配置已保存，启动后生效";
             }
         }
@@ -193,8 +197,14 @@ namespace Wayloom {
                 Render(candidate,check,Guid.NewGuid().ToString("N"),CorpRules);
                 files.Save(text);
                 if(restart) {
-                    try { StartLocked(true); }
-                    catch { files.Rollback(); throw; }
+                    try { StartLocked(true,true); }
+                    catch(Exception failed) {
+                        try { files.Rollback(); }
+                        catch(Exception recovery) {
+                            throw new AggregateException("应用失败，配置未完全还原",failed,recovery);
+                        }
+                        throw;
+                    }
                 }
             } finally { File.Delete(candidate); File.Delete(check); }
         }
@@ -219,7 +229,21 @@ namespace Wayloom {
         internal void Start(bool restart=false) {
             using(ProfileLock()) StartLocked(restart);
         }
-        void StartLocked(bool restart) {
+        bool CanReuse(Dictionary<string,object> profile,string key) {
+            if(!Running || active==null || activeKey!=key) return false;
+            if(Convert.ToBoolean(profile["tun"]) && ActiveTunInterface()==null) return false;
+            if(Convert.ToBoolean(profile["system_proxy"])) {
+                if(guard==null || guard.HasExited) return false;
+                ProxySettings.Verify(profile["mixed_port"].ToString());
+            }
+            try {
+                var response=Json.Deserialize<Dictionary<string,object>>(Get("http://127.0.0.1:"+apiPort+"/version",token));
+                object version;
+                return response!=null && response.TryGetValue("version",out version) && !String.IsNullOrEmpty(version as string);
+            }
+            catch(WebException) { return false; }
+        }
+        void StartLocked(bool restart,bool allowReuse=false) {
             DesktopSession.Phase("正在检查代理配置");
             if (Running && !restart) return;
             string runtime=Path.Combine(Service,"runtime.json");
@@ -227,21 +251,31 @@ namespace Wayloom {
             string nextToken=Guid.NewGuid().ToString("N");
             try {
                 // 新配置通过真实内核校验后才释放旧服务。恢复时使用原内核快照和原令牌。
-                var p=Json.Deserialize<Dictionary<string,object>>(Render(Profile,candidate,nextToken,snapshot:true));
+                var context=Json.Deserialize<Dictionary<string,object>>(Render(Profile,candidate,nextToken,snapshot:true));
+                var p=(Dictionary<string,object>)context["profile"];
+                string key=(string)context["key"];
                 if (Convert.ToBoolean(p["tun"]) && !new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
                     throw new InvalidOperationException("TUN 需要管理员权限。请退出 Wayloom，再右键 Wayloom.exe 选择“以管理员身份运行”。");
+                // 仅配置应用可复用内核。用户主动重启始终重新创建进程和控制会话。
+                if(allowReuse && CanReuse(p,key)) {
+                    DesktopSession.CheckCancellation();
+                    active=p;
+                    activeDns=context["dns"];
+                    return;
+                }
                 var previous=Running ? active : null;
                 string oldConfig=previous==null ? null : File.ReadAllText(runtime);
-                string oldToken=token;
+                string oldToken=token, oldKey=activeKey;
                 try {
                     DesktopSession.CheckCancellation();
                     Stop();
                     if(File.Exists(runtime)) File.Replace(candidate,runtime,null); else File.Move(candidate,runtime);
                     Launch(p,runtime,nextToken);
+                    activeKey=key;
                 } catch(Exception failed) {
                     DesktopSession.CheckCancellation();
                     if(previous!=null && host==null && guard==null) {
-                        try { Write(runtime,oldConfig); Launch(previous,runtime,oldToken); }
+                        try { Write(runtime,oldConfig); Launch(previous,runtime,oldToken); activeKey=oldKey; }
                         catch(Exception recovery) {
                             throw new IOException("新配置启动失败（"+failed.Message+"），恢复原配置也失败："+recovery.Message,recovery);
                         }
@@ -387,7 +421,7 @@ namespace Wayloom {
             if(code!=0) throw new IOException(err.Length==0?"后台异常退出 "+code:err);
         }
         internal void Stop() {
-            try { Close(ref guard,true); } finally { Close(ref host); active=null; activeDns=null; }
+            try { Close(ref guard,true); } finally { Close(ref host); active=null; activeDns=null; activeKey=null; }
         }
         internal void CheckExit() {
             if ((host!=null && host.HasExited) || (guard!=null && guard.HasExited)) Stop();

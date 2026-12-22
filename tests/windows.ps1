@@ -135,7 +135,7 @@ try {
         }
         $password = [Guid]::NewGuid().ToString('N')
         $data = "proxies:`n  - {name: desktop-import, type: socks5, server: 127.0.0.1, port: 17121, username: ci-user, password: $password}`nrules:`n  - MATCH,desktop-import"
-        $request = @{data=$data;template='original'}
+        $request = @{data=$data;template='original';url='https://subscription.example/nodes'}
         $preview = $request | ConvertTo-Json -Compress | & $cli desktop preview-import | ConvertFrom-Json
         if ($LASTEXITCODE -or $preview.nodes -ne 1 -or $preview.issues.Count) { throw '桌面导入预览失败' }
         $request.base = $preview.base
@@ -191,6 +191,28 @@ try {
                     if ($LASTEXITCODE -or $savedStrategy.selected -ne $changes.selected) { throw '单独切换全局出口未保存' }
                 }
             }
+            $sessionBefore = ('null' | & $cli desktop outlets | ConvertFrom-Json).revision
+            if ($LASTEXITCODE -or !$sessionBefore) { throw '无法读取当前代理会话' }
+            $doc = 'null' | & $cli desktop corp-rules-read | ConvertFrom-Json
+            if ($LASTEXITCODE -or !$doc.base) { throw '无法读取内网清单版本' }
+            $site = '{"domain_suffix":[],"ip_cidr":[],"tun_checks":{"company_url":"https://corp.test/"}}'
+            @{base=$doc.base;text=$site} | ConvertTo-Json -Compress | & $cli desktop corp-rules-save
+            if ($LASTEXITCODE) { throw '保存可选企业探测地址失败' }
+            $status = & $cli desktop status | ConvertFrom-Json
+            if ($LASTEXITCODE -or !$status.ready -or $status.tun_checks.company_url -ne 'https://corp.test/') { throw '可选探测地址未同步到运行状态' }
+            $sessionAfter = ('null' | & $cli desktop outlets | ConvertFrom-Json).revision
+            if ($LASTEXITCODE -or $sessionAfter -ne $sessionBefore) { throw '仅修改可选企业探测地址导致内核重启' }
+
+            $refresh = @{data=$data.Replace('17121','17122');refresh=$true;source_id=$desktopProfile.subscription.id}
+            $preview = $refresh | ConvertTo-Json -Compress | & $cli desktop preview-import | ConvertFrom-Json
+            if ($LASTEXITCODE -or !$preview.base -or $preview.issues.Count) { throw '运行中刷新订阅预览失败' }
+            $refresh.base = $preview.base
+            $refresh | ConvertTo-Json -Compress | & $cli desktop apply-import
+            if ($LASTEXITCODE -or (Get-Content $profilePath -Raw | ConvertFrom-Json).nodes[0].port -ne 17122) { throw '运行中订阅刷新未保存变更' }
+            $updated = ('null' | & $cli desktop outlets | ConvertFrom-Json).revision
+            if ($LASTEXITCODE -or !$updated -or $updated -eq $sessionAfter) { throw '节点端口变更后未切换到新代理会话' }
+            $status = & $cli desktop status | ConvertFrom-Json
+            if ($LASTEXITCODE -or !$status.ready) { throw '订阅刷新后代理未就绪' }
         } finally {
             & $cli desktop stop
             if ($null -ne $originalRules) { [IO.File]::WriteAllText($corpPath,$originalRules) }

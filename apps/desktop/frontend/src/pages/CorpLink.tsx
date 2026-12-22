@@ -1,73 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { Select } from '@mz-gui/ui-kit'
-import { action, describe } from '../api'
+import { action } from '../api'
+import { type Corp, corpLabels as labels, useCorpStatus } from '../components/CorpStatus'
 import { CorpRuleEditor } from './CorpRuleEditor'
 import { Icon } from '../components/Icon'
 import { SectionTitle, useDesk, useDraft } from '../components/Workspace'
 
-interface Corp {
-  state: string
-  can_start: boolean
-  configured: boolean
-  method: string
-  company: string
-  notice: string
-  auth?: string
-  container?: string
-  vm?: string
-}
-const labels: Record<string, string> = {
-  ready: '隧道已就绪',
-  pending: '等待本人授权',
-  failed: '登录失败',
-  connecting: '正在连接',
-  stopped: '已停止',
-  unconfigured: '尚未配置'
-}
 export default function CorpPage({ active }: { active: boolean }) {
   const { busy, perform, profile } = useDesk()
-  const [corp, setCorp] = useState<Corp>(),
-    [err, setErr] = useState(''),
-    [editing, setEditing] = useState(false)
+  const { corp, setCorp, err, refresh } = useCorpStatus(active)
+  const [editing, setEditing] = useState(false)
   const [company, setCompany] = useState(''),
     [method, setMethod] = useState('tps'),
     [username, setUsername] = useState(''),
     [password, setPassword] = useState('')
-  const pending = useRef<Promise<Corp> | null>(null)
-  const read = useCallback(() => {
-    if (!pending.current)
-      pending.current = action<Corp>('corp-status').finally(() => {
-        pending.current = null
-      })
-    return pending.current
-  }, [])
-  async function refresh() {
-    setCorp(await read())
-    setErr('')
-  }
-  useEffect(() => {
-    if (!active || busy) return
-    let live = true
-    let timer: number | undefined
-    async function poll() {
-      try {
-        const value = await read()
-        if (live) {
-          setCorp(value)
-          setErr('')
-        }
-      } catch (e) {
-        if (live) setErr(describe(e))
-      } finally {
-        if (live) timer = window.setTimeout(poll, 5000)
-      }
-    }
-    void poll()
-    return () => {
-      live = false
-      window.clearTimeout(timer)
-    }
-  }, [active, busy, read])
   const setup = editing || !corp?.configured
   useDraft('corp', !!(company || password || username || editing))
   function reset() {
@@ -174,6 +120,12 @@ export default function CorpPage({ active }: { active: boolean }) {
         </SectionTitle>
         {err && <p role="alert">{err}</p>}
         {corp?.notice && <p role="alert">{corp.notice}</p>}
+        {corp?.container === 'running' && corp.probe_count != null && (
+          <p>
+            {corp.probe_count === 0 ? '飞连容器未配置业务探测' : `飞连容器已配置 ${corp.probe_count} 个业务探测地址`}。
+            代理首页单独使用内网规则中的企业站点地址。
+          </p>
+        )}
         {setup && (
           <>
             <label className="field">

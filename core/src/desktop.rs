@@ -179,12 +179,17 @@ pub(crate) fn curl() -> Result<std::path::PathBuf> {
         Ok("/usr/bin/curl".into())
     }
 }
-pub(crate) fn command_input(command: &mut std::process::Command, input: &[u8]) -> Result<String> {
+pub(crate) fn command_output(command: &mut std::process::Command, input: &[u8]) -> Result<std::process::Output> {
     use std::io::Write;
     let mut file = crate::layout::tempfile()?;
     file.write_all(input)?;
     std::io::Seek::rewind(&mut file)?;
-    let result = command.stdin(file).output()?;
+    Ok(command.stdin(file).output()?)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn command_input(command: &mut std::process::Command, input: &[u8]) -> Result<String> {
+    let result = command_output(command, input)?;
     anyhow::ensure!(
         result.status.success(),
         "{}",

@@ -110,6 +110,9 @@ mod tests {
         let reopened = storage::open(home.path())?;
         let doc: Value = serde_json::from_str(reopened.initialize_corp_document()?["text"].as_str().unwrap())?;
         assert_eq!(doc["tun_checks"], list["tun_checks"]);
+        let desktop = reopened.desktop_profile()?;
+        assert_eq!(desktop["uses_corplink"], true);
+        assert_eq!(desktop["tun_checks"]["company_url"], doc["tun_checks"]["company_url"]);
         let active = reopened.snapshot(reopened.profile()?)?.profile;
         assert_eq!(json!(active.tun_checks.company_url), doc["tun_checks"]["company_url"]);
         let mut personal = reopened.profile()?;

@@ -4,6 +4,7 @@ import { action, call, describe, modes, states, type Status } from '../api'
 import { SectionTitle, useDesk } from '../components/Workspace'
 import { Icon, IconTile, type IconName, type Tone } from '../components/Icon'
 import { StatusDot } from '../components/Navigation'
+import { type Corp, corpLabels, useCorpStatus } from '../components/CorpStatus'
 
 function activeKernel(status?: Status) {
   return status?.state === 'running' || status?.state === 'local_only'
@@ -173,6 +174,63 @@ function Metric({
   )
 }
 
+function CorpOverview({ active, url }: { active: boolean; url?: string }) {
+  const { busy, navigate, perform } = useDesk()
+  const { corp, err, setCorp } = useCorpStatus(active)
+  const [probe, setProbe] = useState<{ url: string; result: string; failed: boolean }>()
+  const [retry, setRetry] = useState(0)
+  const status = err ? '状态未知' : corp ? corpLabels[corp.state] : '读取中'
+  const ready = !err && corp?.state === 'ready'
+  useEffect(() => {
+    setProbe(undefined)
+    if (!active || !url || !ready) return
+    let live = true
+    let timer: number | undefined
+    async function check(site: string) {
+      try {
+        const result = await action<string>('corp-probe', { url: site })
+        if (live) setProbe({ url: site, result, failed: false })
+      } catch (e) {
+        if (live) setProbe({ url: site, result: describe(e), failed: true })
+      } finally {
+        if (live) timer = window.setTimeout(() => check(site), 60000)
+      }
+    }
+    void check(url)
+    return () => {
+      live = false
+      window.clearTimeout(timer)
+    }
+  }, [active, ready, url, retry])
+  const current = ready && probe?.url === url ? probe : undefined
+  const canStart = corp?.can_start && corp.configured && !err
+  return (
+    <section className="corp-overview" aria-label="飞连出口">
+      <div className="row">
+        <IconTile name="buildings" tone="mint" />
+        <div>
+          <strong>飞连出口 · {status}</strong>
+          <p aria-live="polite" className={current?.failed || err ? 'error' : ''}>
+            {err || (!url ? '未配置企业探测地址' : !ready ? '企业站点未检测' :
+              current?.result || '正在探测企业站点…')}
+          </p>
+        </div>
+      </div>
+      <div className="actions">
+        {canStart && <button className="primary" disabled={busy} onClick={() => perform(async () => {
+          const state = await action<Corp>('corp-start')
+          setCorp(state)
+          return corpLabels[state.state]
+        })}>启动飞连</button>}
+        {current && <button disabled={busy} onClick={() => setRetry(value => value + 1)}>重新探测</button>}
+        <button disabled={busy} onClick={() => navigate('corp')}>
+          {corp?.state === 'pending' ? '前往授权' : '飞连内网'}
+        </button>
+      </div>
+    </section>
+  )
+}
+
 export function ProxyPage({ active }: { active: boolean }) {
   const {
     profile: p, status: s, helper, busy, perform, navigate, openConfig, closeTun, tunCloseProgress
@@ -219,6 +277,8 @@ export function ProxyPage({ active }: { active: boolean }) {
   return (
     <div className="proxy-page">
       <StatusHero />
+      {(p?.uses_corplink || p?.tun_checks?.company_url) &&
+        <CorpOverview active={active} url={p.tun_checks?.company_url} />}
       {p?.nodes.length === 0 && (
         <section className="onboarding">
           <SectionTitle

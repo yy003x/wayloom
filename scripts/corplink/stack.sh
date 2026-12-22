@@ -8,11 +8,15 @@ if [[ ${1:-} == status ]]; then
     check_original_container
     vm=$(profile_state)
     container=stopped
+    probe_count=null
     auth=
     if [[ $vm == Running ]]; then
         id=$(managed_id)
         if [[ -n $id ]]; then
-            container=$(dc inspect --format '{{.State.Status}}' "$id")
+            # 从实际容器读取生效的探测数量，地址及其他环境变量不传给桌面。
+            info=$(dc inspect --format '{{json .State.Status}} {{range .Config.Env}}{{if eq (index (split . "=") 0) "FEILIAN_PROBE_URLS"}}{{json .}}{{end}}{{end}}' "$id" |
+                jq -ers '[.[0], ((.[1] // "") | sub("^FEILIAN_PROBE_URLS=";"") | [scan("\\S+")] | length)] | @tsv')
+            read -r container probe_count <<<"$info"
             if [[ $container == running ]]; then auth=$(auth_state) || auth=connecting; fi
         fi
     fi
@@ -32,7 +36,8 @@ if [[ ${1:-} == status ]]; then
     fi
     if [[ -z $notice ]] && compgen -G "$settings/pending-passwords/*" >/dev/null; then notice='有待清理的旧飞连凭据，下次启动会重试。'; fi
     jq -cn --arg vm "$vm" --arg container "$container" --arg auth "$auth" --arg method "$method" --arg company "$company" --arg notice "$notice" \
-        --argjson configured "$configured" '{vm:$vm,container:$container,auth:$auth,configured:$configured,method:(if $method=="" then null else $method end),company:$company,notice:$notice}'
+        --argjson configured "$configured" --argjson probe_count "$probe_count" \
+        '{vm:$vm,container:$container,auth:$auth,configured:$configured,method:(if $method=="" then null else $method end),company:$company,notice:$notice,probe_count:$probe_count}'
     exit
 fi
 

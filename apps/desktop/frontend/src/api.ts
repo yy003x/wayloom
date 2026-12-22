@@ -50,6 +50,8 @@ export interface Profile {
   service_names: string[]
   service_outlets: string[]
   uses_shared_outlet: boolean
+  uses_corplink: boolean
+  tun_checks?: { company_url?: string }
   imported_service_rule_count: number | null
   service_entries: { name: string; label: string; tag: string; node: string | null; default_outlet: string | null; target: string | null; rules: Record<string, unknown>[] }[]
   rule_entries: Record<string, unknown>[]

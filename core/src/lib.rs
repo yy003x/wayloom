@@ -103,6 +103,7 @@ impl Controller {
             "service_names":p.service_names(), "local_rules":local_rules,
             "rule_revision":p.rule_revision()?, "personal_rule_count":effective.routes.personal.len(), "subscription":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|json!({"id":s.id,"updated":s.updated})),
             "platform":std::env::consts::OS,
+            "uses_corplink":effective.nodes.iter().any(|n| n.is_corplink()),
             "groups":p.groups.len(), "rules":effective.routes.ordered().count(),
             "subscription_id":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|&s.id)
         }))

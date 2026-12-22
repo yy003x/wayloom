@@ -1,12 +1,64 @@
-use crate::{
-    Controller,
-    desktop::{command_input, curl},
-};
+use crate::{Controller, desktop::curl};
+#[cfg(not(windows))]
+use crate::desktop::command_input;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::process::Command;
 
 const CORP_FILE: &str = "corplink-rules.json";
+
+fn probe_result(https: bool, exit: i32, timings: &str, trace: &str) -> Result<String> {
+    // curl 97 覆盖多种代理错误。仅在明确收到目标建连失败的应答时归因到目标。
+    if exit == 97 {
+        for line in trace
+            .lines()
+            .filter(|s| s.starts_with("* ") || s.starts_with("curl: (97) "))
+        {
+            let line = line.to_ascii_lowercase();
+            if line.contains("no authentication method was acceptable")
+                || line.contains("user was rejected by the socks5 server")
+                || line.contains("socks5 authentication failed")
+            {
+                bail!("飞连出口认证失败或没有可用的认证方式，请检查本机代理设置");
+            }
+            if line.contains("complete socks5 connection to ") {
+                bail!("飞连出口未能建立目标连接，请检查内网域名、访问权限和 TCP 端口");
+            }
+        }
+        bail!("飞连出口代理协商失败（curl 97），请检查本机代理设置");
+    }
+    let connected = trace.lines().any(|line| {
+        line.starts_with("* ")
+            && (line.contains("SOCKS5 request granted")
+                || line.contains("SSL connection timeout")
+                || line.contains("TLS handshake,"))
+    });
+    let mut values = timings.split_ascii_whitespace();
+    let code = values
+        .next()
+        .context("缺少 HTTP 探测结果")?
+        .parse::<u16>()?;
+    let tls = values.next().context("缺少 TLS 探测结果")?.parse::<f64>()? > 0.0;
+    let sent = values.next().context("缺少请求阶段信息")?.parse::<f64>()? > 0.0;
+    let transport = if https {
+        "TCP、TLS 成功"
+    } else {
+        "TCP 成功"
+    };
+    let reason = if exit == 28 { "超时" } else { "失败" };
+    match exit {
+        0 if (200..400).contains(&code) => Ok(format!("{transport}，HTTP {code}")),
+        0 => bail!("{transport}，HTTP {code}"),
+        7 => bail!("飞连本机出口连接失败，请检查飞连是否已启动"),
+        60 => bail!("TCP 成功，TLS 证书校验失败"),
+        _ if sent || tls => bail!("{transport}，HTTP 请求{reason}（curl {exit}）"),
+        _ if https && (connected || matches!(exit, 35 | 51 | 58 | 59 | 77)) => {
+            bail!("TCP 成功，TLS 握手{reason}（curl {exit}）")
+        }
+        _ if connected => bail!("TCP 成功，HTTP 请求{reason}（curl {exit}）"),
+        _ => bail!("飞连出口或目标 TCP 连接{reason}（curl {exit}）"),
+    }
+}
 
 fn corp_phase(state: &Value) -> Result<&'static str> {
     // macOS 可以单独运行 Colima；Windows 的专用 QEMU 虚拟机本身就是飞连运行环境。
@@ -157,10 +209,10 @@ impl Controller {
             crate::validate_latency_url(url)?;
             let input = format!("url = {}\n", serde_json::to_string(url)?);
             let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-            let code = command_input(
+            let output = crate::desktop::command_output(
                 Command::new(curl()?).args([
                     "-q",
-                    "-sS",
+                    "-sSv",
                     "--globoff",
                     "--head",
                     "--noproxy",
@@ -172,17 +224,20 @@ impl Controller {
                     "-o",
                     null,
                     "-w",
-                    "%{response_code}",
+                    "%{response_code} %{time_appconnect} %{time_pretransfer}",
                     "-K",
                     "-",
                 ]),
                 input.as_bytes(),
             )?;
-            ensure!(
-                (200..400).contains(&code.parse::<u16>()?),
-                "内网探测返回 HTTP {code}"
-            );
-            return Ok(json!(format!("HTTP {code}")));
+            // 只提取连接阶段，不将含地址、请求头或 Cookie 的 curl 跟踪信息传到界面。
+            let trace = String::from_utf8_lossy(&output.stderr);
+            return Ok(json!(probe_result(
+                url.starts_with("https://"),
+                output.status.code().context("内网探测已中断")?,
+                std::str::from_utf8(&output.stdout)?,
+                &trace,
+            )?));
         }
         if matches!(action, "corp-stop" | "corp-force-stop") {
             return Ok(json!(self.corp_platform(
@@ -499,6 +554,50 @@ impl crate::Profile {
 mod tests {
     use super::*;
     use crate::Profile;
+
+    #[test]
+    fn enterprise_probe_distinguishes_tls_from_http_and_connection_errors() -> Result<()> {
+        assert_eq!(
+            probe_result(true, 0, "302 0.45 0.46", "")?,
+            "TCP、TLS 成功，HTTP 302"
+        );
+        assert_eq!(
+            probe_result(false, 0, "200 0 0.1", "")?,
+            "TCP 成功，HTTP 200"
+        );
+        for (exit, timing, trace, phase) in [
+            (7, "000 0 0", "", "本机出口"),
+            (
+                97,
+                "",
+                "* No authentication method was acceptable.",
+                "认证失败",
+            ),
+            (
+                97,
+                "",
+                "curl: (97) User was rejected by the SOCKS5 server (1 1).",
+                "认证失败",
+            ),
+            (
+                97,
+                "",
+                "* cannot complete SOCKS5 connection to private.example. (5)",
+                "目标连接",
+            ),
+            (97, "", "* invalid version", "代理协商失败"),
+            (28, "000 0 0", "", "TCP 连接超时"),
+            (28, "000 0 0", "* SOCKS5 request granted", "TLS 握手超时"),
+            (60, "000 0 0", "", "证书校验失败"),
+            (28, "000 0.1 0.2", "", "HTTP 请求超时"),
+            (0, "503 0.1 0.2", "", "HTTP 503"),
+        ] {
+            let error = probe_result(true, exit, timing, trace).unwrap_err();
+            assert!(error.to_string().contains(phase), "{error}");
+            assert!(!error.to_string().contains("private.example"));
+        }
+        Ok(())
+    }
 
     #[test]
     fn corp_phase_distinguishes_a_running_vm_from_a_running_client() -> Result<()> {

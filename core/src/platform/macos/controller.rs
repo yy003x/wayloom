@@ -855,9 +855,12 @@ impl Controller {
         };
         let same_runtime = match old.as_ref().filter(|_| on && current_build) {
             Some(s) if s.profile.tun && new.profile.tun => {
+                // 可选的业务探测地址不影响内核，必检目标发生变化时仍需重新验收。
                 manager::match_runtime(new)?
-                    && serde_json::to_value(&s.profile.tun_checks)?
-                        == serde_json::to_value(&new.profile.tun_checks)?
+                    && s.profile
+                        .tun_checks
+                        .required_targets(s.profile.mode)
+                        .eq(new.profile.tun_checks.required_targets(new.profile.mode))
             }
             Some(s) if !s.profile.tun && !new.profile.tun => self.mixed_runtime_matches(new)?,
             _ => false,

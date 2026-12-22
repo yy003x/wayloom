@@ -1,20 +1,20 @@
 import { useState } from 'react'
 import { Select } from '@mz-gui/ui-kit'
 import { action } from '../api'
-import { type Corp, corpLabels as labels, useCorpStatus } from '../components/CorpStatus'
+import { type Corp, corpLabels as labels } from '../components/CorpStatus'
 import { CorpRuleEditor } from './CorpRuleEditor'
 import { Icon } from '../components/Icon'
 import { SectionTitle, useDesk, useDraft } from '../components/Workspace'
 
 export default function CorpPage({ active }: { active: boolean }) {
-  const { busy, perform, profile } = useDesk()
-  const { corp, setCorp, err, refresh } = useCorpStatus(active)
+  const { busy, perform, profile, corpStatus } = useDesk()
+  const { corp, setCorp, phase, err, lastRead } = corpStatus
   const [editing, setEditing] = useState(false)
   const [company, setCompany] = useState(''),
     [method, setMethod] = useState('tps'),
     [username, setUsername] = useState(''),
     [password, setPassword] = useState('')
-  const setup = editing || !corp?.configured
+  const setup = editing || corp?.configured === false
   useDraft('corp', !!(company || password || username || editing))
   function reset() {
     setCompany('')
@@ -33,16 +33,16 @@ export default function CorpPage({ active }: { active: boolean }) {
       setCorp(state)
       reset()
       return labels[state.state]
-    })
+    }, true)
   const instructions: Record<string, string> = {
     ready: '本机 127.0.0.1:1080 已可用于公司内网分流',
     pending: '在浏览器完成本人授权后会自动进入就绪状态',
     failed: '请点「更换企业或登录方式」核对凭据或改用飞书授权',
     connecting: '正在等待隧道握手',
     stopped: '启动后提供 SOCKS5 1080 出口',
-    unconfigured: '输入企业识别码，选择登录方式'
+    unconfigured: '输入企业识别码，选择登录方式',
+    unknown: '暂时无法确认飞连状态'
   }
-  const phase = corp?.state || ''
   const startLabel = corp && !corp.can_start
     ? (phase === 'ready' ? '飞连已启动' : labels[phase])
     : '启动飞连'
@@ -70,6 +70,7 @@ export default function CorpPage({ active }: { active: boolean }) {
             {profile && <span>· {profile.platform === 'windows' ? 'QEMU' : 'Docker'}</span>}
           </div>
           <h2>{instructions[phase] || '正在查询飞连状态'}</h2>
+          {lastRead && <small>上次成功读取 · {lastRead}</small>}
           <div className="actions">
             <div className="hero-pill">
               <Icon name="globe2" />
@@ -95,7 +96,7 @@ export default function CorpPage({ active }: { active: boolean }) {
           {[
             [profile?.platform === 'windows' ? 'QEMU 虚拟机' : 'Colima 虚拟机', corp.vm],
             ['飞连容器', corp.container],
-            ['飞连登录', labels[phase]]
+            ['飞连登录', phase === 'ready' ? '已登录' : labels[phase]]
           ].map(
             ([name, value]) =>
               value && (
@@ -114,12 +115,13 @@ export default function CorpPage({ active }: { active: boolean }) {
           icon="buildings"
           tone="mint"
         >
-          <button disabled={busy} onClick={() => perform(refresh)}>
+          <button disabled={busy} onClick={() => void corpStatus.refresh()}>
             刷新状态
           </button>
         </SectionTitle>
         {err && <p role="alert">{err}</p>}
         {corp?.notice && <p role="alert">{corp.notice}</p>}
+        {corp?.probe_error && <p role="alert">{corp.probe_error}</p>}
         {corp?.container === 'running' && corp.probe_count != null && (
           <p>
             {corp.probe_count === 0 ? '飞连容器未配置业务探测' : `飞连容器已配置 ${corp.probe_count} 个业务探测地址`}。
@@ -195,18 +197,13 @@ export default function CorpPage({ active }: { active: boolean }) {
           )}
           <button
             disabled={busy}
-            onClick={() =>
-              perform(async () => {
-                const msg = await action<string>('corp-stop')
-                await refresh()
-                return msg
-              })
-            }
+            onClick={() => perform(() => action<string>('corp-stop'))}
           >
             停止飞连
           </button>
           {corp?.configured && !editing && (
             <button
+              disabled={busy}
               onClick={() => {
                 setCompany(corp.company)
                 setMethod(corp.method)
@@ -225,6 +222,7 @@ export default function CorpPage({ active }: { active: boolean }) {
       </section>
       <CorpRuleEditor
         active={active}
+        company={corp?.company}
         viaCorp={corp?.state === 'ready'}
       />
     </>

@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useReducer, useState } from 'react'
 import { action, describe } from '../api'
-import { useDesk } from './Workspace'
 
 export interface Corp {
   state: string
@@ -12,6 +11,8 @@ export interface Corp {
   auth?: string
   container?: string
   probe_count?: number | null
+  company_url?: string | null
+  probe_error?: string
   vm?: string
 }
 export const corpLabels: Record<string, string> = {
@@ -20,27 +21,22 @@ export const corpLabels: Record<string, string> = {
   failed: '登录失败',
   connecting: '正在连接',
   stopped: '已停止',
-  unconfigured: '尚未配置'
+  unconfigured: '尚未配置',
+  unknown: '状态未知'
 }
-export function useCorpStatus(active: boolean) {
-  const { busy } = useDesk()
-  const [corp, setCorp] = useState<Corp>()
+export function useCorpStatus(active: boolean, busy: boolean) {
+  const [corp, setState] = useState<Corp>()
   const [err, setErr] = useState('')
-  const pending = useRef<Promise<Corp> | null>(null)
-  const read = useCallback(() => {
-    if (!pending.current)
-      pending.current = action<Corp>('corp-status').finally(() => {
-        pending.current = null
-      })
-    return pending.current
-  }, [])
-  async function refresh() {
-    setCorp(await read())
+  const [lastRead, setLastRead] = useState('')
+  const [request, refresh] = useReducer((id: number) => id + 1, 0)
+  const setCorp = useCallback((next: Corp) => {
+    setState(next)
+    setLastRead(new Date().toLocaleTimeString())
     setErr('')
-  }
+  }, [])
   useEffect(() => {
     if (!active) {
-      setCorp(undefined)
+      setState(undefined)
       setErr('')
       return
     }
@@ -49,15 +45,16 @@ export function useCorpStatus(active: boolean) {
     let timer: number | undefined
     async function poll() {
       try {
-        const value = await read()
-        if (live) {
-          setCorp(value)
-          setErr('')
-        }
+        const next = await action<Corp>('corp-status')
+        if (!live) return
+        setCorp(next)
+        const connecting = next.state === 'connecting' || next.state === 'pending'
+        timer = window.setTimeout(poll, connecting ? 3000 : 30000)
       } catch (e) {
-        if (live) setErr(describe(e))
-      } finally {
-        if (live) timer = window.setTimeout(poll, 5000)
+        if (!live) return
+        setState(undefined)
+        setErr(describe(e))
+        timer = window.setTimeout(poll, 5000)
       }
     }
     void poll()
@@ -65,6 +62,7 @@ export function useCorpStatus(active: boolean) {
       live = false
       window.clearTimeout(timer)
     }
-  }, [active, busy, read])
-  return { corp, setCorp, err, refresh }
+  }, [active, busy, request, setCorp])
+  const phase = err ? 'unknown' : corp?.state || ''
+  return { corp, setCorp, phase, err, lastRead, refresh }
 }

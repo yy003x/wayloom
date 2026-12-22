@@ -11,6 +11,7 @@ const labels = {
 type Field = keyof typeof labels
 type Rules = Record<Field, string[]> & { tun_checks?: { company_url: string } }
 interface RuleDocument {
+  company?: string | null
   text: string
   base: string
   path: string
@@ -66,10 +67,11 @@ function changes(before: Rules, after: Rules) {
 
 type CorpRuleEditorProps = {
   active: boolean
+  company?: string
   viaCorp: boolean
 }
 
-export function CorpRuleEditor({ active, viaCorp }: CorpRuleEditorProps) {
+export function CorpRuleEditor({ active, viaCorp, company }: CorpRuleEditorProps) {
   const { busy, perform } = useDesk()
   const [doc, setDoc] = useState<RuleDocument>()
   const [text, setText] = useState('')
@@ -96,7 +98,8 @@ export function CorpRuleEditor({ active, viaCorp }: CorpRuleEditorProps) {
     void read().then(value => { if (live && !editing.current) load(value) })
       .catch(e => { if (live) setError(describe(e)) })
     return () => { live = false }
-  }, [active])
+  }, [active, company])
+  const changedCompany = !!doc && company !== undefined && (doc.company || '') !== company
   const draft = formRules(text)
   const parsed = incoming || draft
   const saved = doc && formRules(doc.text)
@@ -134,6 +137,7 @@ export function CorpRuleEditor({ active, viaCorp }: CorpRuleEditorProps) {
         : doc?.path || 'corplink-rules.json'
     } />
     {error && <p role="alert">{error}</p>}
+    {changedCompany && <p role="alert">飞连企业已切换。请保留需要的草稿内容，再重新读取当前企业的清单。</p>}
     {!doc ? <button disabled={busy} onClick={() => perform(async () => load(await read()))}>重新读取规则</button> : <>
       <div className="actions">
         <button disabled={busy} onClick={() => perform(() => preview(call<string>('FetchCorpRules', viaCorp)))}>从 GitLab 导入</button>
@@ -178,9 +182,9 @@ export function CorpRuleEditor({ active, viaCorp }: CorpRuleEditorProps) {
           }} />
       </label>}
       <div className="actions">
-        <button disabled={busy || !viaCorp || !parsed?.tun_checks?.company_url}
-          onClick={() => perform(() => action<string>('corp-probe', { url: parsed?.tun_checks?.company_url }))}>通过飞连测试</button>
-        <button className="primary" disabled={busy || (!dirty && !incoming && doc.exists)} onClick={save}>保存并应用</button>
+        <button disabled={busy || changedCompany || !viaCorp || !parsed?.tun_checks?.company_url}
+          onClick={() => perform(() => action<string>('corp-probe', { company, url: parsed?.tun_checks?.company_url }))}>通过飞连测试</button>
+        <button className="primary" disabled={busy || changedCompany || (!dirty && !incoming && doc.exists)} onClick={save}>保存并应用</button>
         <button disabled={busy} onClick={() => perform(async () => load(await read()))}>{dirty || incoming ? '放弃草稿并重新读取' : '重新读取'}</button>
       </div>
       {saved && fields.some(k => saved[k].length) && <div className="actions">

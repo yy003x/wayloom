@@ -3,6 +3,7 @@ import { Dialog } from '@mz-gui/ui-kit'
 import { IconTile, type IconName, type Tone } from './Icon'
 import type { Page } from './Navigation'
 import type { Preferences, Profile, Status } from '../api'
+import type { useCorpStatus } from './CorpStatus'
 
 export type ConfigView = 'overview' | 'editor' | 'import'
 export type EditorMode = 'form' | 'json'
@@ -20,6 +21,7 @@ export interface Workspace {
   openConfig: (view: ConfigView | 'json', collection?: Collection, node?: NodeEditorTarget) => void
   profile?: Profile
   status?: Status
+  corpStatus: ReturnType<typeof useCorpStatus>
   prefs: Preferences
   busy: boolean
   closeTun: () => Promise<void>

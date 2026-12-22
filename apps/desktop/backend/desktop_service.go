@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,6 +41,42 @@ func (s *DesktopService) CopyText(value string) error {
 
 func (s *DesktopService) GetProfile(ctx context.Context) (json.RawMessage, error) {
 	return s.run(ctx, "profile", nil)
+}
+
+type ProfileSnapshot struct {
+	Stamp   string          `json:"stamp"`
+	Profile json.RawMessage `json:"profile,omitempty"`
+}
+
+// 仅检查三份配置的文件信息。内容解析、合并和修订号仍由 Rust 负责。
+func profileStamp(dir string) (string, error) {
+	var stamp strings.Builder
+	for _, name := range []string{"profile.json", "system-rules.json", "corplink-rules.json"} {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			stamp.WriteString("-/")
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&stamp, "%d-%d/", info.Size(), info.ModTime().UnixNano())
+	}
+	return stamp.String(), nil
+}
+
+func (s *DesktopService) ReadProfile(ctx context.Context, previous string) (ProfileSnapshot, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ProfileSnapshot{}, err
+	}
+	// 使用读取前的标记，读取过程中发生的修改在下一轮仍会被发现。
+	stamp, err := profileStamp(filepath.Join(home, ".wayloom", "config"))
+	if err != nil || stamp == previous {
+		return ProfileSnapshot{Stamp: stamp}, err
+	}
+	data, err := s.GetProfile(ctx)
+	return ProfileSnapshot{Stamp: stamp, Profile: data}, err
 }
 
 func (s *DesktopService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {

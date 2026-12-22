@@ -4,7 +4,7 @@ import { action, call, describe, modes, states, type Status } from '../api'
 import { SectionTitle, useDesk } from '../components/Workspace'
 import { Icon, IconTile, type IconName, type Tone } from '../components/Icon'
 import { StatusDot } from '../components/Navigation'
-import { type Corp, corpLabels, useCorpStatus } from '../components/CorpStatus'
+import { type Corp, corpLabels } from '../components/CorpStatus'
 
 function activeKernel(status?: Status) {
   return status?.state === 'running' || status?.state === 'local_only'
@@ -174,35 +174,37 @@ function Metric({
   )
 }
 
-function CorpOverview({ active, url }: { active: boolean; url?: string }) {
-  const { busy, navigate, perform } = useDesk()
-  const { corp, err, setCorp } = useCorpStatus(active)
-  const [probe, setProbe] = useState<{ url: string; result: string; failed: boolean }>()
+function CorpOverview({ active }: { active: boolean }) {
+  const { busy, navigate, perform, corpStatus } = useDesk()
+  const { corp, err, setCorp, phase, lastRead } = corpStatus
+  const url = corp?.company_url
+  const company = corp?.company
+  const [probe, setProbe] = useState<{ company: string; url: string; result: string; failed: boolean }>()
   const [retry, setRetry] = useState(0)
-  const status = err ? '状态未知' : corp ? corpLabels[corp.state] : '读取中'
-  const ready = !err && corp?.state === 'ready'
+  const status = corpLabels[phase] || '读取中'
+  const ready = phase === 'ready'
   useEffect(() => {
     setProbe(undefined)
-    if (!active || !url || !ready) return
+    if (!active || !url || !company || !ready) return
     let live = true
     let timer: number | undefined
-    async function check(site: string) {
+    async function check(site: string, owner: string) {
       try {
-        const result = await action<string>('corp-probe', { url: site })
-        if (live) setProbe({ url: site, result, failed: false })
+        const result = await action<string>('corp-probe', { company: owner, url: site, automatic: true })
+        if (live) setProbe({ company: owner, url: site, result, failed: false })
       } catch (e) {
-        if (live) setProbe({ url: site, result: describe(e), failed: true })
+        if (live) setProbe({ company: owner, url: site, result: describe(e), failed: true })
       } finally {
-        if (live) timer = window.setTimeout(() => check(site), 60000)
+        if (live) timer = window.setTimeout(() => check(site, owner), 60000)
       }
     }
-    void check(url)
+    void check(url, company)
     return () => {
       live = false
       window.clearTimeout(timer)
     }
-  }, [active, ready, url, retry])
-  const current = ready && probe?.url === url ? probe : undefined
+  }, [active, ready, company, url, retry])
+  const current = ready && probe?.company === company && probe?.url === url ? probe : undefined
   const canStart = corp?.can_start && corp.configured && !err
   return (
     <section className="corp-overview" aria-label="飞连出口">
@@ -210,13 +212,15 @@ function CorpOverview({ active, url }: { active: boolean; url?: string }) {
         <IconTile name="buildings" tone="mint" />
         <div>
           <strong>飞连出口 · {status}</strong>
-          <p aria-live="polite" className={current?.failed || err ? 'error' : ''}>
-            {err || (!url ? '未配置企业探测地址' : !ready ? '企业站点未检测' :
+          <p aria-live="polite" className={current?.failed || err || corp?.probe_error ? 'error' : ''}>
+            {err || corp?.probe_error || (!ready ? '企业站点未检测' : !url ? '未配置企业探测地址' :
               current?.result || '正在探测企业站点…')}
           </p>
+          {lastRead && <small>上次成功读取 · {lastRead}</small>}
         </div>
       </div>
       <div className="actions">
+        {err && <button disabled={busy} onClick={() => void corpStatus.refresh()}>刷新状态</button>}
         {canStart && <button className="primary" disabled={busy} onClick={() => perform(async () => {
           const state = await action<Corp>('corp-start')
           setCorp(state)
@@ -277,8 +281,8 @@ export function ProxyPage({ active }: { active: boolean }) {
   return (
     <div className="proxy-page">
       <StatusHero />
-      {(p?.uses_corplink || p?.tun_checks?.company_url) &&
-        <CorpOverview active={active} url={p.tun_checks?.company_url} />}
+      {(p?.uses_corplink || p?.tun_checks?.company_url || p?.probe_error) &&
+        <CorpOverview active={active} />}
       {p?.nodes.length === 0 && (
         <section className="onboarding">
           <SectionTitle

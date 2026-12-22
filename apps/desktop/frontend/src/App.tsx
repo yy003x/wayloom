@@ -3,6 +3,7 @@ import { ThemeProvider } from '@mz-gui/ui-kit'
 import { action, call, describe, tunCloseResult, type Preferences, type Profile, type Status } from './api'
 import { Context, type Collection, type ConfigView, type EditorMode, type NodeEditorTarget, type RulesView } from './components/Workspace'
 import { ModePage } from './pages/Profile'
+import { useCorpStatus } from './components/CorpStatus'
 import { SettingsPage } from './pages/Settings'
 import { ProxyPage, ProxyActions } from './pages/Proxy'
 import { pages, Sidebar, type Page } from './components/Navigation'
@@ -117,6 +118,21 @@ export default function App() {
   const active = useRef(false),
     drafts = useRef(new Set<string>()),
     daily = useRef(false)
+  const profileStamp = useRef('')
+  const showCorp = !!(profile?.uses_corplink || profile?.tun_checks?.company_url || profile?.probe_error)
+  const corpStatus = useCorpStatus(visible && (page === 'corp' || (page === 'proxy' && showCorp)), busy)
+  const profileRead = useRef(0)
+  const readProfile = useCallback(async (force = false) => {
+    const id = ++profileRead.current
+    const result = await call<{ stamp: string; profile?: Profile }>('ReadProfile', force ? '' : profileStamp.current)
+    if (id !== profileRead.current || (!force && active.current)) return
+    if (result.profile) {
+      const next = result.profile
+      setProfile(old => old?.revision === next.revision && old.rule_revision === next.rule_revision &&
+        old.probe_error === next.probe_error ? old : next)
+      profileStamp.current = result.stamp
+    }
+  }, [])
   const setDraft = useCallback((id: string, value: boolean) => {
     if (value) {
       drafts.current.add(id)
@@ -126,9 +142,9 @@ export default function App() {
   }, [])
   const reload = useCallback(async () => {
     const values = await Promise.allSettled([
-      call<Profile>('GetProfile')
-        .then(setProfile)
+      readProfile(true)
         .catch((e) => {
+          profileStamp.current = ''
           if (!drafts.current.size) setProfile(undefined)
           throw e
         }),
@@ -151,7 +167,7 @@ export default function App() {
     if (status.status === 'rejected' || errors.length)
       throw new Error(errors.map((v) => describe(v.reason)).join(' · '))
     return status.value
-  }, [])
+  }, [readProfile])
   const perform = useCallback(
     async (op: () => Promise<unknown>, refresh = false) => {
       if (active.current) return
@@ -265,10 +281,7 @@ export default function App() {
       if (active.current || reading) return
       reading = true
       try {
-        const next = await call<Profile>('GetProfile')
-        if (live) setProfile((old) =>
-          old?.revision === next.revision && old.rule_revision === next.rule_revision ? old : next
-        )
+        await readProfile()
       } catch (e) {
         if (live) setError(describe(e))
       } finally {
@@ -281,7 +294,7 @@ export default function App() {
       live = false
       window.clearInterval(timer)
     }
-  }, [visible])
+  }, [visible, readProfile])
   useEffect(() => {
     if (!dirty && !busy) setQuitPending(false)
     void call('SetActivity', dirty, busy).catch((e) => setError(describe(e)))
@@ -299,7 +312,7 @@ export default function App() {
       } catch (e) {
         if (live) setHelper(describe(e))
       } finally {
-        if (live) timer = window.setTimeout(read, 30000)
+        if (live) timer = window.setTimeout(read, 120000)
       }
     }
     void read()
@@ -325,6 +338,7 @@ export default function App() {
       <Context.Provider
         value={{
           profile,
+          corpStatus,
           status,
           prefs,
           busy,

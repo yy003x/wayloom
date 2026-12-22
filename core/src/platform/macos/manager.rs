@@ -249,10 +249,10 @@ pub(super) fn is_installed() -> Result<bool> {
 }
 
 pub fn uninstall() -> Result<()> {
-    if is_installed()? {
+    ensure!(!tun::bundled_registered()?, "请先关闭 TUN 再卸载后台服务");
+    // 安装可能只创建了受保护的版本目录，管理员脚本还会复核所有者和系统代理租约。
+    if is_installed()? || Path::new(ROOT).try_exists()? {
         installer("uninstall")?;
-    } else {
-        ensure!(!tun::bundled_registered()?, "请先关闭 TUN 再卸载后台服务");
     }
     // App 注册早于管理员授权。取消授权或上次注销失败时，安装标记可能已经不存在。
     registration("unregister")

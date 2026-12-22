@@ -6,6 +6,7 @@
 int WayloomServiceRegistration(const char *action) {
     @autoreleasepool {
         BOOL remove = strcmp(action, "unregister") == 0;
+        int failures = 0;
         if (!remove && strcmp(action, "register") != 0) return 2;
         for (NSString *name in @[@"io.wayloom.manager.plist", @"io.wayloom.tun.plist"]) {
             SMAppService *service = [SMAppService daemonServiceWithPlistName:name];
@@ -14,7 +15,10 @@ int WayloomServiceRegistration(const char *action) {
             if (!remove && status == SMAppServiceStatusEnabled) continue;
             NSError *error = nil;
             if (remove) {
-                if ([service unregisterAndReturnError:&error]) continue;
+                [service unregisterAndReturnError:&error];
+                // 授权中断后可能只注册了一项。每项独立核对，失败也继续处理另一项。
+                status = service.status;
+                if (status == SMAppServiceStatusNotRegistered || status == SMAppServiceStatusNotFound) continue;
             } else {
                 if (status != SMAppServiceStatusRequiresApproval) {
                     [service registerAndReturnError:&error];
@@ -28,8 +32,9 @@ int WayloomServiceRegistration(const char *action) {
             }
             fprintf(stderr, "%s: %s (status %ld)\n", name.UTF8String,
                     error.localizedDescription.UTF8String ?: "服务注册状态异常", (long)service.status);
-            return 1;
+            if (!remove) return 1;
+            failures++;
         }
-        return 0;
+        return failures ? 1 : 0;
     }
 }

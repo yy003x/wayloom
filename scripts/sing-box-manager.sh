@@ -34,7 +34,8 @@ socket=/private/var/run/$label.sock
 # 在管理员锁内复核，避免自动更新把刚由其他入口卸载的服务装回来。
 if [ "$op" = update ] && [ ! -e "$plist" ]; then fail 'TUN 服务已卸载'; fi
 if [ ! -d "$dir" ]; then
-    [ "$op" = install ] || fail '后台服务尚未安装'
+    # 仅剩标记的卸载也要经过下方的服务归属和 TUN 检查。
+    [ "$op" != update ] || fail '后台服务尚未安装'
     mkdir -m 700 "$dir"
 fi
 if [ ! -d "$state" ]; then mkdir -m 755 "$state"; fi
@@ -78,6 +79,13 @@ if [ "$op" = uninstall ]; then
     if "$loaded"; then unload; fi
     rm -f "$plist" "$socket" current owner
     if [ -n "$old" ]; then rm -rf "$old"; fi
+    # 断电可能留下尚未发布的版本。只删除安装器在受保护目录内创建的已知文件。
+    for stage in release.??????; do
+        [ -d "$stage" ] && [ ! -L "$stage" ] || continue
+        [ "$(stat -f '%u:%Lp' "$stage")" = 0:700 ] || fail '后台服务版本目录权限异常'
+        rm -f "$stage/local-proxy" "$stage/sing-box" "$stage/build" "$stage/next"
+        rmdir "$stage"
+    done
     # 内置规则是程序创建的版本化缓存，跟随专用后台一起移除。
     if [ -d rules ]; then rm -rf "$dir/rules"; fi
     rmdir "$dir"

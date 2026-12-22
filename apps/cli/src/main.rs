@@ -71,6 +71,8 @@ fn run() -> Result<()> {
     let c = Controller::open()?;
     match cmd.as_slice() {
         ["init-storage"] => (),
+        ["sync-company-probe"] => c.sync_corplink_runtime()?,
+        ["company-probe-url"] => println!("{}", serde_json::to_string(&c.company_probe_url()?)?),
         ["service-change"] => println!(
             "{}",
             c.run_change(serde_json::from_reader(stdin().lock())?)?

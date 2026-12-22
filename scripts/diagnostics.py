@@ -78,6 +78,18 @@ def http_check(url, mixed_port=None):
     return f"HTTP {code}"
 
 
+def diagnostic_targets(state, explicit):
+    checks = state.get("tun_checks") or {}
+    if not checks and not explicit:
+        checks = controller("profile").get("tun_checks") or {}
+    public_url = checks.get("public_url", "https://www.apple.com/robots.txt")
+    rule_mode = state.get("mode", "rule") == "rule"
+    # 企业切换不一定重启代理，旧会话的地址不能继续用于新企业。
+    company_url = controller("company-probe-url") if rule_mode and not explicit else None
+    url = explicit or company_url or public_url
+    return checks, public_url, rule_mode, url, bool(company_url and state["corplink_nodes"])
+
+
 def main():
     state = controller("status", "--json")
     tun = state.get("tun")
@@ -85,12 +97,7 @@ def main():
         print(f"无法确认系统 TUN 状态（{state.get('tun_error') or '控制端未返回路由状态'}）", file=sys.stderr, flush=True)
         if sys.argv[1] == "trace":
             return False
-    checks = state.get("tun_checks") or controller("profile").get("tun_checks") or {}
-    public_url = checks.get("public_url", "https://www.apple.com/robots.txt")
-    rule_mode = state.get("mode", "rule") == "rule"
-    company_url = checks.get("company_url") if rule_mode else None
-    url = os.environ.get("CORPLINK_CHECK_URL") or company_url or public_url
-    check_corplink = bool(company_url == url and state["corplink_nodes"])
+    checks, public_url, rule_mode, url, check_corplink = diagnostic_targets(state, os.environ.get("CORPLINK_CHECK_URL"))
     destination(url)
     if sys.argv[1] == "trace":
         if not state["ready"]:

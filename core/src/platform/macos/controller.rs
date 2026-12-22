@@ -189,6 +189,7 @@ impl Controller {
     }
     pub(crate) fn snapshot(&self, mut p: Profile) -> Result<Snapshot> {
         Self::overlay_corp(&mut p, &self.corp_path())?;
+        self.guard_company_probe(&mut p)?;
         p.validate()?;
         self.unresolved_snapshot(p)
     }

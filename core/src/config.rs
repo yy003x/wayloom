@@ -532,11 +532,13 @@ impl Profile {
                 "真实 IP 域名无效：{pattern}（可填写完整域名或 +.example.com）"
             );
         }
+        // 关闭 TUN 和纯 mixed 不执行分流站点验收，但仍校验项目名和已填写的地址。
+        let check_sites = self.tun && self.mode.is_rule();
         ensure!(
             self.tun_checks.required.iter().all(|v| match v.as_str() {
-                "company" => self.tun_checks.company_url.is_some(),
-                "overseas" => self.tun_checks.overseas_url.is_some(),
-                "domestic" => self.tun_checks.domestic_url.is_some(),
+                "company" => !check_sites || self.tun_checks.company_url.is_some(),
+                "overseas" => !check_sites || self.tun_checks.overseas_url.is_some(),
+                "domestic" => !check_sites || self.tun_checks.domestic_url.is_some(),
                 "public" => true,
                 _ => false,
             }),

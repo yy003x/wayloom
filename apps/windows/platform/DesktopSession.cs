@@ -269,14 +269,23 @@ namespace Wayloom {
                 case "edit": case "credential": runtime.ApplyEdit(action,input);return "配置已保存，启动后生效";
                 case "corp-status":
                     string company=CorpLink.Company;
+                    if(Runtime.CompanyProbeError!=null) {
+                        using(Runtime.ProfileLock()) Runtime.SyncCompanyProbe();
+                        runtime.UpdateCompanyProbe();
+                    }
                     string auth;
                     try { auth=CorpLink.Status(); } catch(WebException){auth="connecting";}
                     return Runtime.Json.Serialize(new { configured=company.Length>0, company=company,
-                        method=CorpLink.HasPassword(company)?"password":"tps",auth=auth,notice="",
+                        method=CorpLink.HasPassword(company)?"password":"tps",auth=auth,notice="",probe_error=Runtime.CompanyProbeError,
                         vm=CorpLink.VmRunning?"Running":"Stopped" });
                 case "corp-start": case "corp-reconfigure":
                     var fields=Runtime.Json.Deserialize<Dictionary<string,string>>(input);
-                    return CorpLink.Connect(Field(fields,"company"),Field(fields,"method")=="password",Field(fields,"username"),Field(fields,"password"),action=="corp-reconfigure");
+                    string previousCompany=CorpLink.Company;
+                    try {
+                        return CorpLink.Connect(Field(fields,"company"),Field(fields,"method")=="password",Field(fields,"username"),Field(fields,"password"),action=="corp-reconfigure");
+                    } finally {
+                        if(previousCompany!=CorpLink.Company) runtime.UpdateCompanyProbe();
+                    }
                 case "corp-stop": CorpLink.Stop();return "飞连已停止";
                 case "corp-force-stop": CorpLink.ForceStop();return "飞连已停止";
                 case "corp-authorize": CorpLink.Authorize();return "已打开本人授权页";

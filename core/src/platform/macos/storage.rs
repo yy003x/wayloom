@@ -170,5 +170,9 @@ pub(crate) fn open(home: &Path) -> Result<crate::Controller> {
     }
     // 状态与停服使用生效记录。个人配置不可写时仍能释放代理。
     ctl.profile_issue = ctl.initialize_system_files().err().map(|e| format!("{e:#}"));
+    // 企业选择也可由原生面板修改。先恢复归属，再让首页读取配置；单项故障不能阻止停服。
+    if let Err(e) = ctl.sync_company_probe() {
+        eprintln!("企业探测地址同步失败：{e:#}");
+    }
     Ok(ctl)
 }

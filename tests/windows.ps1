@@ -26,6 +26,29 @@ try {
     $dest = "$env:USERPROFILE/.wayloom"
     $reported = & "$bundle/wayloom-cli.exe" profile-path
     if ($LASTEXITCODE -or [IO.Path]::GetFullPath($reported) -ne [IO.Path]::GetFullPath("$dest/config/profile.json")) { throw 'Windows CLI 使用了不同的配置位置' }
+    # 损坏企业归档不能阻止共享会话 READY，也不能将旧地址交给当前企业。
+    $null = [IO.Directory]::CreateDirectory("$dest/corplink/state")
+    [IO.File]::WriteAllText("$dest/corplink/state/company.txt",'other')
+    [IO.File]::WriteAllText("$dest/corplink/state/company-probes.json",'[broken')
+    [IO.File]::WriteAllText("$dest/config/corplink-rules.json",'{"domain_suffix":[],"ip_cidr":[],"tun_checks":{"company_url":"https://old.test/"}}')
+    $sessionInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $sessionInfo.FileName = "$bundle/Wayloom.Platform.exe"
+    $sessionInfo.Arguments = '--desktop-session'
+    $sessionInfo.UseShellExecute = $false
+    $sessionInfo.RedirectStandardInput = $true
+    $sessionInfo.RedirectStandardOutput = $true
+    $session = [Diagnostics.Process]::Start($sessionInfo)
+    try {
+        $ready = $session.StandardOutput.ReadLineAsync()
+        if (!$ready.Wait(15000) -or $ready.Result -ne 'READY') { throw '企业归档损坏阻断了共享桌面启动' }
+        $probeStatus = 'null' | & "$bundle/wayloom-cli.exe" desktop corp-status | ConvertFrom-Json
+        if ($LASTEXITCODE -or !$probeStatus.probe_error) { throw '未报告企业归档错误' }
+        $localProfile = & "$bundle/wayloom-cli.exe" desktop profile | ConvertFrom-Json
+        if ($LASTEXITCODE -or !$localProfile.revision -or $localProfile.tun_checks.company_url) { throw '归档异常时未隔离企业地址' }
+    } finally {
+        $session.StandardInput.Close()
+        if (!$session.WaitForExit(10000)) { $session.Kill(); $session.WaitForExit() }
+    }
     $journal = "$dest/run/service/system-proxy.json"
     $rolledBack = '{"Before":{"Flags":1},"Server":"127.0.0.1:19179"}'
     # fixture 只隔离文件；guard 操作的是当前账户的 WinINet。

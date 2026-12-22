@@ -80,6 +80,12 @@ fn run() -> Result<()> {
     if args == ["init-system-rules"] {
         return Controller::open()?.initialize_system_files();
     }
+    if args == ["sync-company-probe"] {
+        let ctl = Controller::open()?;
+        ctl.sync_company_probe()?;
+        print!("{}", serde_json::to_string(&ctl.company_probe_url()?)?);
+        return Ok(());
+    }
     if args == ["complete-profile"] {
         print!("{}", Controller::open()?.profile_text()?);
         return Ok(());
@@ -155,10 +161,13 @@ fn run() -> Result<()> {
             Ok(())
         }
         ["restore-profile-files"] => Controller::open()?.restore_profile_files(&input),
-        ["corp-rules-prepare", profile, dir] => Controller {
-            profile_path: PathBuf::from(profile),
+        ["corp-rules-prepare", profile, dir] => {
+            let controller = Controller { profile_path: PathBuf::from(profile) };
+            let previous = controller.prepare_corp_files(&input, Path::new(dir))?;
+            print!("{}", serde_json::to_string(&previous)?);
+            Ok(())
         }
-        .prepare_corp_files(&input, Path::new(dir)),
+        ["replace-corp-file"] => Controller::open()?.replace_corp_file(&input),
         [
             op @ ("render" | "render-context" | "render-session"),
             profile,

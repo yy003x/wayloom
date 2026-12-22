@@ -93,7 +93,10 @@ namespace Wayloom {
                 Runtime.Write(CredentialFile(company),Convert.ToBase64String(encrypted));
             }
             if(previous!="" && previous!=company && HasPassword(previous)) File.Delete(CredentialFile(previous));
-            Runtime.Write(Selection,company);
+            using(Runtime.ProfileLock()) {
+                Runtime.Write(Selection,company);
+                Runtime.SyncCompanyProbe();
+            }
         }
 
         static void PrepareSeed(string dir,string company,string seed,string loginId) {

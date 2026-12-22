@@ -147,6 +147,23 @@ fn rule_probe(
 mod lookup_tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn company_failure_keeps_other_health_targets() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let ctl = crate::platform::storage::open(home.path())?;
+        std::fs::write(ctl.corp_path(), "[broken")?;
+        let live = json!({"tun_checks":{"company_url":"https://stale.test/",
+            "domestic_url":"https://domestic.test/", "overseas_url":"https://overseas.test/" }});
+        let (targets, errors) = ctl.health_targets(&live, RoutingMode::Rule)?;
+        assert_eq!(targets.iter().map(|v| v["id"].as_str().unwrap()).collect::<Vec<_>>(),
+                   ["overseas", "domestic", "public"]);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0]["id"], "company");
+        assert_eq!(errors[0]["result"]["state"], "failed");
+        Ok(())
+    }
+
     #[test]
     fn observed_route_uses_the_queried_host_and_protocol_and_preserves_chain_order() {
         let rows = json!({"connections":[
@@ -360,16 +377,23 @@ impl Controller {
         );
         Ok(result)
     }
-    pub(crate) fn desktop_health(&self) -> Result<Value> {
-        let live = self.status()?;
-        ensure!(live["ready"] == true, "请先启动本地代理");
-        let checks: crate::config::TunChecks = if live["tun_checks"].is_null() {
+    fn health_targets(&self, live: &Value, mode: crate::config::RoutingMode) -> Result<(Vec<Value>, Vec<Value>)> {
+        let mut checks: crate::config::TunChecks = if live["tun_checks"].is_null() {
             Default::default()
         } else {
             serde_json::from_value(live["tun_checks"].clone())?
         };
-        let mode = serde_json::from_value(live["mode"].clone())?;
-        let port = live["mixed_port"].as_u64().context("缺少已生效的端口")?;
+        let mut rows = Vec::new();
+        // 运行快照中的企业地址可能已经过期，读取失败不能回退到旧企业。
+        checks.company_url = None;
+        if mode.is_rule() {
+            match self.company_probe_url() {
+                Ok(url) => checks.company_url = url,
+                Err(e) => rows.push(json!({"id":"company","result":{
+                    "state":"failed","summary":format!("企业探测地址不可用：{e:#}")
+                }})),
+            }
+        }
         let targets: Vec<_> = checks
             .targets(mode)
             .map(|(title, address)| {
@@ -382,6 +406,15 @@ impl Controller {
                 json!({"id":id,"title":title,"address":address})
             })
             .collect();
+        Ok((targets, rows))
+    }
+
+    pub(crate) fn desktop_health(&self) -> Result<Value> {
+        let live = self.status()?;
+        ensure!(live["ready"] == true, "请先启动本地代理");
+        let mode = serde_json::from_value(live["mode"].clone())?;
+        let (targets, mut rows) = self.health_targets(&live, mode)?;
+        let port = live["mixed_port"].as_u64().context("缺少已生效的端口")?;
         #[cfg(not(windows))]
         {
             let inlet = if live["tun"] == true {
@@ -395,15 +428,12 @@ impl Controller {
                 &mut Command::new(tool),
                 &serde_json::to_vec(&plan)?,
             )?;
-            let rows: Vec<Value> = data
-                .lines()
-                .map(serde_json::from_str)
-                .collect::<std::result::Result<_, _>>()?;
-            Ok(json!(rows))
+            for line in data.lines() {
+                rows.push(serde_json::from_str(line)?);
+            }
         }
         #[cfg(windows)]
         {
-            let mut rows = Vec::new();
             for target in targets {
                 let url = target["address"].as_str().context("缺少探测地址")?;
                 crate::validate_latency_url(url)?;
@@ -431,7 +461,7 @@ impl Controller {
                 };
                 rows.push(json!({"id":target["id"],"result":result}));
             }
-            Ok(json!(rows))
         }
+        Ok(Value::Array(rows))
     }
 }

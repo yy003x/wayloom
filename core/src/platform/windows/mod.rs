@@ -200,7 +200,8 @@ impl Controller {
         private_write(target, &serde_json::to_vec_pretty(&candidate)?)
     }
 
-    pub fn prepare_corp_files(&self, input: &str, dir: &Path) -> Result<()> {
+    pub fn prepare_corp_files(&self, input: &str, dir: &Path) -> Result<Option<String>> {
+        let previous = Self::read_corp_text(&self.corp_path())?;
         let (profile, text, update_profile) =
             self.prepare_corp_edit(serde_json::from_str(input)?)?;
         let personal = if update_profile {
@@ -209,7 +210,13 @@ impl Controller {
             self.profile_text()?.into_bytes()
         };
         private_write(&dir.join("profile.json"), &personal)?;
-        private_write(&dir.join("corplink-rules.json"), text.as_bytes())
+        private_write(&dir.join("corplink-rules.json"), text.as_bytes())?;
+        Ok(previous)
+    }
+
+    pub fn replace_corp_file(&self, input: &str) -> Result<()> {
+        let (before, after): (Option<String>, Option<String>) = serde_json::from_str(input)?;
+        self.replace_corp_text(before.as_deref(), after.as_deref())
     }
 
     pub fn render_to(
@@ -222,6 +229,9 @@ impl Controller {
     ) -> Result<(Profile, String)> {
         let mut profile = self.profile()?;
         Self::overlay_corp(&mut profile, rules_path)?;
+        if rules_path == self.corp_path() {
+            self.guard_company_probe(&mut profile)?;
+        }
         // 用户代理设置由桌面进程单独保存和释放。内核只负责转发。
         let system_proxy = std::mem::take(&mut profile.system_proxy);
         let snapshot = Snapshot {

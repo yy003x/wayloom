@@ -40,6 +40,10 @@ impl Controller {
         let text = self.profile_text()?;
         let mut p: Profile = serde_json::from_str(&text)?;
         Self::overlay_corp(&mut p, &self.corp_path())?;
+        let probe_error = self.check_probe_owner().err().map(|error| format!("{error:#}"));
+        if probe_error.is_some() {
+            p.tun_checks.company_url = None;
+        }
         let mut services = std::collections::BTreeMap::new();
         let effective = p.expand_services(|index, name, classification| {
             services.insert(index, (name.to_owned(), classification));
@@ -104,6 +108,7 @@ impl Controller {
             "rule_revision":p.rule_revision()?, "personal_rule_count":effective.routes.personal.len(), "subscription":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|json!({"id":s.id,"updated":s.updated})),
             "platform":std::env::consts::OS,
             "uses_corplink":effective.nodes.iter().any(|n| n.is_corplink()),
+            "probe_error":probe_error,
             "groups":p.groups.len(), "rules":effective.routes.ordered().count(),
             "subscription_id":p.subscription.as_ref().filter(|s|s.url.is_some()).map(|s|&s.id)
         }))

@@ -44,10 +44,34 @@ namespace Wayloom {
                 if (File.Exists(path)) File.Replace(tmp,path,null); else File.Move(tmp,path);
             } finally { if (File.Exists(tmp)) File.Delete(tmp); }
         }
+        internal static string CompanyProbeError { get; private set; }
+        internal static string CompanyProbeUrl { get; private set; }
+        // 调用者持有 ProfileLock。归档异常只禁用企业地址，允许桌面启动并打开修复界面。
+        internal static void SyncCompanyProbe() {
+            CompanyProbeUrl=null;
+            try {
+                if(CorpLink.Company!="") {
+                    string result=Run(Helper,new[]{"sync-company-probe"},timeout:Timeout.Infinite,cancellable:false);
+                    CompanyProbeUrl=Json.Deserialize<string>(result);
+                }
+                CompanyProbeError=null;
+            } catch(Exception error) {
+                CompanyProbeError="企业探测地址同步失败："+error.Message;
+            }
+        }
+        internal void UpdateCompanyProbe() {
+            if(active==null || !active.ContainsKey("tun_checks")) return;
+            var checks=(Dictionary<string,object>)active["tun_checks"];
+            if(CompanyProbeUrl==null) checks.Remove("company_url");
+            else checks["company_url"]=CompanyProbeUrl;
+        }
         internal static void Init(bool recoverProxy=false) {
             if(recoverProxy) ProxySettings.Recover();
             Run(Helper,new[]{"init-storage"},timeout: System.Threading.Timeout.Infinite);
-            using(ProfileLock()) Run(Helper,new[]{"init-system-rules"});
+            using(ProfileLock()) {
+                Run(Helper,new[]{"init-system-rules"});
+                SyncCompanyProbe();
+            }
         }
         // ProcessStartInfo 在 .NET Framework 中接收单个命令行，按 Windows argv 规则转义每个参数。
         private static string Quote(string value) {
@@ -121,25 +145,33 @@ namespace Wayloom {
                 Render(candidate,Path.Combine(dir,"check.json"),Guid.NewGuid().ToString("N"));
             } finally { Directory.Delete(dir,true); }
         }
+        static void ReplaceCorpFile(string before,string after) {
+            Run(Helper,new[]{"replace-corp-file"},Json.Serialize(new[]{before,after}),
+                timeout:Timeout.Infinite,cancellable:false);
+        }
         internal string SaveCorpRules(string input) {
             using(ProfileLock()) {
                 var files=new ProfileTransaction();
                 string dir=Directory.CreateDirectory(Path.Combine(Temp,Guid.NewGuid().ToString("N"))).FullName;
                 try {
-                    Run(Helper,new[]{"corp-rules-prepare",Profile,dir},input);
+                    string oldRules=Json.Deserialize<string>(Run(Helper,new[]{"corp-rules-prepare",Profile,dir},input));
                     string candidate=Path.Combine(dir,"profile.json"), rules=Path.Combine(dir,"corplink-rules.json");
                     Render(candidate,Path.Combine(dir,"check.json"),Guid.NewGuid().ToString("N"),rules);
                     string previous=Run(Helper,new[]{"complete-profile"});
                     string updated=File.ReadAllText(candidate);
-                    string oldRules=File.Exists(CorpRules)?File.ReadAllText(CorpRules):null;
+                    string nextRules=File.ReadAllText(rules);
                     bool running=Running;
-                    Write(CorpRules,File.ReadAllText(rules));
+                    DesktopSession.CheckCancellation();
+                    ReplaceCorpFile(oldRules,nextRules);
                     try {
                         if(updated!=previous) files.Save(updated);
                         if(running) StartLocked(true,true);
-                    } catch {
-                        if(oldRules==null) File.Delete(CorpRules); else Write(CorpRules,oldRules);
-                        files.Rollback();
+                    } catch(Exception failed) {
+                        // 清单若已被外部修改仍需尝试恢复个人文件，不能用旧版本覆盖外部编辑。
+                        var failures=new List<Exception>{failed};
+                        try { ReplaceCorpFile(nextRules,oldRules); } catch(Exception e) { failures.Add(e); }
+                        try { files.Rollback(); } catch(Exception e) { failures.Add(e); }
+                        if(failures.Count>1) throw new AggregateException("应用失败，配置未完全还原",failures);
                         throw;
                     }
                     return running?"内网规则已应用":"内网规则已保存，启动后生效";

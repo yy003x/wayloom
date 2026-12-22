@@ -7,6 +7,44 @@ use std::process::Command;
 
 const CORP_FILE: &str = "corplink-rules.json";
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct CompanySites {
+    current: String,
+    saved: std::collections::BTreeMap<String, CorpProbe>,
+    // 清单已发布、归属尚未切换时，下一次打开不能把新地址归给原企业。
+    switching: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before_revision: Option<String>,
+}
+
+impl CompanySites {
+    fn recover(&mut self, text: Option<&str>) -> Result<()> {
+        let Some((target, after)) = &self.switching else { return Ok(()) };
+        let revision = crate::profile_revision(text.unwrap_or_default());
+        let published = if &revision == after {
+            true
+        } else if self.before_revision.as_ref() == Some(&revision) {
+            false
+        } else {
+            // 旧记录没有发布前版本。外部只改共享规则时，也可以根据两端地址判断是否已发布。
+            let conflict = "企业切换期间清单被外部修改，无法确认地址归属。已保留归档，请核对并恢复切换前或切换后的地址";
+            let rules = CorpRules::parse(text.context(conflict)?).context(conflict)?;
+            let old = self.saved.get(&self.current);
+            let new = self.saved.get(target);
+            let actual = rules.tun_checks.as_ref();
+            ensure!(old != new && (actual == old || actual == new), "{conflict}");
+            actual == new
+        };
+        if published {
+            self.current = target.clone();
+            self.saved.remove(&self.current);
+        }
+        self.switching = None;
+        self.before_revision = None;
+        Ok(())
+    }
+}
+
 fn probe_result(https: bool, exit: i32, timings: &str, trace: &str) -> Result<String> {
     // curl 97 覆盖多种代理错误。仅在明确收到目标建连失败的应答时归因到目标。
     if exit == 97 {
@@ -89,12 +127,145 @@ impl Controller {
         self.profile_location().with_file_name(CORP_FILE)
     }
 
-    fn read_corp_text(path: &std::path::Path) -> Result<Option<String>> {
+    fn corp_root(&self) -> Result<std::path::PathBuf> {
+        Ok(self.profile_location().parent().and_then(|p| p.parent())
+            .context("缺少飞连数据目录")?.join("corplink"))
+    }
+
+    fn configured_company(&self) -> Result<Option<String>> {
+        let root = self.corp_root()?;
+        #[cfg(windows)]
+        let name = Self::read_corp_text(&root.join("state/company.txt"))?;
+        #[cfg(not(windows))]
+        let name = {
+            let data = std::env::var_os("CORPLINK_DATA_DIR")
+                .filter(|path| !path.is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| root.join("data"));
+            let Some(text) = Self::read_corp_text(&data.join("config.json"))? else { return Ok(None) };
+            let config: Value = serde_json::from_str(&text).context("无法读取飞连企业识别码")?;
+            config["company_name"].as_str().map(str::to_owned)
+        };
+        Ok(name.filter(|s| !s.is_empty()))
+    }
+
+    // 调用方持有配置锁。清单始终只保存当前企业的地址，域名和网段由所有企业共用。
+    pub fn sync_company_probe(&self) -> Result<()> {
+        let result = self.sync_company_files();
+        #[cfg(not(windows))]
+        if let Err(error) = &result {
+            self.update_live_company_probe(None)
+                .with_context(|| format!("企业地址同步失败（{error:#}），清除旧 TUN 探测目标也失败"))?;
+        }
+        result
+    }
+
+    fn sync_company_files(&self) -> Result<()> {
+        let Some(company) = self.configured_company()? else { return Ok(()) };
+        let key = crate::profile_revision(&company);
+        let path = self.corp_root()?.join("state/company-probes.json");
+        let save = |sites: &CompanySites| crate::private_write(&path, &serde_json::to_vec(sites)?);
+        let Some(raw) = Self::read_corp_text(&path)? else {
+            // 首次使用或升级沿用已配置的地址。
+            return save(&CompanySites { current: key, ..Default::default() });
+        };
+        let mut sites: CompanySites = serde_json::from_str(&raw).context("无法读取企业探测地址归属")?;
+        if sites.current == key && sites.switching.is_none() {
+            return Ok(());
+        }
+        let previous = Self::read_corp_text(&self.corp_path())?;
+        sites.recover(previous.as_deref())?;
+        // 归属不明时不发布新归属，也不触碰旧归档。修复清单后继续同一次切换。
+        let mut rules = match previous.as_deref() {
+            Some(text) => CorpRules::parse(text).context("企业探测地址待切换，请先修复内网清单")?,
+            None => self.embedded_corp_rules()?,
+        };
+        if sites.current != key {
+            let incoming = sites.saved.get(&key).cloned();
+            if let Some(probe) = &rules.tun_checks {
+                sites.saved.insert(sites.current.clone(), probe.clone());
+            } else {
+                sites.saved.remove(&sites.current);
+            }
+            if incoming != rules.tun_checks {
+                rules.tun_checks = incoming;
+                rules.validate()?;
+                let next = rules.file_text()?;
+                sites.before_revision = Some(crate::profile_revision(previous.as_deref().unwrap_or_default()));
+                sites.switching = Some((key.clone(), crate::profile_revision(&next)));
+                save(&sites)?;
+                self.replace_corp_text(previous.as_deref(), Some(&next))?;
+            } else {
+                self.replace_corp_text(previous.as_deref(), previous.as_deref())?;
+            }
+            sites.current = key;
+            sites.saved.remove(&sites.current);
+        }
+        #[cfg(not(windows))]
+        self.update_live_company_probe(rules.tun_checks.map(|v| v.company_url))?;
+        sites.switching = None;
+        sites.before_revision = None;
+        save(&sites)
+    }
+
+    pub(crate) fn check_probe_owner(&self) -> Result<()> {
+        if let Some(company) = self.configured_company()? {
+            let path = self.corp_root()?.join("state/company-probes.json");
+            let raw = Self::read_corp_text(&path)?.context("尚未确认企业探测地址归属")?;
+            let sites: CompanySites = serde_json::from_str(&raw).context("无法读取企业探测地址归属")?;
+            ensure!(sites.current == crate::profile_revision(&company) && sites.switching.is_none(),
+                    "企业探测地址正在切换，请刷新飞连状态");
+        }
+        Ok(())
+    }
+
+    // 运行快照可能早于企业切换。网站健康检查只使用当前企业的探测地址。
+    pub fn company_probe_url(&self) -> Result<Option<String>> {
+        self.check_probe_owner()?;
+        let Some(text) = Self::read_corp_text(&self.corp_path())? else { return Ok(None) };
+        Ok(CorpRules::parse(&text)?.tun_checks.map(|v| v.company_url))
+    }
+
+    // 归属异常只影响企业地址。必须执行企业验收时保留具体错误，其他模式仍可运行。
+    pub(crate) fn guard_company_probe(&self, p: &mut crate::Profile) -> Result<()> {
+        if let Err(e) = self.check_probe_owner() {
+            p.tun_checks.company_url = None;
+            if p.tun && p.mode.is_rule() && p.tun_checks.required.iter().any(|v| v == "company") {
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_corp_text(path: &std::path::Path) -> Result<Option<String>> {
         match std::fs::read_to_string(path) {
             Ok(text) => Ok(Some(text)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
+    }
+
+    // 配置锁只串行化 Wayloom 的操作。外部编辑器仍可在内核校验或启动期间替换清单。
+    pub(crate) fn replace_corp_text(&self, expected: Option<&str>, next: Option<&str>) -> Result<()> {
+        use std::io::Write;
+        let path = self.corp_path();
+        let staged = if let Some(text) = next.filter(|_| expected != next) {
+            let mut file = tempfile::NamedTempFile::new_in(path.parent().context("缺少内网规则目录")?)?;
+            file.write_all(text.as_bytes())?;
+            file.as_file().sync_all()?;
+            Some(file)
+        } else {
+            None
+        };
+        ensure!(Self::read_corp_text(&path)?.as_deref() == expected,
+                "内网规则已被外部修改，请重新读取并合并编辑");
+        match staged {
+            Some(file) if expected.is_none() => { file.persist_noclobber(path)?; }
+            Some(file) => { file.persist(path)?; }
+            None if expected != next => std::fs::remove_file(path)?,
+            None => {}
+        }
+        Ok(())
     }
 
     pub(crate) fn overlay_corp(p: &mut crate::Profile, path: &std::path::Path) -> Result<()> {
@@ -112,32 +283,42 @@ impl Controller {
         effective.validate()
     }
 
+    fn embedded_corp_rules(&self) -> Result<CorpRules> {
+        let raw = self.personal_text()?;
+        let personal: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .context("无法确认个人配置中的内网规则，请先在个人配置编辑器修复 JSON")?;
+        CorpRules::from_personal(&personal)
+    }
+
     pub(crate) fn corp_document(&self) -> Result<Value> {
         let path = self.corp_path();
         let stored = Self::read_corp_text(&path)?;
         let exists = stored.is_some();
         let text = match stored {
             Some(text) => text,
-            None => {
-                let raw = self.personal_text()?;
-                let personal: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
-                    .context("无法确认个人配置中的内网规则，请先在个人配置编辑器修复 JSON")?;
-                CorpRules::from_personal(&personal)?.file_text()?
-            }
+            None => self.embedded_corp_rules()?.file_text()?,
         };
         let issue = CorpRules::parse(&text).err().map(|e| e.to_string());
+        // 即使两家企业的清单完全相同，也不能把上一家企业的草稿保存到新企业。
+        let company = self.configured_company()?;
+        let base = crate::profile_revision(&serde_json::to_string(&(&company, &text))?);
         Ok(
-            json!({"text":text,"base":crate::profile_revision(&text),"path":path,"exists":exists,"issue":issue}),
+            json!({"text":text,"base":base,"company":company,"path":path,"exists":exists,"issue":issue}),
         )
     }
 
     // 调用方持有配置锁。只有能保留全部匹配条件和动作时才建立独立清单。
     pub fn initialize_corp_document(&self) -> Result<Value> {
+        let sync = self.sync_company_probe();
         let mut doc = self.corp_document()?;
+        if let Err(e) = sync {
+            doc["issue"] = json!(format!("企业地址尚未同步：{e:#}"));
+            return Ok(doc);
+        }
         if doc["exists"] == false {
             let text = doc["text"].as_str().context("缺少内网规则正文")?;
             CorpRules::parse(text)?;
-            crate::private_write(&self.corp_path(), text.as_bytes())?;
+            self.replace_corp_text(None, Some(text))?;
             doc["exists"] = json!(true);
         }
         Ok(doc)
@@ -158,8 +339,7 @@ impl Controller {
                 let Some(url) = legacy.as_str() else { return Ok(()) };
                 rules.tun_checks = Some(CorpProbe { company_url: url.to_owned() });
                 rules.validate().context("无法迁移企业探测地址，请检查 profile.json 中的 tun_checks.company_url")?;
-                ensure!(Self::read_corp_text(&self.corp_path())? == stored, "内网规则已改变，请重新读取");
-                crate::private_write(&self.corp_path(), rules.file_text()?.as_bytes())?;
+                self.replace_corp_text(stored.as_deref(), Some(&rules.file_text()?))?;
             }
         }
         ensure!(serde_json::from_str::<Value>(self.personal_text()?.trim_start_matches('\u{feff}'))? == *personal,
@@ -188,6 +368,7 @@ impl Controller {
         let had_embedded_rules_or_probe = !profile.routes.internal.is_empty() || profile.tun_checks.company_url.is_some();
         let nodes_before = profile.nodes.len();
         profile.import_corp_rules(rules)?;
+        self.guard_company_probe(&mut profile)?;
         let update_profile = had_embedded_rules_or_probe || nodes_before != profile.nodes.len();
         Ok((profile, text, update_profile))
     }
@@ -205,7 +386,16 @@ impl Controller {
         #[cfg(not(windows))]
         crate::desktop::operation_phase("正在检查飞连运行环境")?;
         if action == "corp-probe" {
+            if let Some(company) = request["company"].as_str() {
+                ensure!(self.configured_company()?.as_deref() == Some(company),
+                        "飞连企业已切换，请刷新探测地址");
+            }
+            self.check_probe_owner()?;
             let url = request["url"].as_str().context("请输入内网站点地址")?;
+            if request["automatic"] == true {
+                ensure!(self.company_probe_url()?.as_deref() == Some(url),
+                        "企业探测地址已改变，请刷新飞连状态");
+            }
             crate::validate_latency_url(url)?;
             let input = format!("url = {}\n", serde_json::to_string(url)?);
             let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
@@ -252,10 +442,25 @@ impl Controller {
         }
         let status = self.corp_platform("status", "", &json!({}))?;
         let mut state: Value = serde_json::from_str(&status)?;
+        #[cfg(not(windows))]
+        if state["company"].as_str().is_some_and(|s| !s.is_empty()) {
+            let _lock = self.lock()?;
+            if let Err(e) = self.sync_company_probe() {
+                state["probe_error"] = json!(format!("企业探测地址同步失败：{e:#}"));
+            }
+        }
         let normalized = corp_phase(&state)?;
         let can_start = matches!(normalized, "stopped" | "unconfigured");
         state["state"] = json!(normalized);
         state["can_start"] = json!(can_start);
+        if normalized == "ready" && state["probe_error"].is_null() {
+            ensure!(self.configured_company()?.as_deref() == state["company"].as_str(),
+                    "飞连企业已切换，请刷新状态");
+            match self.company_probe_url() {
+                Ok(url) => state["company_url"] = json!(url),
+                Err(e) => state["probe_error"] = json!(format!("无法读取企业探测地址：{e}")),
+            }
+        }
         if action == "corp-status" || (action == "corp-start" && !can_start) {
             return Ok(state);
         }
@@ -297,7 +502,16 @@ impl Controller {
                 json!({"company":state["company"],"method":state["method"],"username":"","password":""}),
             )
         };
-        self.corp_platform(command, fields["method"].as_str().unwrap_or("tps"), &fields)?;
+        if let Err(error) = self.corp_platform(command, fields["method"].as_str().unwrap_or("tps"), &fields) {
+            // macOS 可能已切换企业，随后才在容器启动阶段失败。
+            #[cfg(not(windows))]
+            if matches!(command, "init" | "reconfigure") {
+                let _lock = self.lock()?;
+                self.sync_company_probe()
+                    .with_context(|| format!("启动失败（{error:#}），同步企业探测地址也失败"))?;
+            }
+            return Err(error);
+        }
         self.corplink("corp-status", &Value::Null)
     }
 

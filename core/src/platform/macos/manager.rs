@@ -50,6 +50,7 @@ pub(super) enum Request<T> {
     Start(T),
     Replace(T),
     MatchRuntime(T),
+    SetCompanyProbe(Option<String>),
     ReplaceWithProxy(T),
     RefreshNetwork,
     CheckNetwork,
@@ -447,6 +448,25 @@ impl ActiveTun {
         self.config.with_file_name("snapshot.json")
     }
 
+    // 只替换后台自己管理的源快照。原子换文件也让已排队的换网探测通过 inode 变化失效。
+    fn set_company_probe(&self, url: Option<String>) -> Result<()> {
+        let source = self.source();
+        let mut accepted: Snapshot = serde_json::from_reader(File::open(&source)?)?;
+        let checks = &mut accepted.profile.tun_checks;
+        if let Some(site) = &url {
+            crate::validate_latency_url(site)?;
+            if !checks.required.iter().any(|name| name == "company") {
+                checks.required.push("company".into());
+            }
+        } else {
+            // 新企业没有地址时仅使旧验收项失效，个人配置里的必测偏好保持不变。
+            checks.required.retain(|name| name != "company");
+        }
+        checks.company_url = url;
+        accepted.profile.validate()?;
+        crate::private_write(&source, &serde_json::to_vec(&accepted)?)
+    }
+
     fn matches(&self, candidate: &Snapshot) -> Result<bool> {
         let actual: serde_json::Value = serde_json::from_reader(File::open(&self.config)?)?;
         Ok(actual == candidate.tun_kernel().render_with_tun_ipv6(self.ipv6)?)
@@ -771,6 +791,13 @@ fn execute(
     let action = match &request {
         Request::Build => return installed_build(),
         Request::ProtocolVersion => return Ok(PROTOCOL_VERSION.into()),
+        Request::SetCompanyProbe(url) => {
+            if let Some(config) = tun::installed_config()? {
+                ActiveTun::from_config(config)?.set_company_probe(url.clone())?;
+                *recovery = NetworkRecovery::default();
+            }
+            return Ok(String::new());
+        }
         Request::MatchRuntime(candidate) => {
             let Some(active) = ActiveTun::load()? else {
                 return Ok("false".into());
@@ -998,6 +1025,34 @@ pub fn serve() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn company_probe_replaces_only_the_accepted_handoff_target() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let active = ActiveTun { config: dir.path().join("runtime.json"), port: 2080, ipv6: false };
+        let mut p = crate::imports::empty_profile()?;
+        p.tun = true;
+        p.tun_checks.required = vec!["company".into(), "public".into()];
+        p.tun_checks.company_url = Some("https://a.test/".into());
+        let source = active.source();
+        let snapshot = serde_json::json!({"profile": p, "secret": "a".repeat(32)});
+        fs::write(&source, serde_json::to_vec(&snapshot)?)?;
+        let old_file = File::open(&source)?;
+        active.set_company_probe(Some("https://b.test/".into()))?;
+        assert_ne!(old_file.metadata()?.ino(), source.metadata()?.ino());
+        let read = || -> Result<Snapshot> { Ok(serde_json::from_reader(File::open(&source)?)?) };
+        let updated = read()?;
+        assert_eq!(updated.profile.tun_checks.company_url.as_deref(), Some("https://b.test/"));
+        assert_eq!(updated.profile.tun_checks.required, p.tun_checks.required);
+        assert!(active.set_company_probe(Some("file:///invalid".into())).is_err());
+        active.set_company_probe(None)?;
+        let cleared = read()?;
+        assert_eq!(cleared.profile.tun_checks.required, ["public"]);
+        assert!(cleared.profile.tun_checks.company_url.is_none());
+        assert_eq!(cleared.secret, updated.secret);
+        cleared.profile.validate()?;
+        Ok(())
+    }
 
     #[test]
     fn a_silent_manager_cannot_hold_the_stop_caller_after_receiving_its_request() -> Result<()> {

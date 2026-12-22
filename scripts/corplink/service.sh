@@ -31,6 +31,12 @@ case "$1" in
         [[ ! -f $settings/colima-paused ]] || fail 'Colima 已主动停止，请先执行 make colima start。'
         dc info >/dev/null || fail 'Colima 未运行，请先执行 make colima start。'
         mkdir -p "$CORPLINK_DATA_DIR"
+        # 共享桌面和原生面板均从这里启动。升级后的首次切换先记录原企业，再交接后台探测目标。
+        controller=''
+        if [[ -d $root/bin ]]; then controller="$root/../../Helpers/wayloom"; fi
+        if [[ -n $controller && -f $conf && $1 == reconfigure ]]; then
+            "$controller" init-storage </dev/null
+        fi
         if [[ ( ! -f $conf && $1 == init ) || $1 == reconfigure ]]; then
             printf '飞连企业识别码：' >&2
             IFS= read -r company || fail '请输入一行飞连企业识别码。'
@@ -45,6 +51,7 @@ case "$1" in
             echo '请执行 make corplink auth 完成首次配置。'
             exit 0
         fi
+        if [[ -n $controller ]]; then "$controller" sync-company-probe </dev/null; fi
         export CORPLINK_PASSWORD_ID
         if [[ -n ${PROBE_URLS:-} ]]; then
             tmp_probe=$(mktemp "$settings/.probe.XXXXXX")

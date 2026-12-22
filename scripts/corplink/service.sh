@@ -8,10 +8,6 @@ source "$root/scripts/colima.sh"
 source "$root/scripts/corplink/image.sh"
 unset CORPLINK_PASSWORD_ID
 conf="$CORPLINK_DATA_DIR/config.json"
-if [[ $1 == rollback && -f $conf ]]; then
-    CORPLINK_PASSWORD_ID=$(password_id "$conf")
-    export CORPLINK_PASSWORD_ID
-fi
 
 case "$1" in
     build)
@@ -22,18 +18,12 @@ case "$1" in
         remember_start
         guard_start
         desired || fail '代理已停止或暂停，请先执行 make corplink start。'
+        if [[ -f $conf ]]; then
+            CORPLINK_PASSWORD_ID=$(password_id "$conf")
+            export CORPLINK_PASSWORD_ID
+        fi
         switch_image rollback "$(managed_id)" local-proxy/corplink corplink ;;
-    stop)
-        rm -f "$settings/enabled" "$control/misses"
-        touch "$settings/stopped"
-        vm=$(profile_state)
-        case "$vm" in
-            Running) stop_managed_if_running ;;
-            Stopped|Absent) ;;
-            *) fail "无法确认专用 Colima 实例状态：$vm" ;;
-        esac
-        check_original_container
-        echo '飞连代理已停止。' ;;
+    stop) stop_corplink service ;;
     start|init|reconfigure)
         remember_start
         guard_start

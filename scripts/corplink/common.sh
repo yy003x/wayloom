@@ -25,6 +25,7 @@ umask 077
 
 fail() { echo "$*" >&2; exit 1; }
 docker_context=colima
+login_guest=(colima ssh --profile default -- sudo -n)
 bounded_command() { /usr/bin/perl "$root/scripts/corplink/bounded-command.pl" 3 "$@"; }
 
 # 原实例可能同时运行其他项目，只核对当前项目的容器，不改动该实例。
@@ -53,6 +54,8 @@ check_original_container() {
 
 # 首次进入启动命令时记住停止代次，等待锁、导入镜像及嵌套脚本都沿用同一次请求。
 generation_file="${CORPLINK_STATE_DIR:-$docker_root}/force-stop-generation"
+owns_start_guard=''
+pending_login=''
 stop_generation() {
     if [[ -f $generation_file ]]; then cat "$generation_file"; else printf '0'; fi
 }
@@ -72,8 +75,19 @@ guard_start() {
     check_start || return 1
     if [[ -z ${WAYLOOM_START_GUARDED:-} ]]; then
         export WAYLOOM_START_GUARDED=1
-        # 若停止发生在 compose up 或写 enabled 的瞬间，仍由原持锁者收回副作用。
-        trap 'if ! check_start; then /bin/bash "$root/scripts/corplink/stack.sh" --locked force-stop; exit 1; fi' EXIT
+        owns_start_guard=1
+    fi
+    # 嵌套的 service.sh 负责自己投递的凭据，强制停止仍由最外层持锁进程处理。
+    trap 'finish_start "$?"' EXIT
+}
+finish_start() {
+    local rc=$1
+    if [[ ${owns_start_guard:-} == 1 ]] && ! check_start; then
+        /bin/bash "$root/scripts/corplink/stack.sh" --locked force-stop
+        exit 1
+    fi
+    if [[ $rc != 0 && -n ${pending_login:-} ]]; then
+        clear_unused_login "$pending_login" || echo '启动失败，未能确认临时凭据已清理。' >&2
     fi
 }
 dc() { docker --context "$docker_context" "$@"; }
@@ -145,26 +159,100 @@ password_id() {
         else "" end' "$1"
 }
 
-# 密码只经管道进入虚拟机。文件独占创建，且在配置原子切换前不会挂载给飞连。
+login_keychain() (
+    if [[ -d $runtime_assets/bin && -x $runtime_assets/../../Helpers/wayloom-keychain ]]; then
+        "$runtime_assets/../../Helpers/wayloom-keychain" "$@"
+    elif [[ -f $root/scripts/corplink/keychain.swift ]]; then
+        # 源码启动也使用独立可执行文件，不向通用 Swift 解释器授权。
+        source "$root/scripts/dev-env.sh" || exit 1
+        local helper="$LOCAL_PROXY_WORK_DIR/wayloom-keychain"
+        if [[ ! -x $helper || $root/scripts/corplink/keychain.swift -nt $helper ||
+              $root/scripts/corplink/keychain-main.swift -nt $helper ]]; then
+            xcrun --sdk macosx swiftc -parse-as-library "$root"/scripts/corplink/{keychain,keychain-main}.swift \
+                -o "$helper" </dev/null || exit 1
+        fi
+        "$helper" "$@"
+    else
+        fail '缺少飞连钥匙串工具，请检查 Wayloom 安装。'
+    fi
+)
+
 store_password() {
     jq -ces --arg company "$1" '
         select(length==1) | .[0] |
         select((.username | type=="string" and test("\\S")) and (.password | type=="string" and length>0)) |
         {company:$company,username,password}' |
-        colima ssh --profile default -- sudo -n sh -ec '
-            umask 077
-            dir=/var/lib/wayloom/corplink-login
-            mkdir -p "$dir"
-            tmp=$(mktemp "$dir/.login.XXXXXX")
-            trap '\''rm -f "$tmp"'\'' EXIT
-            cat > "$tmp"
-            test -s "$tmp"
-            ln "$tmp" "$dir/$1"
-        ' sh "$2"
+        login_keychain store "$2"
+}
+
+prepare_login() {
+    local id=$1 company=$2 rc
+    [[ -n $id ]] || return 0
+    # 仅当钥匙串明确不存在此项时迁移。锁定、拒绝访问时保留现场。
+    pending_login=$id
+    printf '%s' "$company" | login_keychain deliver "$id" || {
+        rc=$?
+        [[ $rc == 44 ]] || return "$rc"
+        "${login_guest[@]}" cat "/var/lib/wayloom/corplink-login/$id" </dev/null |
+            jq -ce --arg company "$company" 'select(.company==$company)' |
+            store_password "$company" "$id" || fail '旧飞连密码迁移失败，请重新配置登录。'
+        printf '%s' "$company" | login_keychain deliver "$id"
+    }
+}
+
+clear_runtime_login() {
+    local conf="$CORPLINK_DATA_DIR/config.json" id=${1:-}
+    if [[ -z $id ]]; then
+        [[ -f $conf ]] || return 0
+        id=$(password_id "$conf") || { echo '无法读取登录配置，未清理临时凭据。' >&2; return 1; }
+    fi
+    [[ -n $id ]] || return 0
+    bounded_command "${login_guest[@]}" rm -f "/run/wayloom/corplink-login/$id" </dev/null ||
+        { echo '未能删除飞连临时凭据。' >&2; return 1; }
+}
+
+clear_unused_login() {
+    local id=$1 container mounts
+    container=$(managed_id) || return 1
+    if [[ -n $container ]]; then
+        # 回滚可能已恢复原镜像。运行中或正在重启的容器仍要使用绑定挂载。
+        mounts=$(dc inspect --format '{{if or .State.Running .State.Restarting}}{{range .Mounts}}{{println .Source}}{{end}}{{end}}' "$container") || return 1
+        if grep -Fxq "/run/wayloom/corplink-login/$id" <<<"$mounts"; then return 0; fi
+    fi
+    clear_runtime_login "$id"
+}
+
+stop_corplink() {
+    local scope=$1 vm running cleanup=0
+    rm -f "$settings/enabled" "$control/misses"
+    touch "$settings/stopped"
+    vm=$(profile_state)
+    case "$vm" in
+        Running)
+            stop_managed_if_running
+            clear_runtime_login || cleanup=1 ;;
+        Stopped|Absent) ;;
+        *) fail "无法确认专用 Colima 实例状态：$vm" ;;
+    esac
+    if [[ $scope == stack ]]; then
+        if [[ $vm == Running ]]; then running=$(dc ps -q); else running=''; fi
+        if [[ -z $running ]]; then
+            # 关闭空闲来宾会一并释放 tmpfs，不能被配置损坏或 SSH 超时阻断。
+            touch "$settings/colima-paused"
+            stop_colima
+            cleanup=0
+        else
+            echo 'Colima 仍有其他容器运行，已保留虚拟机。'
+        fi
+    fi
+    check_original_container
+    [[ $cleanup == 0 ]] || fail '飞连已停止，虚拟机仍在运行，临时凭据清理失败。'
+    echo '飞连代理已停止。'
 }
 
 forget_password() {
-    colima ssh --profile default -- sudo -n rm -f "/var/lib/wayloom/corplink-login/$1" </dev/null
+    login_keychain delete "$1" &&
+        "${login_guest[@]}" rm -f "/var/lib/wayloom/corplink-login/$1" "/run/wayloom/corplink-login/$1" </dev/null
 }
 
 queue_password_cleanup() {
@@ -215,7 +303,7 @@ configure_company() (
     if [[ $method == password ]]; then
         new_id=$(uuidgen)
         queue_password_cleanup "$new_id"
-        store_password "$company" "$new_id" || fail '无法保存账号密码，请检查输入和 Colima 虚拟机。'
+        store_password "$company" "$new_id" || fail '无法保存账号密码，请检查输入和登录钥匙串。'
         jq --arg id "$new_id" '.wayloom_password_id=$id' "$stage/config.json" >"$stage/password-config"
         mv "$stage/password-config" "$stage/config.json"
     fi

@@ -88,6 +88,7 @@ case "${2:-}" in
                 while IFS= read -r id; do
                     if [[ -n $id && $id != "$ids" ]]; then
                         if [[ -n $ids && $remaining == *"$ids"* ]]; then fail '其他容器仍在运行，飞连容器未能停止。'; fi
+                        clear_runtime_login || original_status=1
                         echo '其他容器仍在运行，已保留虚拟机。'
                         exit "$original_status"
                     fi
@@ -97,17 +98,6 @@ case "${2:-}" in
         colima stop --force --profile default
         exit "$original_status"
         ;;
-    stop)
-        /bin/bash "$root/scripts/corplink/service.sh" --locked stop
-        if [[ $(profile_state) == Running ]]; then
-            running=$(dc ps --format '{{.Names}}')
-            if [[ -n $running ]]; then
-                echo '飞连已停止。Colima 仍有其他容器运行，已保留虚拟机。'
-                exit 0
-            fi
-        fi
-        touch "$settings/colima-paused"
-        stop_colima
-        ;;
+    stop) stop_corplink stack ;;
     *) fail '飞连运行环境支持 status、start、init、reconfigure 和 stop。' ;;
 esac

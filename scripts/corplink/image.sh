@@ -80,10 +80,17 @@ switch_image() {
     if [[ $op == rollback ]]; then
         target=$(dc image inspect -f '{{.Id}}' "$repo:previous") || { echo '没有可回退的镜像。' >&2; return 1; }
         supports_login "$target" || { echo '回退镜像不支持已保存的账号密码。' >&2; return 1; }
-        dc tag "$target" "$repo:local" || return
     else
         target=$(dc image inspect -f '{{.Id}}' "$repo:local") || return
     fi
+    # 镜像已就绪才投递密码，准备失败时不切换标签，也不尝试重新登录。
+    if [[ -n ${CORPLINK_PASSWORD_ID:-} ]]; then
+        local company
+        company=$(jq -er '.company_name' "$CORPLINK_DATA_DIR/config.json") || return
+        check_start || return
+        prepare_login "$CORPLINK_PASSWORD_ID" "$company" || return
+    fi
+    if [[ $op == rollback ]]; then dc tag "$target" "$repo:local" || return; fi
     if [[ -n $current && $current != "$target" ]]; then
         dc tag "$current" "$repo:previous" || return
     fi

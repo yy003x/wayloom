@@ -46,6 +46,9 @@ DOCKER_CONTEXT="$context" "${builder[@]}" build --builder "$context" --target ru
 image=$(docker --context "$context" image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$(cat "$stage/image.id")")
 [[ $image == *' linux/arm64' ]] || { echo '飞连镜像必须为 linux/arm64。' >&2; exit 1; }
 mkdir -p "$dest"/{bin,licenses,share/lima,scripts/corplink,config}
+# 开发版与发布版都从 App 的 Helpers 目录调用同一个钥匙串工具。
+xcrun --sdk macosx swiftc -O -parse-as-library -target arm64-apple-macos14.0 -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
+    -file-prefix-map "$root=/src/wayloom" "$root"/scripts/corplink/{keychain,keychain-main}.swift -o "$dest/../../Helpers/wayloom-keychain"
 for binary in colima docker docker-compose; do
     prefix=$(/bin/bash "$root/scripts/package/bottle.sh" "$binary" "$stage/bottles")
     install -m 755 "$prefix/bin/$binary" "$dest/bin/$binary"

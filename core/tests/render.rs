@@ -6,6 +6,10 @@ use std::{
 };
 use wayloom_backend::{Profile, Snapshot};
 
+#[path = "../../tests/support/rule_pack.rs"]
+mod rule_pack;
+use rule_pack::attach_pack;
+
 fn example() -> Snapshot {
     let mut profile: Profile =
         serde_json::from_str(include_str!("../../config/sing-box/profile.default.json")).unwrap();
@@ -43,8 +47,7 @@ fn imported_service_rules_render_the_assigned_node_group_or_direct() {
     assert_eq!(fresh["route"]["final"], "direct");
     assert!(fresh["route"]["rule_set"].is_null());
     check_kernel(&fresh);
-    doc["service_rules"] =
-        serde_json::from_str(include_str!("../../config/sing-box/system-rules.json")).unwrap();
+    attach_pack(&mut doc, true);
     doc["nodes"] = json!([
         {"tag":"office","server":"192.0.2.1","port":1080},
         {"tag":"travel","server":"192.0.2.2","port":1080}
@@ -169,8 +172,7 @@ fn direct_retry_is_limited_to_mapped_public_names_on_fixed_dns() {
         "lan_probe_domains":["printer.example"],"rules":[],
         "internal_rules":[{"domain_suffix":["corp.aliyun.com"],"outbound":"direct"}],
         "system_rules":[],"service_groups":{"Mainland":"direct","Overseas":"node"},"final":"node"});
-    doc["service_rules"] =
-        serde_json::from_str(include_str!("../../config/sing-box/system-rules.json")).unwrap();
+    attach_pack(&mut doc, true);
     let render = |s: &mut Snapshot, doc: &serde_json::Value| {
         s.profile = serde_json::from_value(doc.clone()).unwrap();
         s.render_in(dir.path()).unwrap()
@@ -251,6 +253,9 @@ fn direct_retry_is_limited_to_mapped_public_names_on_fixed_dns() {
 fn first_address_lookup_splits_tun_retry_from_regular_uplink() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = example();
+    let mut doc=serde_json::to_value(&s.profile).unwrap();
+    attach_pack(&mut doc, false);
+    s.profile=serde_json::from_value(doc).unwrap();
     s.profile.tun = true;
     s.profile.routes.system = serde_json::from_value(json!([
         {"ip_cidr":["10.0.0.0/8"],"action":"reject"},
@@ -365,6 +370,7 @@ fn other_changes_the_final_outlet_without_changing_earlier_address_lookups() {
     let mut doc = serde_json::to_value(&s.profile).unwrap();
     doc["nodes"] = json!([{"tag":"office","server":"192.0.2.1","port":1080}]);
     doc["selected"] = json!("office");
+    attach_pack(&mut doc,false);
     doc["service_rules"] = json!([{"outbound":"Other"}]);
     for (base, no_resolve, expected_dns) in [
         ("direct", None, Some("uplink")),
@@ -411,6 +417,7 @@ fn existing_doh_templates_only_probe_explicit_local_hostnames() {
     let mut doc = serde_json::to_value(&s.profile).unwrap();
     doc["dns"] = json!({"type":"https","server":"1.1.1.1"});
     doc["nodes"] = json!([{"tag":"proxy","server":"127.0.0.1","port":1080}]);
+    attach_pack(&mut doc,false);
     for template in [Template::Basic, Template::China] {
         s.profile = serde_json::from_value(doc.clone()).unwrap();
         template_rules(&mut s.profile, template).unwrap();

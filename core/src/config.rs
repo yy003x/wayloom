@@ -4,7 +4,7 @@ mod lookup;
 mod rule_lists;
 mod services;
 pub use rule_lists::RuleLists;
-pub(crate) use services::service_label;
+pub(crate) use services::resolve_service_id;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::IpAddr;
@@ -16,8 +16,11 @@ use serde_json::{Value, json};
 pub const DEFAULT_PROFILE: &str = include_str!("../../config/sing-box/profile.default.json");
 pub(crate) const DEFAULT_PUBLIC_URL: &str = "https://www.apple.com/robots.txt";
 #[cfg(test)]
-pub(crate) const PUBLISHED_SERVICE_RULES: &str =
-    include_str!("../../config/sing-box/system-rules.json");
+pub(crate) static PUBLISHED_SERVICE_RULES: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| {
+        let pack = crate::rule_data::Pack::verify(&crate::rule_data::test_pack()).unwrap();
+        serde_json::to_string(&pack.rules).unwrap()
+    });
 pub(crate) const TUN_V4: &str = "172.30.254.1";
 pub(crate) const TUN_V6: &str = "fd12:3456:789a::1";
 pub(crate) const SELECTOR_DNS: &str = "wayloom:selector:";
@@ -63,6 +66,8 @@ pub struct Profile {
     pub(crate) service_policy: Option<ServicePolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_rules: Option<Vec<Rule>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rule_pack: Option<crate::rule_data::Selection>,
     #[serde(flatten)]
     pub routes: RuleLists,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -411,6 +416,16 @@ fn real_ip_domain(pattern: &str) -> (&str, &str) {
 }
 
 impl Profile {
+    fn active_rules(&self) -> impl Iterator<Item = &Rule> {
+        self.routes.ordered().filter(|_| self.mode.is_rule())
+    }
+
+    // 在展开服务出口之后调用，保证 TUN 传输和内核渲染采用同一组规则。
+    pub(crate) fn uses_local_rule_sets(&self) -> bool {
+        self.active_rules().flat_map(|rule| &rule.rule_set)
+            .any(|tag| crate::rule_data::is_local(tag))
+    }
+
     pub(crate) fn rule_lookup_outlet(&self) -> &str {
         self.service_policy.as_ref().and_then(|policy| policy.address_lookup.as_deref()).unwrap_or(&self.fallback)
     }
@@ -724,11 +739,7 @@ impl Snapshot {
         let resolved = self.profile.with_services()?;
         let p = resolved.as_ref();
         p.validate_resolved()?;
-        let active_rules: Vec<_> = if p.mode.is_rule() {
-            p.routes.ordered().collect()
-        } else {
-            Vec::new()
-        };
+        let active_rules: Vec<_> = p.active_rules().collect();
         let fallback = p.effective_fallback();
         // Other 只接管未命中流量。前置地址规则继续按个人配置的出口选择是否解析和使用哪个 DNS。
         let lookup_outlet = self.profile.address_lookup_outlet();
@@ -1033,12 +1044,13 @@ impl Snapshot {
         }
         let mut cfg = json!({"log":{"level":"info","timestamp":true},"dns":dns,"inbounds":inbound,"outbounds":out,
           "route":{"auto_detect_interface":true,"default_domain_resolver":node_resolver,"rules":rules,"final":fallback}});
+        let pack = if p.uses_local_rule_sets() { p.rule_data()? } else { None };
         let mut definitions = sets
             .into_iter()
-            .map(|tag: &String| crate::rule_data::definition(tag, cache_root))
+            .map(|tag: &String| crate::rule_data::definition(pack.as_ref(), tag, cache_root))
             .collect::<Result<Vec<_>>>()?;
         for &tag in &retry.sets {
-            definitions.push(crate::rule_data::definition(tag, cache_root)?);
+            definitions.push(crate::rule_data::definition(pack.as_ref(), tag, cache_root)?);
         }
         if let Some(private) = retry.private_domains() {
             definitions.push(private);

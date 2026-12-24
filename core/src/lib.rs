@@ -11,6 +11,7 @@ pub use speedtest::{PanelExitTest, validate_latency_url};
 pub mod imports;
 mod protocol;
 mod rule_data;
+mod rule_update;
 mod service_file;
 pub use config::{Profile, Snapshot};
 
@@ -31,7 +32,9 @@ impl Controller {
             node.password = None;
         }
         profile.subscription = None;
+        // 规则包由接收方独立导入，分享文件不带本机缓存或回退记录。
         profile.stabilize_service_rules();
+        profile.rule_pack = None;
         Ok(profile)
     }
 
@@ -71,16 +74,16 @@ impl Controller {
         }
         let rule_entries = local_rules.split_off(effective.routes.personal.len() + effective.routes.internal.len());
         let mut service_entries = Vec::new();
-        if let Some(pins) = &p.service_groups {
+        if p.service_groups.is_some() {
             for name in p.service_names() {
                 let rules: Vec<_> = p
                     .service_rules
                     .iter()
                     .flatten()
-                    .filter(|r| r.service_id() == name)
+                    .filter(|r| p.service_id(&r.outbound) == name)
                     .collect();
                 service_entries.push(json!({
-                    "name": name, "label": config::service_label(name), "tag": aliases[name], "node": pins.get(name), "rules": rules,
+                    "name": name, "label": p.service_label(name), "tag": aliases[name], "node": p.service_pin(name), "rules": rules,
                     "default_outlet": p.service_default(name),
                     "target": p.service_target(name, &aliases),
                 }));
@@ -96,6 +99,8 @@ impl Controller {
             "version":env!("CARGO_PKG_VERSION"), "mode":p.mode, "mixed_port":p.mixed_port,
             "profile_path":self.profile_location().to_string_lossy(),
             "system_rules_path":self.system_path(),
+            "rule_pack_version":p.rule_pack.as_ref().map(|r|&r.version),
+            "rule_pack_rollback":p.rule_pack.as_ref().is_some_and(|r|r.previous.is_some()),
             "tun":p.tun, "system_proxy":p.system_proxy, "nodes":nodes?, "revision":profile_revision(&text),
             "selected":p.default_selection(), "group_entries":p.groups, "service_entries":service_entries,
             "service_outlets":p.service_outlets().collect::<Vec<_>>(),

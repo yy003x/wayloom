@@ -1,11 +1,12 @@
 use super::{Group, Profile, Rule, lan};
+use crate::rule_data::Service;
 use anyhow::{Result, ensure};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
 };
 
-const SERVICES: [(&str, &str); 5] = [
+const LEGACY_SERVICES: [(&str, &str); 5] = [
     ("Anthropic", "A社分流"),
     ("Models", "AI模型"),
     ("Mainland", "大陆网站"),
@@ -20,7 +21,7 @@ fn service_info(name: &str) -> Option<(&'static str, &'static str)> {
         "其他" | "其他默认" => "Other",
         name => name,
     };
-    SERVICES
+    LEGACY_SERVICES
         .into_iter()
         .chain(RETIRED)
         .find(|&(id, label)| name == id || name == label)
@@ -30,7 +31,7 @@ pub(crate) fn service_label(name: &str) -> &str {
     service_info(name).map_or(name, |(_, label)| label)
 }
 
-fn service_id(name: &str) -> &str {
+fn legacy_id(name: &str) -> &str {
     service_info(name).map_or(name, |(id, _)| id)
 }
 
@@ -43,7 +44,7 @@ pub(super) fn read_pins<'de, D: serde::Deserializer<'de>>(
     };
     let mut pins = BTreeMap::new();
     for (name, target) in raw {
-        if pins.insert(service_id(&name).to_owned(), target).is_some() {
+        if pins.insert(legacy_id(&name).to_owned(), target).is_some() {
             return Err(serde::de::Error::custom(format!(
                 "服务组 {name} 重复指定出口"
             )));
@@ -52,10 +53,10 @@ pub(super) fn read_pins<'de, D: serde::Deserializer<'de>>(
     Ok(Some(pins))
 }
 
-impl Rule {
-    pub(crate) fn service_id(&self) -> &str {
-        service_id(&self.outbound)
-    }
+pub(crate) fn resolve_service_id<'a>(services: &'a [Service], name: &'a str) -> &'a str {
+    services.iter()
+        .find(|s| s.id == name || s.label == name)
+        .map_or_else(|| legacy_id(name), |s| s.id.as_str())
 }
 
 fn free_tag(used: &mut HashSet<String>, name: &str) -> String {
@@ -72,22 +73,66 @@ fn free_tag(used: &mut HashSet<String>, name: &str) -> String {
 }
 
 impl Profile {
-    pub(crate) fn service_names(&self) -> Vec<&'static str> {
-        SERVICES
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect()
+    pub(crate) fn service_names(&self) -> Vec<&str> {
+        if let Some(pack) = &self.rule_pack {
+            return pack.services.iter().map(|s|s.id.as_str()).collect();
+        }
+        LEGACY_SERVICES.into_iter().map(|(id, _)| id).collect()
+    }
+
+    pub(crate) fn service_label<'a>(&'a self, name: &'a str) -> &'a str {
+        self.rule_pack.iter().flat_map(|p|&p.services)
+            .find(|s|s.id==name).map_or_else(||service_label(name), |s|&s.label)
+    }
+
+    pub(crate) fn service_id<'a>(&'a self, name: &'a str) -> &'a str {
+        let services = self.rule_pack.as_ref().map_or(&[][..], |pack| pack.services.as_slice());
+        resolve_service_id(services, name)
+    }
+
+    fn service_known(&self, name: &str) -> bool {
+        let id = self.service_id(name);
+        self.service_names().contains(&id) || RETIRED.iter().any(|(old, _)| *old == id)
+    }
+
+    pub(crate) fn service_pin(&self, id: &str) -> Option<&String> {
+        let pins = self.service_groups.as_ref()?;
+        pins.get(id).or_else(|| {
+            pins.iter().find(|(key, _)| self.service_id(key) == id).map(|(_, value)| value)
+        })
     }
 
     pub(crate) fn import_service_rules(&mut self, rules: Vec<Rule>) {
+        self.replace_service_rules(rules, Vec::new());
+    }
+
+    pub(crate) fn install_rule_pack(
+        &mut self,
+        next: Option<crate::rule_data::Selection>,
+        rules: Vec<Rule>,
+    ) {
+        let removed = self.service_names().into_iter().filter(|id| {
+            !match &next {
+                Some(pack) => pack.services.iter().any(|s| s.id == *id),
+                None => LEGACY_SERVICES.iter().any(|(name, _)| id == name),
+            }
+        }).map(str::to_owned).collect();
+        // 必须先按原版的标签和出口处理下线服务。回退到更早的规则包也走同一逻辑。
+        self.stabilize_service_rules();
+        self.replace_service_rules(rules, removed);
+        self.rule_pack = next;
+    }
+
+    fn replace_service_rules(&mut self, rules: Vec<Rule>, removed_groups: Vec<String>) {
         self.upgrade_service_policy();
         let had_default = self.service_default("Other").is_some() && self.service_groups.is_some();
         self.enable_service_groups();
-        let tags = self.service_tags();
+        let tags = self.service_tags().into_iter().map(|(name,tag)|(name.to_owned(),tag)).collect::<BTreeMap<_,_>>();
         let removed: Vec<_> = RETIRED
             .into_iter()
             .map(|(id, _)| id)
-            .filter(|id| !rules.iter().any(|rule| rule.service_id() == *id))
+            .filter(|id| !rules.iter().any(|rule| self.service_id(&rule.outbound) == *id))
+            .chain(removed_groups.iter().map(String::as_str))
             .collect();
         // 旧选择器也可能是个人出口组成员或兜底。仅替换旧配置实际生成的标签，以免改写同名节点。
         let pinned: BTreeMap<_, _> = removed
@@ -95,7 +140,7 @@ impl Profile {
             .filter_map(|&id| {
                 Some((
                     tags[id].as_str(),
-                    self.service_groups.as_ref()?.get(id)?.clone(),
+                    self.service_pin(id)?.clone(),
                 ))
             })
             .collect();
@@ -137,6 +182,7 @@ impl Profile {
                 });
             }
         }
+        let services = self.rule_pack.as_ref().map_or(&[][..], |p| p.services.as_slice());
         for id in removed {
             let target = pinned
                 .get(tags[id].as_str())
@@ -145,14 +191,14 @@ impl Profile {
             if let Some(target) = target {
                 for rule in self.routes.ordered_mut() {
                     if rule.outbound == tags[id]
-                        || rule.outbound.strip_prefix("service:").map(service_id) == Some(id)
+                        || rule.outbound.strip_prefix("service:").map(|s| resolve_service_id(services, s)) == Some(id)
                     {
                         rule.outbound.clone_from(&target);
                     }
                 }
             }
             if let Some(pins) = &mut self.service_groups {
-                pins.remove(id);
+                pins.retain(|key, _| resolve_service_id(services, key) != id);
             }
         }
         self.service_rules = Some(rules);
@@ -163,13 +209,14 @@ impl Profile {
     }
 
     fn has_catalog_default(&self) -> bool {
-        self.service_rules.as_ref().and_then(|rules| rules.last()).is_some_and(|r| r.service_id() == "Other")
+        self.service_rules.as_ref().and_then(|rules| rules.last()).is_some_and(|r| self.service_id(&r.outbound) == "Other")
     }
 
     pub(crate) fn initialize_service_policy(&mut self) {
-        if self.has_catalog_default() && let Some(pins) = &mut self.service_groups
-            && self.service_policy.is_none() {
-            pins.entry("Mainland".into()).or_insert_with(|| "direct".into());
+        if self.has_catalog_default() && self.service_groups.is_some() && self.service_policy.is_none() {
+            if self.service_pin("Mainland").is_none() {
+                self.service_groups.as_mut().unwrap().insert("Mainland".into(), "direct".into());
+            }
             self.service_policy = Some(Default::default());
         }
     }
@@ -180,16 +227,22 @@ impl Profile {
         if self.service_policy.is_some() || !self.has_catalog_default() {
             return false;
         }
-        let other = pins.get("Other").cloned();
-        let alias = self.service_tags()["Other"].clone();
+        let other = self.service_pin("Other").cloned();
+        let Some(alias) = self.service_tags().get("Other").cloned() else { return false };
         let previous = other.as_ref().filter(|_| self.fallback == alias).unwrap_or(&self.fallback).clone();
         let fallback = other.as_ref().unwrap_or(&previous).clone();
         let mut policy = super::ServicePolicy::default();
-        let mut next = pins.clone();
+        let mut next = BTreeMap::new();
+        for (key, value) in pins {
+            if next.insert(self.service_id(key).to_owned(), value.clone()).is_some() {
+                // 保留冲突的原文，由服务校验报告重复出口。
+                return false;
+            }
+        }
         next.remove("Other");
         next.entry("Mainland".into()).or_insert_with(|| "direct".into());
         // 从原清单计算每组的实际出口，先保留不同去向，再把原 Other 出口提升为策略兜底。
-        for (id, _) in SERVICES.into_iter().chain(RETIRED) {
+        for id in self.service_names().into_iter().chain(RETIRED.map(|(id, _)| id)) {
             if id == "Other" || next.contains_key(id) { continue }
             if let Some(target) = self.service_default(id) {
                 let target = if target == alias { &previous } else { target };
@@ -241,17 +294,16 @@ impl Profile {
         }
     }
 
-    pub(crate) fn service_tags(&self) -> BTreeMap<&'static str, String> {
+    pub(crate) fn service_tags(&self) -> BTreeMap<&str, String> {
         let mut used: HashSet<_> = self
             .nodes
             .iter()
             .map(|n| n.tag.clone())
             .chain(self.groups.iter().map(|g| g.tag.clone()))
             .collect();
-        SERVICES
-            .into_iter()
-            .chain(RETIRED)
-            .map(|(name, _)| (name, free_tag(&mut used, name)))
+        self.service_names().into_iter()
+            .chain(RETIRED.into_iter().map(|(name,_)|name))
+            .map(|name| (name, free_tag(&mut used, name)))
             .collect()
     }
 
@@ -322,15 +374,16 @@ impl Profile {
     }
 
     pub(crate) fn service_default(&self, name: &str) -> Option<&str> {
+        let name = self.service_id(name);
         // 有地区分类时，未指定出口的产品仍应先匹配，以免被地区规则或 Other 接管。
         let rules = self.service_rules.as_ref()?;
         if RETIRED.iter().any(|(id, _)| *id == name)
-            && !rules.iter().any(|rule| rule.service_id() == name)
+            && !rules.iter().any(|rule| self.service_id(&rule.outbound) == name)
         {
             // 曾经未启用的个人引用继续跳过，只有明确的出口才需要接续。
             return None;
         }
-        rules.last().filter(|r| r.service_id() == "Other")?;
+        rules.last().filter(|r| self.service_id(&r.outbound) == "Other")?;
         if self.service_policy.is_some() {
             return Some(&self.fallback);
         }
@@ -346,8 +399,9 @@ impl Profile {
         name: &str,
         aliases: &'a BTreeMap<&str, String>,
     ) -> Option<&'a str> {
-        let pins = self.service_groups.as_ref()?;
-        if let Some(outlet) = pins.get(name) {
+        self.service_groups.as_ref()?;
+        let name = self.service_id(name);
+        if let Some(outlet) = self.service_pin(name) {
             if self.is_preserved_outlet(outlet) {
                 return Some(outlet);
             }
@@ -381,13 +435,13 @@ impl Profile {
             let mut regional = false;
             for (i, rule) in rules.iter().enumerate() {
                 ensure!(
-                    service_info(&rule.outbound).is_some()
+                    self.service_known(&rule.outbound)
                         && matches!(rule.action.as_deref(), None | Some("route"))
                         && rule.corplink_rules_tag.is_none(),
                     "第 {} 条必须指定服务名称，直连在服务出口中设置，拒绝在个人规则中设置",
                     i + 1
                 );
-                match rule.service_id() {
+                match self.service_id(&rule.outbound) {
                     "Other" => {
                         ensure!(
                             i + 1 == rules.len()
@@ -403,13 +457,13 @@ impl Profile {
                 rule.validate_conditions(i + 1)?;
                 for tag in &rule.rule_set {
                     ensure!(
-                        crate::rule_data::bundled_contents(tag).is_some(),
-                        "当前安装包缺少系统规则集 {tag}，请先升级 Wayloom"
+                        self.rule_pack.as_ref().map_or_else(|| crate::rule_data::legacy_tag(tag), |p|p.tags.contains(tag)),
+                        "当前规则包缺少系统规则集 {tag}，请导入匹配版本"
                     );
                 }
             }
             ensure!(
-                !regional || rules.last().is_some_and(|r| r.service_id() == "Other"),
+                !regional || rules.last().is_some_and(|r| self.service_id(&r.outbound) == "Other"),
                 "地区分类需要末尾的「其他流量」规则"
             );
         }
@@ -418,7 +472,7 @@ impl Profile {
         };
         ensure!(
             pins.iter()
-                .all(|(name, outlet)| service_info(name).is_some()
+                .all(|(name, outlet)| self.service_known(name)
                     && (self.is_service_outlet(outlet) || self.is_preserved_outlet(outlet))),
             "请选择直连、非飞连节点或可用的个人出口组"
         );
@@ -454,11 +508,14 @@ impl Profile {
                 "tag":corp_tag,"label":"飞连内网","server":"127.0.0.1","port":1080
             }))?);
         }
-        for (name, outlet) in pins {
+        let mut pinned = HashSet::new();
+        for (key, outlet) in pins {
+            let name = self.service_id(key);
+            ensure!(pinned.insert(name), "服务组 {name} 重复指定出口");
             if self.is_preserved_outlet(outlet) { continue }
             p.groups.push(Group {
-                tag: aliases[name.as_str()].clone(),
-                label: service_label(name).to_owned(),
+                tag: aliases[name].clone(),
+                label: self.service_label(name).to_owned(),
                 outbounds: vec![outlet.clone()],
                 selected: outlet.clone(),
                 url_test: None,
@@ -471,7 +528,7 @@ impl Profile {
         for (index, rule) in p.routes.ordered_mut().enumerate() {
             if let Some(name) = rule.outbound.strip_prefix("service:") {
                 let tag = aliases
-                    .get(service_id(name))
+                    .get(self.service_id(name))
                     .ok_or_else(|| anyhow::anyhow!("未知服务组 {name}"))?;
                 rule.outbound.clone_from(tag);
             }
@@ -508,10 +565,10 @@ impl Profile {
             index += 1;
         }
         for (rule, target) in self.service_routes(&aliases) {
-            if rule.service_id() == "Other" {
+            if self.service_id(&rule.outbound) == "Other" {
                 p.fallback = target.into();
             } else {
-                record_service(index, rule.service_id(), true);
+                record_service(index, self.service_id(&rule.outbound), true);
                 index += 1;
                 p.routes.system.push(Rule {
                     outbound: target.into(),
@@ -527,13 +584,14 @@ impl Profile {
         aliases: &'a BTreeMap<&str, String>,
     ) -> impl DoubleEndedIterator<Item = (&'a Rule, &'a str)> {
         self.service_rules.iter().flatten().filter_map(move |rule| {
-            self.service_target(rule.service_id(), aliases)
+            self.service_target(&rule.outbound, aliases)
                 .map(|target| (rule, target))
         })
     }
 
     pub(crate) fn select_service(&mut self, service: &str, node: String) -> Result<()> {
-        let service = service_id(service);
+        let services = self.rule_pack.as_ref().map_or(&[][..], |p| p.services.as_slice());
+        let service = resolve_service_id(services, service);
         ensure!(
             self.service_names().contains(&service) && self.service_groups.is_some(),
             "未知服务组"
@@ -543,12 +601,47 @@ impl Profile {
             "请选择可用的服务出口"
         );
         let pins = self.service_groups.as_mut().unwrap();
-        if node.is_empty() {
-            pins.remove(service);
-        } else {
+        pins.retain(|key, _| resolve_service_id(services, key) != service);
+        if !node.is_empty() {
             pins.insert(service.into(), node);
         }
         self.clear_unused_preserved_outlet();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn catalog_and_personal_rules_resolve_current_and_retired_labels() -> Result<()> {
+        let mut profile: Profile = serde_json::from_str(crate::config::DEFAULT_PROFILE)?;
+        let mut selection = crate::rule_data::test_selection();
+        // 只测试服务元数据的名称解析，无需发布新版本。
+        selection.services.push(Service { id: "Search".into(), label: "搜索服务".into() });
+        profile.rule_pack = Some(selection);
+        profile.service_groups = Some(serde_json::from_value(json!({
+            "搜索服务":"direct", "通用服务":"direct"
+        }))?);
+        profile.routes.personal = serde_json::from_value(json!([
+            {"domain":["query.test"], "outbound":"service:搜索服务"}
+        ]))?;
+        profile.import_service_rules(serde_json::from_value(json!([
+            {"domain":["legacy.test"], "outbound":"通用服务"},
+            {"domain":["search.test"], "outbound":"搜索服务"},
+            {"outbound":"其他默认"}
+        ]))?);
+        let expanded = profile.with_services()?;
+        assert_eq!(expanded.routes.personal[0].outbound, "Search");
+        let rules = &expanded.routes.system;
+        assert_eq!(rules[rules.len()-2].outbound, "General");
+        assert_eq!(rules.last().unwrap().outbound, "Search");
+        drop(expanded);
+        profile.select_service("搜索服务", "direct".into())?;
+        let pins = profile.service_groups.as_ref().unwrap();
+        assert!(pins.contains_key("Search") && !pins.contains_key("搜索服务"));
         Ok(())
     }
 }

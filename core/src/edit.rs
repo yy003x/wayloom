@@ -21,6 +21,7 @@ pub(crate) enum PanelEdit {
         enable_service_groups: bool,
     },
     SaveCorpRules(crate::corplink::CorpEdit),
+    UpdateRules(crate::rule_update::Update),
     ImportSystemRules(Vec<config::Rule>),
     SaveSystemRules { base: String, rules: Vec<config::Rule> },
     CopyCorpRule {
@@ -45,18 +46,28 @@ impl PanelEdit {
     }
 
     pub(crate) fn merge_files(self, ctl: &crate::Controller, files: &crate::service_file::ProfileFiles, restore_catalog: bool) -> Result<Profile> {
+        if let Self::UpdateRules(change) = self {
+            let candidate = files.update_rules(change)?;
+            ctl.validate_personal_with_corp(&candidate)?;
+            return Ok(candidate);
+        }
         if let Self::SaveSystemRules { base, rules } = self {
             return files.edit_catalog(&base, rules);
         }
         let Self::Replace { base, text } = self else {
             return self.merge(&files.resolved_personal()?);
         };
-        let current = if base == files.personal || base == files.personal.trim_start_matches('\u{feff}') {
-            base.clone()
-        } else {
-            files.resolved_personal()?
-        };
-        let mut p = Self::Replace { base, text: files.resolve(&text)? }.merge(&current)?;
+        ensure!(
+            base == files.personal || base == files.personal.trim_start_matches('\u{feff}')
+                || base == files.resolved_personal()?,
+            crate::desktop::Failure::new(
+                "profile_conflict",
+                "配置已被其他入口修改，请重新读取后合并编辑"
+            )
+        );
+        let mut p: Profile = serde_json::from_str(&files.resolve(&text)?)?;
+        p.rule_pack = files.installed_rule_pack()?;
+        p.stabilize_service_rules();
         if !restore_catalog || p.service_rules.is_none() {
             let retained = files.retained_rules()?;
             ensure!(p.service_rules.as_ref().is_none_or(|rules| rules == &retained),
@@ -85,7 +96,7 @@ impl PanelEdit {
                 p.import_service_rules(rules);
                 Ok(p)
             }
-            Self::SaveSystemRules { .. } => anyhow::bail!("保存系统服务规则需要原始文件版本"),
+            Self::SaveSystemRules { .. } | Self::UpdateRules(_) => anyhow::bail!("保存系统服务规则需要原始文件版本"),
             Self::SaveCorpRules(_) => anyhow::bail!("独立内网规则需要由配置保存事务处理"),
             Self::CopyCorpRule { field, value } => {
                 let mut p: Profile = serde_json::from_str(current)?;
@@ -145,18 +156,7 @@ impl PanelEdit {
                 }
                 Ok(p)
             }
-            Self::Replace { base, text } => {
-                ensure!(
-                    base == current,
-                    crate::desktop::Failure::new(
-                        "profile_conflict",
-                        "配置已被其他入口修改，请重新读取后合并编辑"
-                    )
-                );
-                let mut candidate: Profile = serde_json::from_str(&text)?;
-                candidate.stabilize_service_rules();
-                Ok(candidate)
-            }
+            Self::Replace { .. } => anyhow::bail!("替换个人配置需要原始配置文件"),
         }
     }
 }
@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn rule_default_changes_only_inherited_services() -> Result<()> {
-        let rules = serde_json::from_str(config::PUBLISHED_SERVICE_RULES)?;
+        let rules = serde_json::from_str(config::PUBLISHED_SERVICE_RULES.as_str())?;
         let mut doc: serde_json::Value = serde_json::from_str(config::DEFAULT_PROFILE)?;
         doc["nodes"] = json!([{"tag":"Miya","server":"192.0.2.1","port":1080}]);
         doc["groups"] = json!([{"tag":"MiyaIP","outbounds":["Miya"],"selected":"Miya"}]);
@@ -233,7 +233,8 @@ mod tests {
         assert!(changes(&p, json!({"final":"missing"})).is_err());
         let mut applied = changes(&p, json!({"final":"MiyaIP","mode":"rule"}))?;
         applied.validate()?;
-        let aliases = applied.service_tags();
+        let original = applied.clone();
+        let aliases = original.service_tags();
         for (name, target) in [("Mainland","Mainland"), ("Models","Models"), ("Anthropic","MiyaIP"),
                                ("Overseas","MiyaIP"), ("Other","MiyaIP")] {
             assert_eq!(applied.service_target(name, &aliases), Some(target));
@@ -276,7 +277,7 @@ mod tests {
             !fresh.has_service_rules()
                 && fresh.with_services()?.routes.system.is_empty()
         );
-        let rules: Vec<config::Rule> = serde_json::from_str(config::PUBLISHED_SERVICE_RULES)?;
+        let rules: Vec<config::Rule> = serde_json::from_str(config::PUBLISHED_SERVICE_RULES.as_str())?;
         let imported = serde_json::from_value::<PanelEdit>(json!({"import_system_rules":rules}))?
             .merge(config::DEFAULT_PROFILE)?;
         let reloaded: Profile = serde_json::from_slice(&serde_json::to_vec(&imported)?)?;
@@ -299,7 +300,7 @@ mod tests {
                 .iter()
                 .filter(|r| r.outbound == "Models")
                 .cloned()
-                .eq(rules.iter().filter(|r| r.service_id() == "Models")
+                .eq(rules.iter().filter(|r| configured.service_id(&r.outbound) == "Models")
                     .cloned().map(|r| config::Rule { outbound: "Models".into(), ..r }))
         );
         drop(enabled);
@@ -340,7 +341,7 @@ mod tests {
         p.routes.personal = serde_json::from_value(json!([remote]))?;
         p.validate()?;
         assert_eq!(
-            crate::rule_data::definition("geosite-google", None)?["type"],
+            crate::rule_data::definition(None, "geosite-google", None)?["type"],
             "remote"
         );
         for invalid in [

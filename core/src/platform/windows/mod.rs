@@ -99,6 +99,7 @@ impl Controller {
         match serde_json::from_str::<PanelEdit>(input)? {
             PanelEdit::SaveCorpRules(change) => self.submit_corp_rules(&change),
             PanelEdit::Dns(_)
+            | PanelEdit::UpdateRules(_)
             | PanelEdit::ImportSystemRules(_)
             | PanelEdit::SaveSystemRules { .. } => {
                 self.platform_call("apply-routing-edit", input.as_bytes())

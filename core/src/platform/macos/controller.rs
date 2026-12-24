@@ -580,6 +580,12 @@ impl Controller {
                     return self.save_corp_rules(change);
                 }
                 let files = self.stored_files()?;
+                // launchd 的注册状态跨 HOME 共享，其他配置目录不能通过规则更新接管现有代理。
+                if matches!(edit, PanelEdit::UpdateRules(_) | PanelEdit::SaveSystemRules { .. } | PanelEdit::ImportSystemRules(_))
+                    && self.is_enabled()? && self.last()?.is_none()
+                {
+                    bail!("当前目录没有运行中代理的生效记录，无法应用规则");
+                }
                 let profile = edit.merge_files(self, &files, false)?;
                 if profile.tun
                     && self.is_enabled()?

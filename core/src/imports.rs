@@ -269,6 +269,7 @@ impl Controller {
             }
             p
         };
+        p.rule_pack.clone_from(&current.rule_pack);
         p.stabilize_service_rules();
         // 订阅和 Clash 文件只提供自己的节点与规则。完整的本地 Wayloom 备份可恢复服务规则。
         if req.refresh
@@ -296,11 +297,11 @@ impl Controller {
         }
         let needs_fallback_template =
             policy == Template::Original && was_nodes_only && p.mode.is_rule();
-        let has_service_routes = current.service_groups.as_ref().is_some_and(|pins| {
+        let has_service_routes = current.service_groups.is_some() && {
             current.service_rules.iter().flatten().any(|r| {
-                let service = r.service_id();
+                let service = current.service_id(&r.outbound);
                 current.service_default(service).is_some()
-                    || pins.get(service).is_some_and(|tag| {
+                    || current.service_pin(service).is_some_and(|tag| {
                         p.is_service_outlet(tag)
                             || (req.refresh
                                 && current
@@ -310,7 +311,7 @@ impl Controller {
                                 && current.is_service_outlet(tag))
                     })
             })
-        });
+        };
         if req.refresh && policy == Template::Services {
             // 节点订阅只更新成员，分类、模板及兜底继续由本地配置管理。
             p.routes.ordinary.clone_from(&current.routes.ordinary);
@@ -774,7 +775,8 @@ mod tests {
         req.url = Some("https://sub.test/nodes".into());
         let mut current = c.imported_profile(&req)?;
         assert_eq!(current.fallback, "selected");
-        let rules = serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?;
+        current.rule_pack = Some(crate::rule_data::test_selection());
+        let rules = serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES.as_str())?;
         current = crate::edit::PanelEdit::ImportSystemRules(rules)
             .merge(&serde_json::to_string(&current)?)?;
         req.url = None;
@@ -843,7 +845,7 @@ mod tests {
     fn refresh_rejects_a_default_group_that_now_routes_through_corplink() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut profile = empty_profile()?;
-        profile.service_rules = Some(serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?);
+        profile.service_rules = Some(serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES.as_str())?);
         let c = controller(dir.path(), &profile)?;
         let mut req = request(
             "proxies: [{name: west, type: socks5, server: 192.0.2.1, port: 1080}, {name: corplink, type: socks5, server: 127.0.0.1, port: 1080}]\nproxy-groups: [{name: G, type: select, proxies: [west]}]",
@@ -868,8 +870,9 @@ mod tests {
     fn empty_subscription_refresh_requires_confirmation_for_the_previewed_revision() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut profile = empty_profile()?;
+        profile.rule_pack = Some(crate::rule_data::test_selection());
         profile.service_rules = Some(serde_json::from_str(
-            crate::config::PUBLISHED_SERVICE_RULES,
+            crate::config::PUBLISHED_SERVICE_RULES.as_str(),
         )?);
         let c = controller(dir.path(), &profile)?;
         let mut req =
@@ -1013,7 +1016,7 @@ mod tests {
                     .is_some_and(|text| text.contains("从 GitLab 导入服务规则")))
         );
         profile.service_rules = Some(serde_json::from_str(
-            crate::config::PUBLISHED_SERVICE_RULES,
+            crate::config::PUBLISHED_SERVICE_RULES.as_str(),
         )?);
         private_write(c.profile_location(), &serde_json::to_vec(&profile)?)?;
         let p = c.imported_profile(&req)?;
@@ -1075,7 +1078,8 @@ mod tests {
     {
         let dir = tempfile::tempdir()?;
         let mut doc: Value = serde_json::from_str(DEFAULT_PROFILE)?;
-        doc["service_rules"] = serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?;
+        doc["rule_pack"] = json!(crate::rule_data::test_selection());
+        doc["service_rules"] = serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES.as_str())?;
         doc["nodes"] = json!([{"tag":"west","server":"192.0.2.1","port":1080}]);
         doc["groups"] = json!([
             {"tag":"Home","outbounds":["west"],"selected":"west"},
@@ -1185,6 +1189,7 @@ rules:
                 .unwrap()
                 .contains(&json!({"network":"udp","action":"reject"}))
         );
+        s.profile.rule_pack = Some(crate::rule_data::test_selection());
         template_rules(&mut s.profile, Template::China)?;
         let config = s.render_in(dir.path())?;
         assert!(
@@ -1302,6 +1307,7 @@ rules:
         )?;
         template_rules(&mut profile, Template::Basic)?;
         profile.mode = RoutingMode::Direct;
+        profile.rule_pack = Some(crate::rule_data::test_selection());
         let c = controller(dir.path(), &profile)?;
         let mut req = request(&serde_json::to_string(&profile)?);
         let direct = c.preview_import(&req)?;

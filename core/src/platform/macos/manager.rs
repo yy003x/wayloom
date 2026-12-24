@@ -40,8 +40,8 @@ const JOB_SCRIPT: &str = concat!(
     include_str!("../../../../scripts/sing-box-tun.sh")
 );
 const LIMIT: u64 = 8 << 20;
-// 后台严格解析配置快照。service_policy 从协议 30 开始传递，旧后台只能用于清理。
-const PROTOCOL_VERSION: &str = "30";
+// 协议 31 随快照传递签名规则，旧后台只用于清理。
+const PROTOCOL_VERSION: &str = "31";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -155,9 +155,35 @@ impl Request<&Snapshot> {
         result
     }
 
-    fn send(&self, mut socket: UnixStream, timeout: Duration) -> Result<String> {
-        let bytes = serde_json::to_vec(self)?;
+    fn encode(&self) -> Result<Vec<u8>> {
+        // 后台无须访问用户目录，回滚与切网均从已接纳的快照恢复规则数据。
+        let bytes = match self {
+            Self::Start(s) | Self::Replace(s) | Self::MatchRuntime(s) | Self::ReplaceWithProxy(s)
+                if s.profile.rule_pack.is_some() => {
+                    let needs_pack = s.profile.with_services()?.uses_local_rule_sets();
+                    let mut source = (*s).clone();
+                    let selected = source.profile.rule_pack.as_mut().unwrap();
+                    if !needs_pack {
+                        selected.transport = None;
+                    } else if selected.transport.is_none() {
+                        selected.transport = Some(crate::rule_data::stored(&selected.id)?);
+                    }
+                    let request = match self {
+                        Self::Start(_) => Request::Start(&source),
+                        Self::Replace(_) => Request::Replace(&source),
+                        Self::MatchRuntime(_) => Request::MatchRuntime(&source),
+                        _ => Request::ReplaceWithProxy(&source),
+                    };
+                    serde_json::to_vec(&request)?
+                }
+            _ => serde_json::to_vec(self)?,
+        };
         ensure!(bytes.len() as u64 <= LIMIT, "TUN 配置超过大小限制");
+        Ok(bytes)
+    }
+
+    fn send(&self, mut socket: UnixStream, timeout: Duration) -> Result<String> {
+        let bytes = self.encode()?;
         socket.set_write_timeout(Some(Duration::from_secs(5)))?;
         // 包括候选 TUN 的就绪、最多四条业务探测和原配置恢复。
         socket.set_read_timeout(Some(timeout))?;
@@ -334,7 +360,7 @@ impl TunSupport {
     fn from_version(version: &str) -> Self {
         match version {
             PROTOCOL_VERSION => Self::Current,
-            "28" | "29" => Self::CleanupOnly,
+            "28" | "29" | "30" => Self::CleanupOnly,
             _ => Self::Unsupported,
         }
     }
@@ -1032,6 +1058,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_active_local_sets_require_tun_transport() -> Result<()> {
+        use crate::config::RoutingMode;
+        let mut snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+            "profile": crate::imports::empty_profile()?, "secret":"a".repeat(32)
+        }))?;
+        let p = &mut snapshot.profile;
+        p.tun = true;
+        let mut pack = crate::rule_data::test_selection();
+        let transport = pack.transport.take();
+        p.rule_pack = Some(pack);
+        p.routes.system = serde_json::from_str(r#"[{"outbound":"direct","rule_set":["geosite-google"]}]"#)?;
+        Request::Start(&snapshot).encode()?;
+        snapshot.profile.routes.system.clear();
+        snapshot.profile.import_service_rules(serde_json::from_str(r#"[{"outbound":"Other"}]"#)?);
+        let dir = tempfile::tempdir()?;
+        for mode in [RoutingMode::Global, RoutingMode::Direct] {
+            snapshot.profile.mode = mode;
+            Request::Replace(&snapshot).encode()?;
+            Request::MatchRuntime(&snapshot).encode()?;
+            snapshot.render_in(dir.path())?;
+        }
+        snapshot.profile.mode = RoutingMode::Rule;
+        snapshot.profile.rule_pack.as_mut().unwrap().transport = transport;
+        let data = Request::ReplaceWithProxy(&snapshot).encode()?;
+        let Request::ReplaceWithProxy(sent) = serde_json::from_slice::<Request<Snapshot>>(&data)? else {
+            bail!("TUN 请求类型发生变化")
+        };
+        assert!(sent.profile.rule_pack.unwrap().transport.is_some());
+        Ok(())
+    }
+
+    #[test]
     fn company_probe_replaces_only_the_accepted_handoff_target() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let active = ActiveTun { config: dir.path().join("runtime.json"), port: 2080, ipv6: false };
@@ -1220,6 +1278,7 @@ mod tests {
     fn manager_accepts_only_the_fixed_protocol() {
         assert_eq!(TunSupport::from_version("28"), TunSupport::CleanupOnly);
         assert_eq!(TunSupport::from_version("29"), TunSupport::CleanupOnly);
+        assert_eq!(TunSupport::from_version("30"), TunSupport::CleanupOnly);
         assert_eq!(
             TunSupport::from_version(PROTOCOL_VERSION),
             TunSupport::Current

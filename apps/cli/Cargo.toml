@@ -11,6 +11,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+base64 = "0.22"
+sha2 = "0.10"
 
 [[bin]]
 name = "wayloom"

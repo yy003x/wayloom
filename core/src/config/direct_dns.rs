@@ -2,7 +2,7 @@ use super::{DIRECT_RETRY, Profile, Rule, SELECTOR_DNS};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-// 只允许随包交付的公网域名库。不能把任意 .cn、个人直连规则或默认出口当作公网证明。
+// 只允许签名规则包提供的公网域名库。不能把任意 .cn、个人直连规则或默认出口当作公网证明。
 fn retry_set(tag: &str) -> Option<&'static str> {
     match tag {
         "geosite-builtin-cn" => Some("retry-cn"),
@@ -23,7 +23,9 @@ pub(super) struct Retry {
 impl Retry {
     pub fn new(profile: &Profile, rules: &[&Rule], runtime: bool) -> Self {
         let mut retry = Self::default();
-        if !cfg!(target_os = "macos") || !runtime || !profile.tun || profile.uses_network_dns() {
+        if !cfg!(target_os = "macos") || !runtime || !profile.tun
+            || profile.uses_network_dns() || profile.rule_pack.is_none()
+        {
             return retry;
         }
         for rule in rules {

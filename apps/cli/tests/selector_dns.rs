@@ -11,6 +11,16 @@ use std::{
 use wayloom_backend::Snapshot;
 use wayloom_backend::imports::{Template, template_rules};
 
+#[path = "../../../tests/support/rule_pack.rs"]
+mod rule_pack;
+
+fn attach_pack(snapshot: &mut Snapshot) -> Result<()> {
+    let mut doc = serde_json::to_value(&snapshot.profile)?;
+    rule_pack::attach_pack(&mut doc, false);
+    snapshot.profile = serde_json::from_value(doc)?;
+    Ok(())
+}
+
 struct Kernel(Child);
 impl Drop for Kernel {
     fn drop(&mut self) {
@@ -60,6 +70,7 @@ fn local_http_and_socks_clients_use_the_configured_shadowsocks_exit() -> Result<
         passwords: Default::default(),
         password_revisions: Default::default(),
     };
+    attach_pack(&mut snapshot)?;
     template_rules(&mut snapshot.profile, Template::China)?;
     let mut runtime = snapshot.render_in(dir.path())?;
     // 通过回环端口送入 DNS 查询，保留生成的 DNS 与业务分流规则。
@@ -259,6 +270,9 @@ fn address_rule_controls_a_domain_sent_to_the_mixed_port() -> Result<()> {
             passwords: Default::default(),
             password_revisions: Default::default(),
         };
+        if matches!(policy, Template::China | Template::Services) {
+            attach_pack(&mut s)?;
+        }
         if policy == Template::Services {
             s.profile.service_groups = Some(serde_json::from_value(json!({"Other":"otherwise"}))?);
             s.profile.service_rules = Some(serde_json::from_value(json!([{"outbound":"Other"}]))?);

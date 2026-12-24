@@ -93,6 +93,17 @@ impl ProfileFiles {
         Ok(serde_json::from_str(&self.resolved_personal()?)?)
     }
 
+    pub(crate) fn installed_rule_pack(&self) -> Result<Option<crate::rule_data::Selection>> {
+        // 个人编辑器允许修复损坏的 JSON。能解析时仅从磁盘读取规则包选择，忽略草稿中的替换。
+        let Ok(mut doc) = serde_json::from_str::<Value>(self.personal.trim_start_matches('\u{feff}')) else {
+            return Ok(None);
+        };
+        match doc.get_mut("rule_pack") {
+            Some(pack) => Ok(serde_json::from_value(pack.take())?),
+            None => Ok(None),
+        }
+    }
+
     fn catalog(&self) -> Result<(Profile, String, Option<String>)> {
         let mut doc: Value = serde_json::from_str(self.personal.trim_start_matches('\u{feff}'))?;
         ensure!(uses_system_file(&doc)?, "个人配置必须引用 {FILE}");
@@ -112,7 +123,18 @@ impl ProfileFiles {
     }
 
     fn catalog_revision(&self) -> Result<String> {
-        Ok(crate::profile_revision(self.rules.as_deref().context("找不到 system-rules.json")?))
+        let raw = self.rules.as_deref().context("找不到 system-rules.json")?;
+        let doc: Value = serde_json::from_str(self.personal.trim_start_matches('\u{feff}'))?;
+        Ok(if let Some(pack)=doc.get("rule_pack") {
+            crate::profile_revision(&format!("{pack}\n{raw}"))
+        } else { crate::profile_revision(raw) })
+    }
+
+    pub(crate) fn update_rules(&self, change: crate::rule_update::Update) -> Result<Profile> {
+        ensure!(change.base == self.catalog_revision()?, "系统规则已修改，请重新读取");
+        let (profile, _, issue) = self.catalog()?;
+        ensure!(!change.automatic || issue.is_none(), "本地系统分类损坏，请手动导入规则包");
+        change.apply(profile)
     }
 
     pub(crate) fn edit_catalog(&self, base: &str, rules: Vec<Rule>) -> Result<Profile> {
@@ -550,7 +572,7 @@ mod tests {
             assert!(apply(template)?.is_string());
         }
         assert!(apply("services").is_err());
-        fs::write(ctl.system_path(), crate::config::PUBLISHED_SERVICE_RULES)?;
+        fs::write(ctl.system_path(), crate::config::PUBLISHED_SERVICE_RULES.as_str())?;
         assert!(apply("services")?.is_string());
         assert_eq!(ctl.personal_text()?, "{");
         Ok(())
@@ -741,7 +763,7 @@ mod tests {
         assert!(p.service_policy.is_none());
         assert_eq!(p.routes.personal[0].outbound, "service:Other");
         assert_eq!(p.with_services()?.routes.personal[0].outbound, "Other");
-        p.import_service_rules(serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?);
+        p.import_service_rules(serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES.as_str())?);
         p.validate()?;
         let pins = p.service_groups.as_ref().unwrap();
         assert_eq!(pins["Other"], "west");
@@ -767,7 +789,7 @@ mod tests {
         doc["final"] = json!("selected");
         doc["service_groups"] = json!({"Models":"direct","Other":"direct"});
         fs::write(ctl.profile_location(), doc.to_string())?;
-        fs::write(ctl.system_path(), crate::config::PUBLISHED_SERVICE_RULES)?;
+        fs::write(ctl.system_path(), crate::config::PUBLISHED_SERVICE_RULES.as_str())?;
         ctl.initialize_system_files()?;
         let saved = ctl.stored_files()?;
         let p = saved.profile()?;
@@ -783,7 +805,7 @@ mod tests {
         let aliases = p.service_tags();
         assert_eq!(p.service_target("Anthropic", &aliases), Some("selected"));
         assert_eq!(p.service_target("Other", &aliases), Some("direct"));
-        assert_eq!(saved.rules.as_deref(), Some(crate::config::PUBLISHED_SERVICE_RULES));
+        assert_eq!(saved.rules.as_deref(), Some(crate::config::PUBLISHED_SERVICE_RULES.as_str()));
         ctl.initialize_system_files()?;
         assert!(ctl.stored_files()? == saved);
         let edit: crate::edit::PanelEdit = serde_json::from_value(json!({"changes":{"final":"Travel"}}))?;
@@ -810,7 +832,7 @@ mod tests {
         ctl.persist_complete_profile(&doc.to_string())?;
         let files = ctl.stored_files()?;
         files.profile()?.validate()?;
-        let next = files.edit_catalog(&files.catalog_revision()?, serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?)?;
+        let next = files.edit_catalog(&files.catalog_revision()?, serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES.as_str())?)?;
         next.validate()?;
         let pins = next.service_groups.as_ref().unwrap();
         assert_eq!(pins.get("Models").map(String::as_str), Some("hk"));
@@ -856,6 +878,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let ctl = Controller::in_directory(dir.path());
         let mut old: Value = serde_json::from_str(DEFAULT_PROFILE)?;
+        old["rule_pack"] = json!(crate::rule_data::test_selection());
         old["rules"] = json!([
             {"domain":["api.corp.test"],"network":"tcp","outbound":"direct"},
             {"source":"import","domain":["subscription.test"],"outbound":"direct"}
@@ -965,18 +988,16 @@ mod tests {
         let before = ctl.stored_files()?;
         let invalid = json!({"save_system_rules":{"base":ctl.system_document()?["base"],
             "rules":[{"outbound":"其他默认"},{"outbound":"AI模型","domain":["example.org"]}]}});
-        let rejected = ctl
-            .run_change(crate::Change::Panel(invalid.to_string()))
-            .unwrap_err();
+        // 只验证候选配置，避免在临时目录查询或接管宿主机的 launchd 服务。
+        let rejected = ctl.validate_personal_with_corp(&merge(invalid)?).unwrap_err();
         assert!(rejected.to_string().contains("末尾"), "{rejected:#}");
         assert!(ctl.stored_files()? == before);
         let corp_base = ctl.corp_document()?["base"].clone();
         let changed_corp = r#"{"domain_suffix":["corp.example.org"],"ip_cidr":[]}"#;
         fs::write(ctl.corp_path(), changed_corp)?;
-        let stale = json!({"save_corp_rules":{"base":corp_base,"text":changed_corp}});
-        let rejected = ctl
-            .run_change(crate::Change::Panel(stale.to_string()))
-            .unwrap_err();
+        let stale = json!({"base":corp_base,"text":changed_corp});
+        let rejected = ctl.prepare_corp_edit(serde_json::from_value(stale)?)
+            .err().context("应拒绝过期的内网清单")?;
         assert!(rejected.to_string().contains("已改变"), "{rejected:#}");
         assert_eq!(fs::read_to_string(ctl.corp_path())?, changed_corp);
         let mut p = ctl.profile()?;

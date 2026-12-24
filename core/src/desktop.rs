@@ -51,6 +51,16 @@ impl Controller {
         match action {
             "profile" => self.desktop_profile(),
             "system-rules-read" => self.system_document(),
+            "verify-rule-pack" => {
+                let pack = crate::rule_data::Pack::verify(request["bundle"].as_str().context("缺少规则包")?)?;
+                if let Some(version) = request["version"].as_str() {
+                    anyhow::ensure!(pack.selection.version == version, "签名版本与发布版本不一致");
+                }
+                if let Some(raw) = request["corporate"].as_str() {
+                    pack.verify_corp(raw)?;
+                }
+                Ok(json!({"version":pack.selection.version,"count":pack.rules.len()}))
+            }
             "corp-rules-read" => self.read_corp_rules(),
             "corp-rules-path" => Ok(json!(self.corp_path())),
             "corp-rules-validate" => Ok(json!(crate::corplink::CorpRules::parse(

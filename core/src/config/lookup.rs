@@ -103,8 +103,10 @@ impl Profile {
                     .map(|i| priorities.get(i).copied().context("内核返回了未知规则序号"))
                     .collect::<Result<HashSet<_>>>()?
             };
-            let bundled: HashMap<_, _> = crate::rule_data::BUNDLED_TAGS
-                .lines()
+            let pack = if rules.iter().any(|(_, r)|r.rule_set.iter().any(|tag|crate::rule_data::is_local(tag))) {
+                self.rule_data()?
+            } else { None };
+            let bundled: HashMap<_, _> = pack.iter().flat_map(|p|p.selection.tags.iter().map(String::as_str))
                 .enumerate()
                 .map(|(i, tag)| (tag, i))
                 .collect();
@@ -112,8 +114,9 @@ impl Profile {
             for tag in rules.iter().flat_map(|(_, r)| &r.rule_set) {
                 let known = bundled.contains_key(tag.as_str());
                 ensure!(
-                    known || !tag.starts_with("geosite-preset-"),
-                    "未随包分发的服务规则集 {tag}"
+                    known || !crate::rule_data::is_local(tag)
+                        || (pack.is_none() && crate::rule_data::legacy_tag(tag)),
+                    "缺少规则集 {tag}，请先导入完整规则包"
                 );
                 needs_index |= known;
             }
@@ -121,7 +124,7 @@ impl Profile {
                 kernel_hits(
                     host,
                     "binary",
-                    include_bytes!("../../../config/sing-box/rules/lookup/lookup.srs"),
+                    &pack.as_ref().context("缺少规则包")?.index,
                 )?
             } else {
                 HashSet::new()
@@ -292,12 +295,13 @@ mod tests {
             {"tag":"nested-mixed","outbounds":["mixed"],"selected":"mixed"}
         ]);
         doc["selected"] = json!("direct");
-        doc["service_rules"] = serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?;
+        doc["service_rules"] = serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES.as_str())?;
         let mut p: Profile = serde_json::from_value(doc)?;
+        p.rule_pack = Some(crate::rule_data::test_selection());
         assert_eq!(p.service_outlets().collect::<Vec<_>>(), ["direct", "travel", "auto", "n"]);
         assert_eq!(p.service_default("Overseas"), Some("travel"));
         assert!(p.upgrade_service_policy());
-        for service in p.service_names() {
+        for service in p.clone().service_names() {
             for tag in ["corplink", "mixed", "nested-mixed"] {
                 assert!(p.select_service(service, tag.into()).is_err());
             }
@@ -366,10 +370,11 @@ mod tests {
     #[test]
     fn five_services_match_products_verification_hosts_regions_and_fallback() -> Result<()> {
         let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
-        p.service_rules = Some(serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?);
+        p.rule_pack = Some(crate::rule_data::test_selection());
+        p.service_rules = Some(serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES.as_str())?);
         assert_eq!(p.service_names(), ["Anthropic", "Models", "Mainland", "Overseas", "Other"]);
         p.initialize_service_policy();
-        for name in p.service_names().into_iter().filter(|id| *id != "Other") {
+        for name in p.clone().service_names().into_iter().filter(|id| *id != "Other") {
             p.select_service(name, "direct".into())?;
         }
         let expanded = p.with_services()?;
@@ -390,6 +395,9 @@ mod tests {
             ("notebooklm.google.com", "Overseas"), ("jules.google.com", "Overseas"), ("flow.google.com", "Overseas"),
             ("www.cloudflare.com", "Overseas"), ("sub.accounts.google.com", "Overseas"),
             ("x.com", "Overseas"), ("api.github.com","Overseas"), ("netflix.com", "Overseas"),
+            ("dashscope.aliyuncs.com", "Mainland"), ("trial.cn-beijing.maas.aliyuncs.com", "Mainland"),
+            ("llm-example.cn-beijing.maas.aliyuncs.com", "Mainland"),
+            ("dashscope-intl.aliyuncs.com", "direct"), ("llm-example.ap-southeast-1.maas.aliyuncs.com", "direct"),
             ("www.taobao.com", "Mainland"), ("223.5.5.5", "Mainland"), ("2400:3200::1", "Mainland"),
             ("wikipedia.org", "Overseas"), ("8.8.8.8", "Overseas"), ("2606:4700:4700::1111", "Overseas"),
             ("unlisted-7d31-wayloom.com", "direct"), ("192.0.2.42", "direct"),
@@ -413,6 +421,7 @@ mod tests {
     #[test]
     fn rule_query_uses_the_original_lookup_policy_with_an_other_override() -> Result<()> {
         let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
+        p.rule_pack = Some(crate::rule_data::test_selection());
         p.nodes =
             serde_json::from_value(json!([{"tag":"proxy","server":"192.0.2.1","port":1080}]))?;
         p.service_rules = Some(serde_json::from_value(json!([{"outbound":"Other"}]))?);
@@ -436,6 +445,7 @@ mod tests {
     #[test]
     fn personal_service_references_keep_their_priority_when_a_pin_is_cleared() -> Result<()> {
         let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
+        p.rule_pack = Some(crate::rule_data::test_selection());
         p.nodes =
             serde_json::from_value(json!([{"tag":"Mainland","server":"192.0.2.1","port":1080}]))?;
         p.service_rules = Some(serde_json::from_value(json!([
@@ -465,7 +475,8 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let controller = Controller::in_directory(dir.path());
         let mut p: Value = serde_json::from_str(DEFAULT_PROFILE)?;
-        p["service_rules"] = serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES)?;
+        p["rule_pack"] = json!(crate::rule_data::test_selection());
+        p["service_rules"] = serde_json::from_str(crate::config::PUBLISHED_SERVICE_RULES.as_str())?;
         p["service_groups"] = json!({"Anthropic":"direct","Models":"node"});
         p["nodes"] = json!([{"tag":"node","server":"localhost","port":1081}]);
         p["rules"] = json!([
@@ -513,7 +524,8 @@ mod tests {
     #[test]
     fn public_retry_sets_require_more_than_a_top_level_suffix() -> Result<()> {
         let matches = |tag, host| -> Result<bool> {
-            let data = crate::rule_data::bundled_contents(tag).unwrap();
+            let pack = crate::rule_data::Pack::verify(&crate::rule_data::test_pack())?;
+            let data = pack.bytes(tag).unwrap();
             Ok(!kernel_hits(host, "binary", data)?.is_empty())
         };
         let unknown = "zz-not-in-geosite-data-unit999.cn";
@@ -532,6 +544,7 @@ mod tests {
     #[test]
     fn bundled_and_inline_destination_conditions_match_as_a_union() -> Result<()> {
         let mut p: Profile = serde_json::from_str(DEFAULT_PROFILE)?;
+        p.rule_pack = Some(crate::rule_data::test_selection());
         p.service_groups = None;
         p.routes.ordinary = serde_json::from_value(json!([
             {"ip_cidr":["192.0.2.0/24"],"rule_set":["geoip-builtin-cn"],"outbound":"direct"},

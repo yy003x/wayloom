@@ -46,8 +46,6 @@ version=$("$bundle/Helpers/wayloom" --version)
 plutil -replace CFBundleShortVersionString -string "${version#wayloom }" "$bundle/Info.plist"
 install -m 755 "$prefix/bin/sing-box" "$bundle/Helpers/sing-box"
 cp "$prefix/LICENSE" "$bundle/Resources/sing-box-license.txt"
-mkdir "$bundle/Resources/rule-data"
-cp config/sing-box/rules/*.txt "$bundle/Resources/rule-data/"
 cp packaging/macos/GPL-3.0.txt "$prefix/.brew/sing-box.rb" "$prefix/sbom.spdx.json" "$bundle/Resources/"
 /bin/bash "$root/scripts/package/corplink.sh" "$bundle/Resources/corplink"
 sparkle=$(/bin/bash "$root/scripts/package/sparkle.sh")

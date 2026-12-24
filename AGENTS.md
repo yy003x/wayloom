@@ -32,7 +32,7 @@ wayloom/
 │   └── tests/                    # Rust 核心集成测试
 ├── providers/corplink/           # 飞连运行时，独立 Cargo 工作区和容器镜像
 ├── config/                       # 随仓库交付的默认配置和示例
-│   └── sing-box/                 # 配置模板、系统规则及 rules/ 规则数据
+│   └── sing-box/                 # 初始配置与用户配置示例
 ├── launchd/                      # macOS 服务的 plist 模板
 ├── packaging/
 │   ├── macos/                    # App 元数据、签名校验材料和许可证
@@ -54,12 +54,12 @@ wayloom/
 - **双平台界面**：新页面放入 `apps/desktop/frontend/src/pages/`，共用控件放入同级 `components/`。页面通过 `src/api.ts` 调用 Go/Wails 宿主。共享图片和图标统一放入 `apps/desktop/assets/`；打包脚本会将前端产物和静态资源组装到 Go 构建目录。
 - **跨平台行为**：配置校验、规则优先级、订阅解析和配置初始化在 `core/` 实现一次。常规桌面命令沿用 **React → Go/Wails → `wayloom desktop <action>` → Rust 核心**。CLI 负责命令分发和输入输出，Go 宿主负责调用、取消和向界面传递状态。例如调整规则优先级时，匹配逻辑改在 `core/src/config/` 及对应模块，前端只负责编辑和呈现。
 - **平台能力**：Rust 控制器依赖操作系统的部分放入 `core/src/platform/<平台>/`。需要 Sparkle、AppKit、Windows 会话或系统代理 API 时，沿用已有 Swift、Go 平台文件或 C# 实现。系统能力可供共享桌面调用；`apps/macos/ui/` 和 `apps/windows/ui/` 只承载各自原生面板的界面代码。
-- **飞连与规则数据**：飞连连接协议、认证及容器内执行的程序归 `providers/corplink/`，宿主机管理容器与实例的脚本归 `scripts/corplink/`。默认服务规则源文件位于 `config/sing-box/system-rules.json`，由 GitLab 分发，用户在客户端导入。规则引用的 `.srs` 数据随安装包交付。公司内网域名和 CIDR 清单由 GitLab 的 `internal-rules` 专用分支独立维护和交付。
+- **飞连与规则数据**：飞连连接协议、认证及容器内执行的程序归 `providers/corplink/`，宿主机管理容器与实例的脚本归 `scripts/corplink/`。服务分类、服务组、域名和 IP 规则库、查询索引、DNS 重试数据、许可证及飞连清单统一维护在 GitLab 的 `yangyang/wayloom-rules` 仓库，由独立 Release 分发。应用仓库和安装包不携带这些数据。签名包验证、选择与回退由 `core/src/rule_data.rs` 和 `core/src/rule_update.rs` 处理。飞连清单单独导入，`tun_checks.company_url` 随清单保存。
 - **打包与测试**：安装包要携带的元数据和分发文件放在 `packaging/`，生成或组装它们的脚本放在 `scripts/package/`。Rust 单元测试随模块，核心和 CLI 集成测试分别放在各自的 `tests/`；需要运行应用、服务或安装包的测试放在仓库根目录的 `tests/`。按改动涉及的平台和调用路径选择验证入口，具体命令见 [README.md](README.md) 和 [Makefile](Makefile)。
 
 新增功能优先扩展对应模块。确需调整上述目录或跨层职责时，在同一变更中更新本文件及受影响的调用方、资源引用和构建入口。
 
-本机规则分文件保存在 `~/.wayloom/config/`。个人规则、模板和服务出口归 `profile.json`，系统服务分类归 `system-rules.json`，飞连内网清单和企业探测地址 `tun_checks.company_url` 归 `corplink-rules.json`。独立服务分类的读写和事务恢复由 `core/src/service_file.rs` 统一处理，分类和选定出口在渲染时合并。
+本机规则分文件保存在 `~/.wayloom/config/`。个人规则、模板和服务出口归 `profile.json`，系统服务分类归 `system-rules.json`，飞连内网清单和企业探测地址 `tun_checks.company_url` 归 `corplink-rules.json`。已导入的签名包与上一版分类按摘要缓存在 `~/.wayloom/rules/`。独立服务分类的读写和事务恢复由 `core/src/service_file.rs` 统一处理，分类和选定出口在渲染时合并。
 
 ## 跨平台调用示例：保存飞连内网规则
 

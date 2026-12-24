@@ -66,7 +66,7 @@ try {
     Copy-Item "$kernel/sing-box.exe","$kernel/libcronet.dll" $out
     $licenses = New-Item -ItemType Directory -Path "$out/licenses"
     Copy-Item "$kernel/LICENSE" "$licenses/sing-box.txt"
-    Copy-Item packaging/macos/GPL-3.0.txt,config/sing-box/rules/*LICENSE.txt,config/sing-box/rules/NOTICE.txt $licenses
+    Copy-Item packaging/macos/GPL-3.0.txt $licenses
     Copy-Item apps/desktop/frontend/packages/MZ-GUI-LICENSE "$licenses/MZ-GUI.txt"
     Copy-Item apps/desktop/frontend/packages/Bootstrap-Icons-LICENSE "$licenses/Bootstrap-Icons.txt"
     Copy-Item providers/corplink/LICENSE "$licenses/corplink.txt"

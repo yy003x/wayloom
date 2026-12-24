@@ -19,6 +19,7 @@ import (
 type DesktopService struct {
 	backendClient
 	mu          sync.Mutex
+	rulesToken  string
 	owner       io.Closer
 	tray        *application.SystemTray
 	statusItem  *application.MenuItem

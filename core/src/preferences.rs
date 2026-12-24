@@ -42,12 +42,18 @@ impl Controller {
             if let Some(flag) = request["daily"].as_bool() {
                 v["subscriptionDailyRefresh"] = flag.into();
             }
+            for key in ["checkRules", "autoRules"] {
+                if let Some(flag) = request[key].as_bool() {
+                    v[key] = flag.into();
+                }
+            }
             if let Some(theme) = request["theme"].as_str() {
                 ensure!(matches!(theme, "system" | "light" | "dark"), "未知外观");
                 v["theme"] = theme.into();
             }
             Ok(
-                json!({"daily":v["subscriptionDailyRefresh"].as_bool().unwrap_or(false),"theme":v["theme"].as_str().unwrap_or("system")}),
+                json!({"daily":v["subscriptionDailyRefresh"].as_bool().unwrap_or(false),"theme":v["theme"].as_str().unwrap_or("system"),
+                    "checkRules":v["checkRules"].as_bool().unwrap_or(false),"autoRules":v["autoRules"].as_bool().unwrap_or(false)}),
             )
         })?;
         if action == "preferences" {

@@ -19,6 +19,11 @@ import (
 var assets embed.FS
 
 func main() {
+	// 在宿主命令、Windows 会话或 WebView 有机会创建子进程之前移除环境凭据。
+	service := &DesktopService{}
+	if err := service.takeRulesToken(); err != nil {
+		log.Fatal(err)
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		log.Fatal(err)
@@ -44,7 +49,8 @@ func main() {
 	}
 	lifetime, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service := &DesktopService{backendClient: backendClient{cli: cli, lifetime: lifetime, running: new(sync.RWMutex)}, cancelAll: cancel}
+	service.backendClient = backendClient{cli: cli, lifetime: lifetime, running: new(sync.RWMutex)}
+	service.cancelAll = cancel
 	var window *application.WebviewWindow
 	app := application.New(application.Options{
 		Name: "Wayloom", Assets: application.AssetOptions{Handler: application.BundledAssetFileServer(frontend)},

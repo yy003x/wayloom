@@ -57,7 +57,7 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:2080 \
 | `service_groups` | 各服务组选定的出口，随个人配置保存。 |
 | `service_rules_file` | 引用同目录的 `system-rules.json`，其中的 JSON 数组保存系统服务分类。 |
 
-本地引用和 GitLab 导入统一使用 `system-rules.json`。首次安装时该文件为空数组。导出可分享配置时会内嵌服务分类，方便在其他电脑上导入。
+本地引用和 GitLab 导入统一使用 `system-rules.json`。首次安装时该文件为空数组。导出的可分享配置内嵌服务分类。接收方使用本机规则库，需要先导入匹配的签名包。
 
 飞连清单保存在同目录的 `corplink-rules.json`。首次打开「飞连内网」时，Wayloom 会将个人文件中可等价转换的内网规则写入清单。遇到无法转换的条件或动作时，会保留原文并提示核对。清单可手动编辑或从 GitLab 导入。
 
@@ -93,9 +93,18 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:2080 \
 
 五个服务组的出口列表依次显示「默认」「节点-直连」、其他非飞连节点（`节点-名称`）和个人组（`分组-名称`，含嵌套组的所有成员均须为个人出口）。首次从 GitLab 导入时，大陆网站选「节点-直连」，其余四组选「默认」。选择「默认」后，收起的列表显示实际配置的出口，例如 `默认-MiyaIP`。在「代理策略」把默认出口改为直连并应用后，这些服务组会显示 `默认-直连`，单独选择的节点或分组继续使用原出口。服务组的选择立即保存，重新导入分类会保留已有选择。「其他流量」用于前面规则均未命中的流量。
 
-在「分流规则 → 系统服务」点击「从 GitLab 导入服务规则」。下载成功且规则通过校验后，Wayloom 会用最新清单一次性替换 `system-rules.json` 中的全部分类，并应用到正在运行的代理。下载或校验失败时会显示错误，继续使用原规则。若编辑器有未保存的修改，导入前会提示确认。
+系统规则和飞连内网由 [yangyang/wayloom-rules](https://gitlab.xiaoluxue.cn/yangyang/wayloom-rules) 独立发布。更新分类、服务组、域名库或 IP 库时，只需发布新版规则。Wayloom 1.0.3 仍使用原项目的稳定下载地址。
 
-手动编辑时，点击文件路径打开分类，修改后点击「保存并应用」。打开草稿期间若有人改了同一份分类，保存时会提示重新读取并合并。系统服务和飞连内网都从 GitLab 的 `wayloom-rules/stable/` 下载。系统服务依次匹配产品及其指定依赖、地区域名、地区 IP，最后使用「其他流量」。地区 IP 按注册地识别。OpenAI、ChatGPT、Codex、Cursor 和 Apple、GitHub、Google、YouTube 首页按地区规则匹配。[系统服务规则源文件](config/sing-box/system-rules.json)
+在「分流规则 → 系统服务」选择以下任意一种方式导入完整规则包。
+
+- 点击「从 GitLab 导入服务规则」。如果 GitLab 要求登录，在「GitLab 下载凭据」输入有项目读取权限的 `read_api` 令牌，点击「验证并使用」。两个导入入口共用该令牌，仅本次运行有效。
+- 点击「打开发布页」，登录 [GitLab](https://gitlab.xiaoluxue.cn/yangyang/wayloom-rules/-/releases) 并下载 `wayloom-rules.json`，点击「导入本地文件」选择该文件。若只替换服务分类，可在已有匹配规则库的设备上导入 `system-rules.json`。
+
+完整包的签名和文件摘要校验通过后，Wayloom 会同时切换服务分类和规则库，并应用到正在运行的代理。下载或验签失败时继续使用原规则。已有分类时，可用「回退上一版」恢复导入前的分类及对应规则库。首次从旧版升级时，旧规则能否运行取决于本机是否仍有校验通过的旧版缓存。
+
+「检查更新」只查询最新版本。启动时检查、自动应用均需手动开启，启动时可用环境变量 `WAYLOOM_RULES_TOKEN` 提供令牌。自动应用只更新已启用的系统服务，遇到本地手动修改的分类会提示手动导入。飞连清单始终单独预览并保存。
+
+手动编辑时，点击文件路径打开分类，修改后点击「保存并应用」。打开草稿期间若有人改了同一份分类，保存时会提示重新读取并合并。系统服务依次匹配产品及其指定依赖、地区域名、地区 IP，最后使用「其他流量」。地区 IP 按注册地识别。OpenAI、ChatGPT、Codex、Cursor 和 Apple、GitHub、Google、YouTube 首页按地区规则匹配。[系统服务规则源文件](https://gitlab.xiaoluxue.cn/yangyang/wayloom-rules/-/blob/main/system-rules.json)
 
 `service_groups` 支持中文组名和原英文标识，例如 `{"AI模型":"hk-01","大陆网站":"direct","海外网站":"个人组"}`。规则文件中的 `Anthropic`、`Models`、`Other` 分别对应「A社分流」「AI模型」「其他流量」。导入五组清单会保留已有的出口选择。个人或订阅规则显式引用已移除的组时，会保留原先使用的出口。每组都可以通过实际出口测 HTTP 延迟和查询公网 IP。
 
@@ -137,13 +146,13 @@ Windows 共享桌面支持在代理运行中刷新已有订阅，导入新配置
 }
 ```
 
-`tag` 用于规则引用，`label` 是面板显示名称。`selected` 也可作为规则出口，表示使用当前选择。默认系统规则和大陆直连模板引用的二进制规则集（`.srs`）随包分发，个人添加的远程规则集按需下载。[初始配置](config/sing-box/profile.default.json) · [含公司内网和公网节点的分流示例](config/sing-box/profile.example.json) · [规则数据来源及许可](config/sing-box/rules/NOTICE.txt)
+`tag` 用于规则引用，`label` 是面板显示名称。`selected` 也可作为规则出口，表示使用当前选择。系统服务和大陆直连模板使用签名规则包内的二进制规则集（`.srs`），首次使用前请导入完整包，个人添加的远程规则集按需下载。[初始配置](config/sing-box/profile.default.json) · [含公司内网和公网节点的分流示例](config/sing-box/profile.example.json) · [规则数据来源及许可](https://gitlab.xiaoluxue.cn/yangyang/wayloom-rules/-/blob/main/rules/NOTICE.txt)
 
 ## DNS 和 Fake-IP
 
 在「设置 → 代理上游 DNS」中选择默认、跟随当前网络、自定义 UDP 或自定义 HTTPS，然后点击「应用 DNS」。固定上游支持 IPv4 和 IPv6 地址。也可在「订阅节点 → 编辑配置 → 可视化编辑 → DNS 上游」中随个人配置一起保存。直连优先使用当前网络的解析器。
 
-macOS TUN 在规则模式下会处理直连域名的临时解析故障。这项重试仅适用于 TUN 还原的 Fake-IP 连接，且出口固定为直连，域名命中内置地区库中的具体域名或多级后缀。仅凭 `.cn` 等顶级后缀命中的域名，以及通过 mixed 端口提交的域名，沿用原有解析方式。
+macOS TUN 在规则模式下会处理直连域名的临时解析故障。这项重试仅适用于 TUN 还原的 Fake-IP 连接，且出口固定为直连，域名命中已导入的签名地区库中的具体域名或多级后缀。仅凭 `.cn` 等顶级后缀命中的域名，以及通过 mixed 端口提交的域名，沿用原有解析方式。
 
 系统查询 IPv4 地址超时、失败或返回空结果时，Wayloom 会向当前物理网卡的 DNS 复查。只有网卡 DNS 全部超时或返回 `SERVFAIL`，才向配置的上游重试本次查询，默认上游为 `223.5.5.5`。下一次仍优先使用当前网络。
 
@@ -207,7 +216,7 @@ macOS 将企业账号密码保存在当前用户的登录钥匙串，并绑定�
 企业启用自签网关证书时，客户端从飞连官方 HTTPS 企业发现接口取得该企业的网关叶证书。连接动态节点 IP 时，客户端核对完整证书、有效期、服务器用途和 TLS 握手签名。网关证书只用于节点探测、建连和断开上报，企业门户和飞书登录仍按各自域名校验证书。已使用该模式的安装会在下次启动时重新查询证书。手工指定门户且仅使用本地 CA 的部署可以在飞连配置中设置 `"directory_gateway_tls": false`。
 
 - 飞连的本机 SOCKS5 地址是 `127.0.0.1:1080`，授权与状态页位于 `http://127.0.0.1:18080/`。
-- 在「飞连内网 → 内网分流规则」点击「从 GitLab 导入」，即可匿名下载规则清单，也可导入本地同格式 JSON。查看增删差异后点击「保存并应用」。表单与 JSON 编辑同一份 `corplink-rules.json`，匹配公司地址的 TCP 走飞连、UDP 被拒绝，直连后缀单独匹配。选中条目后点击「复制为个人规则」可在 `profile.json` 中保留优先匹配的副本。[下载规则 JSON](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom-rules/stable/corplink-rules.json)
+- 在「飞连内网 → 内网分流规则」点击「从 GitLab 导入」，会按同版签名包校验清单。也可从发布页下载 `corplink-rules.json` 并选择「导入本地 JSON」。本地文件只校验格式和内容，请确认来源。预览默认勾选「保留本地额外网段」，取消勾选后以导入文件为准。查看增删差异后点击「保存并应用」。表单与 JSON 编辑同一份 `corplink-rules.json`，匹配公司地址的 TCP 走飞连、UDP 被拒绝，直连后缀单独匹配。选中条目后点击「复制为个人规则」可在 `profile.json` 中保留优先匹配的副本。[规则发布页](https://gitlab.xiaoluxue.cn/yangyang/wayloom-rules/-/releases)
 - 在个人配置中添加 `{"tag":"corplink","server":"127.0.0.1","port":1080}`，把公司域名或网段的 `outbound` 设为 `corplink`。需要访问的公网域名可以继续使用其他节点。
 - 源码入口的飞连启停、状态查询和登录守护使用同一套脚本和专用实例，已安装 App 可提供工具和镜像。用 `make watchdog enable` 注册守护后，它按保存的启停意图恢复服务。`make corplink stop` 停止飞连容器。`make corplink stop-all` 在专用实例没有其他运行容器时一并关闭该实例。
 
@@ -219,7 +228,8 @@ macOS 将企业账号密码保存在当前用户的登录钥匙串，并绑定�
 | --- | --- | --- |
 | `config/` | 个人配置、系统服务分类、飞连内网清单和面板偏好 | `profile.json`、`system-rules.json`、`corplink-rules.json`、`preferences.json` |
 | `run/` | 桌面操作进度、取消标记和订阅重试时间 | 任务目录、`panel-state.json` 和 macOS 退出清理日志 `quit.log` |
-| `run/service/` | 启动配置、内置规则和服务恢复记录 | 运行配置、控制锁、已应用的状态和 Windows 系统代理恢复记录 |
+| `rules/` | 已导入的签名规则包和回退记录 | 按 SHA-256 存储的 JSON 文件 |
+| `run/service/` | 启动配置、规则缓存和服务恢复记录 | 运行配置、控制锁、已应用的状态和 Windows 系统代理恢复记录 |
 | `run/sing-box/` | 用户态内核的工作目录 | 服务标记、规则集、内核数据库与日志 |
 | `run/work/` | 跨进程工作文件 | macOS 测速套接字、Windows 校验文件和飞连虚拟机挂载的引导盘 |
 | `run/webview/` | Windows 共享桌面的 WebView2 用户数据 | 窗口使用的浏览器配置和缓存 |
@@ -309,5 +319,7 @@ make build app
 发布新的 macOS 构建时，把 `wayloom-arm64.zip`、本次清单引用的 `.delta` 文件和 `appcast.xml` 上传到项目 Generic Package Registry 的 `wayloom/<版本>/`，在同版本 GitLab Release 中链接 ZIP。将该版本设为最新后，在签名机运行 `python3 scripts/package/sync-update-feed.py`。它会核对完整包并匿名下载、验签清单引用的增量包，再更新 stable。软件包库已开启匿名拉取，后续上传到该库的文件也可匿名下载。[客户端更新清单](https://gitlab.xiaoluxue.cn/api/v4/projects/3848/packages/generic/wayloom/stable/appcast.xml)
 
 macOS 和 Windows 的安装包使用同一提交和构建号，Windows 包通过 Windows 工作流验收。在最终安装包所在目录运行 `shasum -a 256 wayloom-arm64.zip wayloom-windows-x64.zip`，将两个 ZIP 和校验值发布到 GitLab。
+
+运行依赖发布数据的 Rust 规则测试前，将 `WAYLOOM_TEST_RULE_PACK` 设为下载的 `wayloom-rules.json` 的绝对路径。默认使用同级仓库的 `../wayloom-rules/dist/wayloom-rules.json`。构建应用无需访问规则仓库。
 
 共享桌面的 React 页面、Go/Wails 宿主和静态资源分别位于 `apps/desktop/frontend/`、`apps/desktop/backend/` 和 `apps/desktop/assets/`。宿主通过 `apps/cli/` 调用 Rust 核心 `core/`，配置、规则和导入由两端共用，系统控制器在 `core/src/platform/` 下按平台实现。原生面板在 `apps/macos/ui/` 和 `apps/windows/ui/`，macOS 更新与探测在 `apps/macos/updates/`、`apps/macos/health/`，Windows 会话、系统代理和虚拟机控制在 `apps/windows/platform/`。`providers/corplink/` 包含飞连运行时。在 Finder 里右击 Wayloom.app，选择「显示包内容」，即可在 Contents/Resources 中找到 sing-box 对应源码、Homebrew 配方、补丁、GPL 文本和 SBOM。[第三方组件声明](providers/corplink/NOTICE.md) · [sing-box 许可证](packaging/macos/GPL-3.0.txt)

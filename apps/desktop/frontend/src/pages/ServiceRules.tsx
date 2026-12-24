@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { downloadRules, installBundle, readRules, type RulesDocument } from '../ruleUpdates'
 import { ImmediateOutletSelect } from '../components/ImmediateOutletSelect'
 import { action, call, configuredPath, describe, endpoints, modes, ruleCriteria, serviceOutletOptions, type Profile } from '../api'
 import { ConfirmAction, SectionTitle, useDesk, useDraft } from '../components/Workspace'
@@ -33,7 +34,7 @@ function ServiceProbe({ name, live }: { name: string; live: LiveSelection }) {
       if (kind === 'latency') {
         setDelay(undefined)
         const result = await action<{ delay_ms: number }>('service-latency', {
-          ...request, url: latencyURLs[name]
+          ...request, url: latencyURLs[name] ?? latencyURLs.Other
         })
         setDelay(result.delay_ms)
       } else {
@@ -49,17 +50,19 @@ function ServiceProbe({ name, live }: { name: string; live: LiveSelection }) {
   }
   return (
     <div className="row">
-      <button disabled={running} title={latencyURLs[name]} onClick={() => void run('latency')}>测延迟</button>
+      <button disabled={running} title={latencyURLs[name] ?? latencyURLs.Other} onClick={() => void run('latency')}>测延迟</button>
       <button disabled={running} onClick={() => void run('ip')}>查出口 IP</button>
       <span role="status">{[running && '检测中…', delay != null && delay + ' ms', ip, error].filter(Boolean).join(' · ')}</span>
     </div>
   )
 }
-interface RulesDocument { base: string; text: string; path: string; issue?: string }
-const readRules = () => action<RulesDocument>('system-rules-read')
 
 export default function ServiceRules({ profile: p, ready, active }: { profile?: Profile; ready: boolean; active: boolean }) {
-  const { busy, perform, status } = useDesk()
+  const { busy, perform, status, prefs, savePrefs } = useDesk()
+  const [latest, setLatest] = useState('')
+  const [token, setToken] = useState('')
+  const file = useRef<HTMLInputElement>(null)
+  const [confirmRollback, setConfirmRollback] = useState(false)
   const [doc, setDoc] = useState<RulesDocument>()
   const [text, setText] = useState('')
   const [confirmImport, setConfirmImport] = useState(false)
@@ -72,17 +75,35 @@ export default function ServiceRules({ profile: p, ready, active }: { profile?: 
     setDoc(undefined)
     return message
   }
+  async function checkVersion() {
+    const version = await call<string>('LatestRules')
+    setLatest(version)
+    return version
+  }
   const importRules = () => perform(async () => {
     const { base } = doc ?? await readRules()
-    let rules: unknown
-    try {
-      rules = JSON.parse(await call<string>('FetchSystemRules'))
-      if (!Array.isArray(rules) || !rules.length) throw new Error('下载的服务分类必须是非空规则数组')
-    } catch (e) {
-      throw new Error(`${describe(e)}。已保留原系统服务规则。`)
+    const message = await downloadRules(base, await checkVersion())
+    setDoc(undefined)
+    return message
+  }, true)
+  const importLocal = (chosen: File) => perform(async () => {
+    if (chosen.size > 6 * 1024 * 1024) throw new Error('规则包超过 6 MiB')
+    const { base } = doc ?? await readRules()
+    const source = (await chosen.text()).replace(/^\uFEFF/, '')
+    const raw: unknown = JSON.parse(source)
+    if (Array.isArray(raw)) {
+      if (!raw.length || chosen.size > 256 * 1024) throw new Error('分类规则应为非空 JSON 数组，大小不超过 256 KiB')
+      return saveRules(base, raw)
     }
-    const message = await saveRules(base, rules)
-    return `已导入 ${rules.length} 条系统服务规则。${message}`
+    const message = await installBundle(base, source)
+    setDoc(undefined)
+    return message
+  }, true)
+  const rollback = () => perform(async () => {
+    const { base } = doc ?? await readRules()
+    const message = await action<string>('edit', { update_rules: { base, rollback: true } })
+    setDoc(undefined)
+    return '已恢复上一版系统规则。' + message
   }, true)
   const save = () => perform(async () => {
     if (!doc) return
@@ -146,12 +167,52 @@ export default function ServiceRules({ profile: p, ready, active }: { profile?: 
           onClick={() => dirty ? setConfirmImport(true) : void importRules()}>
           从 GitLab 导入服务规则
         </button>
+        <button disabled={busy} onClick={() => perform(async () => { await checkVersion() })}>检查更新</button>
+        <button disabled={busy || dirty} onClick={() => file.current?.click()}>导入本地文件</button>
+        <button disabled={busy} onClick={() => perform(() => call<void>('OpenRulesRelease'))}>打开发布页</button>
+        <input type="file" hidden accept=".json,application/json" ref={file} onChange={e => {
+          const chosen = e.target.files?.[0]
+          e.target.value = ''
+          if (chosen) void importLocal(chosen)
+        }} />
+        <button disabled={busy || dirty || !p?.rule_pack_rollback} onClick={() => setConfirmRollback(true)}>回退上一版</button>
         {imported && !p.service_entries.length && (
           <button disabled={busy} onClick={() => perform(
             () => action('edit', { changes: { enable_service_groups: true } }), true
           )}>启用已导入的服务规则</button>
         )}
       </SectionTitle>
+      <ConfirmAction open={confirmRollback} title="用上一版分类与规则库替换当前系统规则？" label="确认回退"
+        dismiss={() => setConfirmRollback(false)} confirm={rollback} />
+      <div className="row">
+        <strong>规则版本 · {p?.rule_pack_version || '尚未导入签名包'}</strong>
+        {latest && <span>GitLab 最新 · {latest}</span>}
+      </div>
+      <p className="hint">完整规则包使用 wayloom-rules.json，单独导入 system-rules.json 只替换分类。飞连清单在「飞连内网」单独导入。</p>
+      <div className="row">
+        <label><input type="checkbox" disabled={busy} checked={!!prefs.checkRules}
+          onChange={e => { const checkRules = e.target.checked; void perform(() => savePrefs({checkRules})) }} /> 启动时检查规则更新</label>
+        <label><input type="checkbox" disabled={busy || !prefs.checkRules || !p?.rule_pack_version} checked={!!prefs.autoRules && !!prefs.checkRules}
+          onChange={e => { const autoRules = e.target.checked; void perform(() => savePrefs({autoRules})) }} /> 自动应用新版本</label>
+      </div>
+      <details><summary>GitLab 下载凭据</summary>
+        <div className="row">
+          <input type="password" aria-label="GitLab 只读令牌" autoComplete="off" value={token}
+            placeholder="read_api 令牌，仅本次运行有效" onChange={e => setToken(e.target.value)} />
+          <button disabled={busy || !token.trim()} onClick={() => perform(async () => {
+            await call<void>('SetRulesToken',token)
+            setToken('')
+            await checkVersion()
+            return 'GitLab 下载已验证'
+          })}>验证并使用</button>
+          <button disabled={busy} onClick={() => perform(async () => {
+            await call<void>('SetRulesToken','')
+            setToken('')
+            return '已清除本次运行的令牌'
+          })}>清除</button>
+        </div>
+        <small>仅用于内部项目 yangyang/wayloom-rules，也可通过 WAYLOOM_RULES_TOKEN 提供。</small>
+      </details>
       <div className="row rule-profile"><span>系统配置文件</span>
         <button className="link mono" disabled={busy} onClick={open}>{doc?.path ?? p?.system_rules_path ?? '打开 system-rules.json'}</button>
       </div>

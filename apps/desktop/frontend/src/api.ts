@@ -9,6 +9,8 @@ export type DnsUpstream = { type: 'local'; server?: never } | { type: 'udp' | 'h
 export interface Preferences {
   theme: Theme
   daily: boolean
+  checkRules?: boolean
+  autoRules?: boolean
 }
 export interface Node {
   corplink: boolean
@@ -30,6 +32,8 @@ export interface Group {
 export interface Profile {
   profile_path: string
   system_rules_path: string
+  rule_pack_version?: string | null
+  rule_pack_rollback?: boolean
   rule_revision: string
   version: string
   revision: string

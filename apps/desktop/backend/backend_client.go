@@ -38,7 +38,13 @@ func (b backendClient) command(ctx context.Context, action string) (*exec.Cmd, f
 	}
 	cmd := exec.CommandContext(ctx, b.cli, "desktop", action)
 	configureDesktopCommand(cmd)
-	cmd.Env = append(os.Environ(), "WAYLOOM_DESKTOP_MANAGED=1")
+	cmd.Env = []string{"WAYLOOM_DESKTOP_MANAGED=1"}
+	for _, item := range os.Environ() {
+		name, _, _ := strings.Cut(item, "=")
+		if !strings.EqualFold(name, "WAYLOOM_RULES_TOKEN") && !strings.EqualFold(name, "WAYLOOM_DESKTOP_MANAGED") {
+			cmd.Env = append(cmd.Env, item)
+		}
+	}
 	if dir, ok := ctx.Value(operationDirKey{}).(string); ok {
 		cmd.Env = append(cmd.Env, "WAYLOOM_OPERATION_DIR="+dir)
 	}

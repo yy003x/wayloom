@@ -12,6 +12,7 @@ import ProfileEditor from './components/ProfileEditor'
 import ConfigPage from './pages/Config'
 import CorpPage from './pages/CorpLink'
 import RulesPage from './pages/Rules'
+import { downloadRules, isNewer, readRules } from './ruleUpdates'
 import { ConnectionsPage, DiagnosticsPage } from './pages/Diagnostics'
 
 const views = {
@@ -223,11 +224,33 @@ export default function App() {
         setTunCloseProgress('')
       }
     })
+  const ruleCheck = useRef<AbortController>()
   const savePrefs = async (changes: Partial<Preferences>) => {
+    if (changes.checkRules === false || changes.autoRules === false) ruleCheck.current?.abort()
     const v = await action<Preferences>('preferences', changes)
     setPrefs(v)
     daily.current = v.daily
   }
+  // 偏好变化和退出页面可撤销待处理的检查，常规状态轮询和 busy 变化不影响检查。
+  useEffect(() => () => ruleCheck.current?.abort(), [prefs.checkRules, prefs.autoRules])
+  useEffect(() => {
+    if (!prefs.checkRules || !profile || busy || dirty || ruleCheck.current) return
+    ruleCheck.current = new AbortController()
+    const { signal } = ruleCheck.current
+    const current = profile.rule_pack_version
+    void (async () => {
+      const { base } = await readRules()
+      if (signal.aborted) return
+      const latest = await call<string>('LatestRules')
+      if (signal.aborted || (current && !isNewer(latest, current))) return
+      if (current && prefs.autoRules && !active.current && !drafts.current.size) {
+        await perform(() => downloadRules(base, latest, signal), true)
+      } else {
+        setNotice(`可在「分流规则 → 系统服务」导入规则 ${latest}`)
+      }
+    })().catch(e => { if (!signal.aborted) setError('检查系统规则失败。' + describe(e)) })
+  }, [profile, prefs.checkRules, prefs.autoRules, busy, dirty, perform])
+
   useEffect(() => {
     void perform(reload)
     let alive = true,

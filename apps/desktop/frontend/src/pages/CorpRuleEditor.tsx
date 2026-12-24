@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { previewNetworks } from '../ruleNetworks'
 import { action, call, describe } from '../api'
 import { SectionTitle, useDesk, useDraft } from '../components/Workspace'
 
@@ -76,7 +77,12 @@ export function CorpRuleEditor({ active, viaCorp, company }: CorpRuleEditorProps
   const [doc, setDoc] = useState<RuleDocument>()
   const [text, setText] = useState('')
   const [jsonMode, setJsonMode] = useState(false)
-  const [incoming, setIncoming] = useState<Rules>()
+  const [sourceRules, setIncoming] = useState<Rules>()
+  const [keepLocal, setKeepLocal] = useState(true)
+  const draft = formRules(text)
+  const saved = doc && formRules(doc.text)
+  const baseline = draft ?? saved
+  const { incoming, extraNetworks } = previewNetworks(sourceRules, baseline, keepLocal)
   const [error, setError] = useState('')
   const [copy, setCopy] = useState('')
   const file = useRef<HTMLInputElement>(null)
@@ -100,10 +106,7 @@ export function CorpRuleEditor({ active, viaCorp, company }: CorpRuleEditorProps
     return () => { live = false }
   }, [active, company])
   const changedCompany = !!doc && company !== undefined && (doc.company || '') !== company
-  const draft = formRules(text)
   const parsed = incoming || draft
-  const saved = doc && formRules(doc.text)
-  const baseline = draft ?? saved
   const delta = incoming && baseline ? changes(baseline, incoming) : undefined
   function edit(next: string) {
     setText(next)
@@ -113,6 +116,7 @@ export function CorpRuleEditor({ active, viaCorp, company }: CorpRuleEditorProps
   async function preview(source: Promise<string>) {
     const rules = await action<Rules>('corp-rules-validate', await source)
     // 导入始终先展示相对当前草稿的差异；取消时仍能继续原来的编辑。
+    setKeepLocal(true)
     setIncoming(rules)
     setError('')
   }
@@ -142,6 +146,7 @@ export function CorpRuleEditor({ active, viaCorp, company }: CorpRuleEditorProps
       <div className="actions">
         <button disabled={busy} onClick={() => perform(() => preview(call<string>('FetchCorpRules', viaCorp)))}>从 GitLab 导入</button>
         <button disabled={busy} onClick={() => file.current?.click()}>导入本地 JSON</button>
+        <button disabled={busy} onClick={() => perform(() => call<void>('OpenRulesRelease'))}>打开发布页</button>
         <input type="file" accept=".json,application/json" hidden ref={file} onChange={e => {
           const chosen = e.target.files?.[0]; e.target.value = ''
           if (chosen) void perform(async () => {
@@ -152,6 +157,10 @@ export function CorpRuleEditor({ active, viaCorp, company }: CorpRuleEditorProps
       </div>
       {incoming && <div role="region" aria-label="导入差异">
         <h3>导入预览</h3>
+        {extraNetworks.length > 0 && <label>
+          <input type="checkbox" checked={keepLocal} disabled={busy} onChange={e => setKeepLocal(e.target.checked)} />
+          保留本地额外网段（{extraNetworks.join('、')}）
+        </label>}
         {!draft && saved && <p>当前 JSON 草稿无效，以下差异相对于已保存的清单。使用此清单将替换草稿。</p>}
         {delta === undefined ? <p>草稿和已保存的清单均无法解析，无法比较差异。保存后将采用导入的清单。</p>
           : delta.length ? <pre>{delta.join('\n')}</pre> : <p>规则和企业探测地址均无变化。</p>}
